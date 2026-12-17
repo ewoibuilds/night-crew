@@ -1,0 +1,162 @@
+import type { SQLOutputValue } from "node:sqlite";
+import type { CrewRole } from "../domain/steps.js";
+import type { JobState, ParkReason } from "../domain/states.js";
+import { assertTransition } from "../domain/transitions.js";
+import type { Database } from "./database.js";
+
+export interface IssueFacts {
+  readonly issueKey: string;
+  readonly rule: string;
+  readonly severity: string;
+  readonly file: string;
+  readonly line: number;
+  readonly message: string;
+  readonly fileHash: string;
+}
+
+export interface JobDetails {
+  readonly rank: number;
+  readonly planNote: string;
+  readonly parkReason: ParkReason | null;
+  readonly attemptId: string | null;
+  readonly baseSha: string | null;
+  readonly candidateSha: string | null;
+  readonly fingerprint: string | null;
+  readonly prNumber: number | null;
+  readonly crashes: number;
+}
+
+export interface Job extends IssueFacts, JobDetails {
+  readonly key: string;
+  readonly state: JobState;
+  readonly generation: number;
+}
+
+export interface JobChange {
+  readonly jobKey: string;
+  /** The generation this writer last saw. A newer one in the database means another worker took over. */
+  readonly generation: number;
+  readonly to?: JobState;
+  readonly actor: CrewRole;
+  readonly reason: string;
+  readonly at: string;
+  readonly details?: Partial<JobDetails>;
+}
+
+export class StaleGenerationError extends Error {
+  override readonly name = "StaleGenerationError";
+
+  constructor(jobKey: string, generation: number) {
+    super(`Refused a write for job ${jobKey} with the old generation ${generation}.`);
+  }
+}
+
+const text = (value: SQLOutputValue | undefined): string | null => (typeof value === "string" ? value : null);
+const whole = (value: SQLOutputValue | undefined): number | null => (typeof value === "number" ? value : null);
+
+function toJob(row: Record<string, SQLOutputValue>): Job {
+  return {
+    key: String(row["job_key"]),
+    issueKey: String(row["issue_key"]),
+    rule: String(row["rule"]),
+    severity: String(row["severity"]),
+    file: String(row["file"]),
+    line: Number(row["line"]),
+    message: String(row["message"]),
+    fileHash: String(row["file_hash"]),
+    state: String(row["state"]) as JobState,
+    generation: Number(row["generation"]),
+    rank: Number(row["rank"]),
+    planNote: String(row["plan_note"]),
+    parkReason: text(row["park_reason"]) as ParkReason | null,
+    attemptId: text(row["attempt_id"]),
+    baseSha: text(row["base_sha"]),
+    candidateSha: text(row["candidate_sha"]),
+    fingerprint: text(row["fingerprint"]),
+    prNumber: whole(row["pr_number"]),
+    crashes: Number(row["crashes"]),
+  };
+}
+
+/** Methods that write expect the caller to have opened a transaction. */
+export class JobStore {
+  constructor(private readonly db: Database) {}
+
+  get(key: string): Job | undefined {
+    const row = this.db.prepare("SELECT * FROM jobs WHERE job_key = ?").get(key);
+    return row === undefined ? undefined : toJob(row);
+  }
+
+  require(key: string): Job {
+    const job = this.get(key);
+    if (job === undefined) throw new Error(`There is no job ${key}.`);
+    return job;
+  }
+
+  all(): Job[] {
+    return this.db.prepare("SELECT * FROM jobs ORDER BY rank, job_key").all().map(toJob);
+  }
+
+  insert(key: string, facts: IssueFacts, actor: CrewRole, at: string): boolean {
+    if (this.get(key) !== undefined) return false;
+    this.db
+      .prepare(
+        `INSERT INTO jobs (job_key, issue_key, rule, severity, file, line, message, file_hash, state, generation, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'DISCOVERED', 1, ?)`,
+      )
+      .run(key, facts.issueKey, facts.rule, facts.severity, facts.file, facts.line, facts.message, facts.fileHash, at);
+    this.recordTransition(key, null, "DISCOVERED", actor, 1, "issue found", at);
+    return true;
+  }
+
+  apply(change: JobChange): Job {
+    const current = this.require(change.jobKey);
+    if (current.generation !== change.generation) throw new StaleGenerationError(change.jobKey, change.generation);
+    if (change.to !== undefined) assertTransition(change.jobKey, current.state, change.to);
+    const generation = current.generation + 1;
+    const next: Job = { ...current, ...change.details, state: change.to ?? current.state, generation };
+    this.db
+      .prepare(
+        `UPDATE jobs SET state = ?, generation = ?, rank = ?, plan_note = ?, park_reason = ?, attempt_id = ?, base_sha = ?,
+           candidate_sha = ?, fingerprint = ?, pr_number = ?, crashes = ?, updated_at = ?
+         WHERE job_key = ? AND generation = ?`,
+      )
+      .run(
+        next.state,
+        next.generation,
+        next.rank,
+        next.planNote,
+        next.parkReason,
+        next.attemptId,
+        next.baseSha,
+        next.candidateSha,
+        next.fingerprint,
+        next.prNumber,
+        next.crashes,
+        change.at,
+        change.jobKey,
+        change.generation,
+      );
+    if (change.to !== undefined) {
+      this.recordTransition(change.jobKey, current.state, change.to, change.actor, generation, change.reason, change.at);
+    }
+    return next;
+  }
+
+  private recordTransition(
+    key: string,
+    from: JobState | null,
+    to: JobState,
+    actor: CrewRole,
+    generation: number,
+    reason: string,
+    at: string,
+  ): void {
+    this.db
+      .prepare(
+        `INSERT INTO transitions (job_key, from_state, to_state, actor, generation, reason, at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(key, from, to, actor, generation, reason, at);
+  }
+}
