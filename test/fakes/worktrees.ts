@@ -18,7 +18,8 @@ function patchOf(file: string, before: string, after: string): string {
   const now = new Set(after.split("\n"));
   const removed = [...old].filter((line) => !now.has(line)).map((line) => `-${line}`);
   const added = [...now].filter((line) => !old.has(line)).map((line) => `+${line}`);
-  return [`--- a/${file}`, `+++ b/${file}`, ...removed, ...added].join("\n");
+  const hunk = `@@ -1,${removed.length} +1,${added.length} @@`;
+  return [`--- a/${file}`, `+++ b/${file}`, hunk, ...removed, ...added].join("\n");
 }
 
 export class FakeWorktrees implements Worktrees {

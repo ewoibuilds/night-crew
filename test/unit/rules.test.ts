@@ -107,6 +107,21 @@ test("the guards refuse a diff that is empty, too wide, too long, suppressing or
   assert.equal(check(own, "-x = 1  # noqa"), "");
 });
 
+test("the guards tell file headers from content by their place in the diff", () => {
+  const rules = { allowedFile: "library/core.py", maxDiffLines: 3, mask: createMask(["hidden-value"]) };
+  const check = (patch: string): string => checkDiff({ files: ["library/core.py"], patch }, rules).join("; ");
+  const header = "diff --git a/library/core.py b/library/core.py\n--- a/library/core.py\n+++ b/library/core.py";
+  assert.equal(check(`${header}\n@@ -1,2 +1,2 @@\n x = 1\n-y = 2\n+y = 3`), "");
+  assert.match(check(`${header}\n@@ -1 +1,2 @@\n x = 1\n+++ x  # NOSONAR`), /suppressed/);
+  assert.equal(check(`${header}\n@@ -1,2 +1 @@\n x = 1\n--- y  # NOSONAR`), "");
+  assert.match(check(`${header}\n@@ -1 +1,2 @@\n x = 1\n+++ key = hidden-value`), /secret/);
+  assert.match(check(`${header}\n@@ -1 +1,4 @@\n+a\n+b\n+c\n+++ d`), /4 changed lines, and 3 are allowed/);
+  assert.match(check("+++ x  # NOSONAR"), /suppressed/);
+  assert.match(check(`${header}\n@@ -1 +1,3 @@\n+a`), /cannot be read/);
+  assert.match(check(`${header}\n@@ -1 +1 @@\n+a\n+b`), /cannot be read/);
+  assert.match(check(`${header}\n@@ broken @@\n+a`), /cannot be read/);
+});
+
 test("CI, gate settings, secrets and paths outside the project are denied", () => {
   for (const file of [".github/x.yml", "sonar-project.properties", "sub/.env.local", "pyproject.toml", "../x.py", "/etc/x", ""]) {
     assert.equal(isDeniedPath(file), true, file);
