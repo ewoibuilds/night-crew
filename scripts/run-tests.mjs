@@ -10,6 +10,7 @@ const result = spawnSync(
   process.execPath,
   [
     "--enable-source-maps",
+    "--disable-warning=ExperimentalWarning",
     "--test",
     "--experimental-test-coverage",
     "--test-coverage-include=**/src/**",
