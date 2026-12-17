@@ -6,9 +6,12 @@ import { DeliveryStore } from "./deliveries.js";
 import { FindingStore } from "./findings.js";
 import { IntentStore } from "./intents.js";
 import { JobStore } from "./jobs.js";
+import { NightCounts } from "./night-counts.js";
 import { Outbox } from "./outbox.js";
 import { ReviewStore } from "./reviews.js";
+import { RoundStore } from "./rounds.js";
 import { RunStore } from "./runs.js";
+import { TokenStore } from "./tokens.js";
 
 export class CrewStore {
   readonly jobs: JobStore;
@@ -21,6 +24,9 @@ export class CrewStore {
   readonly reviews: ReviewStore;
   readonly outbox: Outbox;
   readonly runs: RunStore;
+  readonly rounds: RoundStore;
+  readonly tokens: TokenStore;
+  readonly counts: NightCounts;
 
   constructor(readonly db: Database) {
     this.jobs = new JobStore(db);
@@ -33,6 +39,9 @@ export class CrewStore {
     this.reviews = new ReviewStore(db);
     this.outbox = new Outbox(db);
     this.runs = new RunStore(db);
+    this.rounds = new RoundStore(db);
+    this.tokens = new TokenStore(db);
+    this.counts = new NightCounts(db);
   }
 
   static open(file: string): CrewStore {

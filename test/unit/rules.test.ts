@@ -34,6 +34,8 @@ const JOB: Job = {
   fingerprint: null,
   prNumber: null,
   crashes: 0,
+  plannedRun: null,
+  plannedRound: null,
 };
 
 const attempt = (number: number, status: Attempt["status"]): Attempt => ({

@@ -1,7 +1,7 @@
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { SCHEMA, SCHEMA_VERSION } from "./schema.js";
+import { MIGRATIONS, SCHEMA, SCHEMA_VERSION } from "./schema.js";
 
 export type Database = DatabaseSync;
 
@@ -32,17 +32,29 @@ function storedVersion(db: Database): number | undefined {
   return Number(row?.["value"]);
 }
 
+function migrateFrom(db: Database, version: number): void {
+  for (let next = version + 1; next <= SCHEMA_VERSION; next += 1) {
+    const migration = MIGRATIONS[next];
+    if (migration === undefined) throw new SchemaVersionError(`There is no migration to schema version ${next}.`);
+    db.exec(migration);
+  }
+  db.prepare("UPDATE meta SET value = ? WHERE name = 'schema_version'").run(String(SCHEMA_VERSION));
+}
+
 function prepareSchema(db: Database): void {
   const version = storedVersion(db);
   if (version === undefined) {
     inTransaction(db, () => {
       db.exec(SCHEMA);
-      db.prepare("INSERT INTO meta (name, value) VALUES ('schema_version', ?)").run(String(SCHEMA_VERSION));
+      db.prepare("INSERT INTO meta (name, value) VALUES ('schema_version', '1')").run();
+      migrateFrom(db, 1);
     });
   } else if (version > SCHEMA_VERSION) {
     throw new SchemaVersionError(
       `The state database has schema version ${version}, and this version of Night Crew knows up to ${SCHEMA_VERSION}. Update Night Crew before starting it.`,
     );
+  } else if (version >= 1 && Number.isInteger(version) && version < SCHEMA_VERSION) {
+    inTransaction(db, () => migrateFrom(db, version));
   } else if (version !== SCHEMA_VERSION) {
     throw new SchemaVersionError(`The state database has the unknown schema version ${version}.`);
   }
