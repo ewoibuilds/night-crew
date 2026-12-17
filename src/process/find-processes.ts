@@ -19,7 +19,7 @@ export interface AttemptTarget {
 
 export interface ProcessScan {
   readonly matches: readonly ProcessMatch[];
-  /** Working inside the worktree without the attempt id: possibly the owner's terminal, so never signalled. */
+  /** Works in the worktree or names it, without the attempt id: possibly the owner's own program, so never signalled. */
   readonly foreign: readonly ProcessIdentity[];
   /** Our own user's processes that hide themselves and do not name the attempt on their command line. */
   readonly undetermined: readonly ProcessIdentity[];
@@ -46,6 +46,20 @@ function isInside(path: string, folder: string): boolean {
   return path === folder || path.startsWith(`${folder}/`);
 }
 
+const PATH_CHARACTER = /[\w./-]/;
+const NAME_CHARACTER = /[\w.-]/;
+
+/** True when `text` names `folder` or something inside it, and not a longer name such as `job-1-2` for `job-1`. */
+function namesFolder(text: string, folder: string): boolean {
+  if (folder === "") return false;
+  for (let at = text.indexOf(folder); at !== -1; at = text.indexOf(folder, at + 1)) {
+    const before = text.charAt(at - 1);
+    const after = text.charAt(at + folder.length);
+    if (!PATH_CHARACTER.test(before) && !NAME_CHARACTER.test(after)) return true;
+  }
+  return false;
+}
+
 function judge({ table, target, ownUid }: ScanContext, pid: number): Verdict {
   const environment = table.environment(pid);
   if (environment.kind === "text") {
@@ -53,13 +67,12 @@ function judge({ table, target, ownUid }: ScanContext, pid: number): Verdict {
     if (environment.value.split("\0").includes(marker)) return "environment";
   }
   const commandLine = table.commandLine(pid);
-  const named =
-    commandLine.kind === "text" &&
-    (containsWholeValue(commandLine.value, target.attemptId) || containsWholeValue(commandLine.value, target.worktree));
-  if (named) return "command_line";
+  const words = commandLine.kind === "text" ? commandLine.value : "";
+  if (containsWholeValue(words, target.attemptId)) return "command_line";
 
   const folder = table.workingDirectory(pid);
-  if (folder.kind === "text" && isInside(folder.value, target.worktree)) return "foreign";
+  const worksInside = folder.kind === "text" && isInside(folder.value, target.worktree);
+  if (worksInside || namesFolder(words, target.worktree)) return "foreign";
   const hidden = [environment, commandLine, folder].some((text) => text.kind === "hidden");
   return hidden && table.ownerUid(pid) === ownUid ? "undetermined" : "unrelated";
 }

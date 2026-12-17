@@ -21,8 +21,11 @@ export interface OutsideCommand {
 }
 
 /** Some programs hide their environment, so the command line has to name the attempt as well. */
-export function assertNamesAttempt(command: Pick<OutsideCommand, "attemptId" | "args" | "role">): void {
+export function assertNamesAttempt(command: Pick<OutsideCommand, "attemptId" | "args" | "role" | "worktree">): void {
   assertAttemptId(command.attemptId);
+  if (!containsWholeValue(command.worktree, command.attemptId)) {
+    throw new Error(`The worktree of the ${command.role} command must have its attempt id in its path.`);
+  }
   if (!command.args.some((arg) => containsWholeValue(arg, command.attemptId))) {
     throw new Error(`The ${command.role} command must carry its attempt id in an argument.`);
   }

@@ -42,10 +42,12 @@ test("a sandboxed command and its child in another session are found by attempt 
 });
 
 test("a command without its attempt id in an argument is refused", async (t) => {
-  const worktree = tempFolder(t, "unnamed");
+  const attemptId = createAttemptId();
+  const worktree = join(tempFolder(t, "unnamed"), attemptId);
+  mkdirSync(worktree);
   await assert.rejects(
     runOutsideCommand({
-      attemptId: createAttemptId(),
+      attemptId,
       role: "breaker",
       command: process.execPath,
       args: ["--version"],
