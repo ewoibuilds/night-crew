@@ -1,0 +1,100 @@
+import { isFlag, isText, orMissing } from "../adapters/ask.js";
+import { createAttemptId } from "../domain/attempt-id.js";
+import { parked, passed, type StepResult } from "../domain/step-result.js";
+import { settleAttempt } from "../omega/attempt-commands.js";
+import type { JobRun } from "../omega/job-run.js";
+import { askAdapter, timeOf, type CrewServices } from "../omega/services.js";
+import { settle, sideEffect } from "../omega/side-effects.js";
+import { MAX_ATTEMPTS, type Attempt } from "../store/attempts.js";
+import type { Job } from "../store/jobs.js";
+import { safePath } from "../util/safe-path.js";
+
+/** Returns why the job has lost its reason to exist, or undefined when it still has one. */
+export async function whyObsolete(services: CrewServices, job: Job): Promise<string | undefined> {
+  const { issues, worktrees } = services.adapters;
+  const open = await askAdapter(services, { what: "the issue", call: () => issues.isOpen(job.issueKey), accept: isFlag });
+  if (!open) return "the issue is no longer open";
+  const hash = await askAdapter(services, {
+    what: "the file on main",
+    call: () => worktrees.mainFileHash(job.file),
+    accept: orMissing(isText),
+  });
+  return hash === job.fileHash ? undefined : "the file changed on main since the issue was found";
+}
+
+/** Removes attempts that got a worktree and never started. They do not count. */
+export async function discardUnstarted(services: CrewServices, job: Job, keep?: string): Promise<void> {
+  const { attempts } = services.store;
+  for (const attempt of attempts.ofJob(job.key)) {
+    if (attempt.status !== "ready" || attempt.id === keep) continue;
+    await services.adapters.worktrees.remove(attempt.worktree);
+    attempts.discard(attempt.id);
+  }
+}
+
+async function newAttempt({ services, job }: JobRun): Promise<Attempt> {
+  const { store, adapters, folders } = services;
+  await discardUnstarted(services, job);
+  const baseSha = await askAdapter(services, {
+    what: "the head of main",
+    call: () => adapters.codeHost.mainHead(),
+    accept: isText,
+  });
+  const id = createAttemptId();
+  const worktree = safePath(folders.worktrees, id);
+  const number = store.attempts.ofJob(job.key).length + 1;
+  store.attempts.add({ id, jobKey: job.key, number, worktree, baseSha }, timeOf(services));
+  await adapters.worktrees.create(worktree, baseSha);
+  const attempt = store.attempts.get(id);
+  if (attempt === undefined) throw new Error("The attempt was not saved.");
+  return attempt;
+}
+
+export async function lease({ services, job }: JobRun): Promise<StepResult> {
+  await discardUnstarted(services, job);
+  const obsolete = await whyObsolete(services, job);
+  return obsolete === undefined ? passed("the job is leased") : { ...passed(obsolete), result: "superseded" };
+}
+
+export async function worktree(run: JobRun): Promise<StepResult> {
+  const attempt = await newAttempt(run);
+  return passed("the worktree is ready", { details: { attemptId: attempt.id, baseSha: attempt.baseSha } });
+}
+
+export async function beginAttempt(run: JobRun): Promise<StepResult> {
+  let { attempt } = run;
+  if (attempt.status !== "ready") {
+    await settleAttempt(run.services, attempt);
+    attempt = await newAttempt(run);
+  }
+  return passed(`attempt ${attempt.number} begins`, {
+    details: { attemptId: attempt.id, baseSha: attempt.baseSha, candidateSha: null, fingerprint: null },
+    attempt: { id: attempt.id, status: "running", detail: "" },
+  });
+}
+
+export async function decide(run: JobRun): Promise<StepResult> {
+  const { attempt, job, services } = run;
+  if (!run.attemptIsOver) return passed("every check passed");
+  const used = services.store.attempts.ofJob(job.key).filter(({ status }) => status !== "ready").length;
+  if (used >= MAX_ATTEMPTS) return parked("attempts_exhausted", `all ${used} attempts failed, the last one because ${attempt.detail}`);
+  return { ...passed(`attempt ${attempt.number} ended because ${attempt.detail}`), again: true };
+}
+
+export async function push(run: JobRun): Promise<StepResult> {
+  const settled = await settle(run, sideEffect(run, "push"));
+  if ("refused" in settled) return parked(settled.refused.reason, settled.refused.note);
+  return passed("the branch holds the candidate");
+}
+
+export async function openPr(run: JobRun): Promise<StepResult> {
+  const settled = await settle(run, sideEffect(run, "open_pr"));
+  if ("refused" in settled) return parked(settled.refused.reason, settled.refused.note);
+  return passed(`pull request ${settled.done} is open`, { details: { prNumber: Number(settled.done) } });
+}
+
+export async function merge(run: JobRun): Promise<StepResult> {
+  const settled = await settle(run, sideEffect(run, "merge"));
+  if ("refused" in settled) return parked(settled.refused.reason, settled.refused.note);
+  return passed(`pull request ${run.prNumber} is merged`);
+}
