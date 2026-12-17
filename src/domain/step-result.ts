@@ -1,0 +1,60 @@
+import type { JsonObject } from "@future-agi/omega-core";
+import type { AttemptStatus } from "../store/attempts.js";
+import type { JobDetails } from "../store/jobs.js";
+import type { Finding } from "./findings.js";
+import type { ParkReason } from "./states.js";
+
+/**
+ * What one step found out. Steps never change a job themselves: the checkpoint handler saves the result
+ * and the checkpoint in one transaction.
+ */
+export interface StepResult {
+  /** `skipped` passes an earlier failure on without doing the step's work. */
+  readonly result: "passed" | "failed" | "skipped" | "parked" | "superseded";
+  readonly note: string;
+  /** Only `decide` sets this: whether the workflow goes back to a new attempt. */
+  readonly again: boolean;
+  readonly details?: Partial<JobDetails>;
+  readonly attempt?: { readonly id: string; readonly status: AttemptStatus; readonly detail: string };
+  readonly findings?: readonly Finding[];
+  readonly park?: ParkReason;
+  readonly data?: Readonly<Record<string, string | number | boolean | null>>;
+}
+
+type Extra = Omit<StepResult, "result" | "note" | "again">;
+
+export const passed = (note: string, extra: Extra = {}): StepResult => ({ result: "passed", note, again: false, ...extra });
+
+export const skipped = (note: string): StepResult => ({ result: "skipped", note, again: false });
+
+export const parked = (park: ParkReason, note: string, extra: Extra = {}): StepResult => ({
+  result: "parked",
+  note,
+  again: false,
+  park,
+  ...extra,
+});
+
+export const failedAttempt = (id: string, note: string, findings: readonly Finding[] = [], extra: Extra = {}): StepResult => ({
+  result: "failed",
+  note,
+  again: false,
+  attempt: { id, status: "failed", detail: note },
+  findings,
+  ...extra,
+});
+
+const RESULTS: ReadonlySet<unknown> = new Set(["passed", "failed", "skipped", "parked", "superseded"]);
+
+export const toToolOutput = (result: StepResult): JsonObject => JSON.parse(JSON.stringify(result)) as JsonObject;
+
+/** Reads a result back from the output Omega recorded for the agent step. */
+export function fromStepOutput(output: unknown): StepResult {
+  const { toolResults } = (output ?? {}) as { toolResults?: readonly { ok?: unknown; content?: unknown }[] };
+  const [only] = toolResults ?? [];
+  const content = only?.content as Partial<StepResult> | undefined;
+  if (only?.ok !== true || !RESULTS.has(content?.result) || typeof content?.note !== "string") {
+    throw new Error("A finished step has no readable result.");
+  }
+  return content as StepResult;
+}

@@ -1,0 +1,83 @@
+import { plan } from "../agents/planner.js";
+import { scout, type ScoutReport } from "../agents/scout.js";
+import { jobKey } from "../domain/job-key.js";
+import { passed } from "../domain/step-result.js";
+import { NIGHT_STEPS, STEP_ROLES, type CrewRole, type NightStep } from "../domain/steps.js";
+import { runRole } from "./runtime.js";
+import { saveUpdate } from "./save-step.js";
+import { nightThread, timeOf, type CrewServices } from "./services.js";
+
+/** Does one step of the night unless it is already committed, with the same message and acknowledgement as job steps. */
+async function nightStep(
+  services: CrewServices,
+  step: NightStep,
+  sender: CrewRole,
+  work: () => Promise<() => void>,
+): Promise<boolean> {
+  const { store, journal, mailbox, limits, runId } = services;
+  const thread = nightThread(runId);
+  if (store.deliveries.isDone(thread, step)) return false;
+  const delivery = store.transaction(() => store.deliveries.ensure(thread, step, sender, timeOf(services)));
+  await mailbox.send(delivery);
+  await mailbox.claim(delivery, limits.stepTimeoutMs + limits.leaseMarginMs);
+  const saveWork = await runRole(STEP_ROLES[step], work);
+  store.transaction(() => {
+    saveWork();
+    store.deliveries.finish(thread, timeOf(services));
+    store.runs.countCheckpoint(services.startId);
+    const number = NIGHT_STEPS.indexOf(step) + 1;
+    journal.save({
+      agent: STEP_ROLES[step],
+      event: "step.done",
+      result: `${step}: passed`,
+      data: { step, number, of: NIGHT_STEPS.length },
+    });
+  });
+  journal.publish();
+  return true;
+}
+
+function saveJobList({ store, journal, ...services }: CrewServices, { issues, openIssues }: ScoutReport): void {
+  for (const facts of issues) {
+    const key = jobKey(facts);
+    if (!store.jobs.insert(key, facts, "scout", timeOf(services))) continue;
+    journal.save({
+      jobId: key,
+      agent: "scout",
+      event: "job.state",
+      result: "DISCOVERED",
+      data: { state: "DISCOVERED", from: null, note: "issue found", file: facts.file, rule: facts.rule, issue: facts.issueKey },
+    });
+  }
+  journal.save({
+    agent: "scout",
+    event: "sonar.count",
+    result: openIssues === undefined ? "not read" : `${openIssues} open`,
+    data: { when: "before", open: openIssues ?? null },
+  });
+}
+
+async function planNight(services: CrewServices): Promise<void> {
+  for (const { job, to, rank, note } of await plan(services)) {
+    const result = passed(note, { details: { rank, planNote: note } });
+    await saveUpdate(services, { job, actor: "planner", result, to });
+  }
+}
+
+export async function scoutAndPlan(services: CrewServices): Promise<void> {
+  const { hooks, mailbox, stop } = services;
+  const scouted = await nightStep(services, "scout", "supervisor", async () => {
+    const report = await scout(services);
+    return () => saveJobList(services, report);
+  });
+  if (scouted) {
+    await hooks.reached("state:DISCOVERED");
+    await mailbox.acknowledgeDone();
+  }
+  if (stop.drain.aborted) return;
+  const planned = await nightStep(services, "plan", "scout", async () => {
+    await planNight(services);
+    return () => undefined;
+  });
+  if (planned) await mailbox.acknowledgeDone();
+}

@@ -1,0 +1,40 @@
+import type { JobState } from "./states.js";
+
+const STOPPED = ["PARKED", "QUARANTINED"] as const;
+
+/** Every allowed move. Anything that is not listed here is UNKNOWN and is refused. */
+export const TRANSITIONS: Readonly<Record<JobState, readonly JobState[]>> = {
+  DISCOVERED: ["PLANNED", "SKIPPED", "SUPERSEDED"],
+  PLANNED: ["LEASED", "SUPERSEDED", "PARKED"],
+  SKIPPED: [],
+  LEASED: ["LEASED", "WORKTREE_READY", "SUPERSEDED", ...STOPPED],
+  WORKTREE_READY: ["LEASED", "FIXING", "SUPERSEDED", ...STOPPED],
+  FIXING: ["FIXING", "CANDIDATE", ...STOPPED],
+  CANDIDATE: ["VERIFYING", "FIXING", ...STOPPED],
+  VERIFYING: ["BREAKING", "FIXING", ...STOPPED],
+  BREAKING: ["ANALYSING", "FIXING", ...STOPPED],
+  ANALYSING: ["REVIEWING", "FIXING", ...STOPPED],
+  REVIEWING: ["GATE_OK", "FIXING", ...STOPPED],
+  GATE_OK: ["PR_OPEN", ...STOPPED],
+  PR_OPEN: ["MERGED", ...STOPPED],
+  MERGED: [],
+  PARKED: [],
+  SUPERSEDED: [],
+  QUARANTINED: [],
+};
+
+export class UnknownTransitionError extends Error {
+  override readonly name = "UnknownTransitionError";
+
+  constructor(
+    readonly jobKey: string,
+    readonly from: JobState,
+    readonly to: JobState,
+  ) {
+    super(`UNKNOWN transition ${from} -> ${to} for job ${jobKey}.`);
+  }
+}
+
+export function assertTransition(jobKey: string, from: JobState, to: JobState): void {
+  if (!TRANSITIONS[from].includes(to)) throw new UnknownTransitionError(jobKey, from, to);
+}

@@ -1,0 +1,65 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { test } from "node:test";
+import { verifyLog } from "../../src/runlog/verify.js";
+import { readLines } from "../support/files.js";
+import { TestNight } from "../support/night.js";
+
+test("a night without trouble merges the safe job and reports it", async (t) => {
+  const night = TestNight.with(t, { 1: {} });
+  assert.equal(await night.run(), "completed");
+  assert.deepEqual(night.jobs(), [{ issue: "AZ-1", state: "MERGED", park: null, attempts: 1 }]);
+  assert.deepEqual(verifyLog(night.folders.runs).problems, []);
+
+  const { pullRequests, branches } = night.world.state;
+  assert.deepEqual(pullRequests.map(({ status, merges }) => [status, merges]), [["merged", 1]]);
+  assert.deepEqual(Object.values(branches).map(({ pushes }) => pushes), [1]);
+  const [first] = night.events();
+  const report = readFileSync(join(night.folders.runs, first?.time.slice(0, 10) ?? "", "morning-report.md"), "utf8");
+  assert.match(report, /merged in pull request 1/);
+  assert.match(report, /Before: 1 open issues\n- After: 0 open issues/);
+});
+
+test("every message is acknowledged once its step is committed", async (t) => {
+  const night = TestNight.with(t, { 1: {} });
+  await night.run();
+  night.withStore((store) => assert.deepEqual(store.deliveries.toAcknowledge(), []));
+  const mailbox = JSON.parse(readFileSync(join(night.folders.state, "mailbox.json"), "utf8")) as { deliveries: { status: string }[] };
+  assert.equal(mailbox.deliveries.length, 17);
+  assert.ok(mailbox.deliveries.every(({ status }) => status === "acknowledged"));
+});
+
+const SOURCES = {
+  tests: { testsPass: [false, true] },
+  breaker: { sameBehaviour: [false, true] },
+  sonarqube: { gate: ["ERROR", "OK"] },
+  reviewer: { approved: [false, true] },
+} as const;
+
+for (const [source, script] of Object.entries(SOURCES)) {
+  test(`attempt 2 receives the findings of attempt 1 from ${source}`, async (t) => {
+    const night = TestNight.with(t, { 1: script });
+    await night.run();
+    assert.deepEqual(night.jobs(), [{ issue: "AZ-1", state: "MERGED", park: null, attempts: 2 }]);
+    const briefs = readLines(join(night.world.folder, "briefs.jsonl")).map((line) => (JSON.parse(line) as { brief: string }).brief);
+    assert.equal(briefs.length, 2);
+    assert.match(briefs[0] ?? "", /This is the first attempt/);
+    assert.ok(briefs[1]?.includes(`"source": "${source}"`));
+  });
+}
+
+test("a Fixer that fails before it commits is a used attempt", async (t) => {
+  const night = TestNight.with(t, { 1: { exitCodes: [1, 0] } });
+  assert.equal(await night.run(), "completed");
+  assert.deepEqual(night.jobs(), [{ issue: "AZ-1", state: "MERGED", park: null, attempts: 2 }]);
+});
+
+test("a job that fails three times is parked, and the next job still runs", async (t) => {
+  const night = TestNight.with(t, { 1: { gate: ["ERROR"] }, 2: {} });
+  assert.equal(await night.run(), "completed");
+  assert.deepEqual(night.jobs(), [
+    { issue: "AZ-1", state: "PARKED", park: "attempts_exhausted", attempts: 3 },
+    { issue: "AZ-2", state: "MERGED", park: null, attempts: 1 },
+  ]);
+});

@@ -1,0 +1,62 @@
+import type { ParkReason } from "../domain/states.js";
+import type { Clock } from "../util/clock.js";
+import type { PullRequest } from "./types.js";
+
+/** An outside service gave no usable answer. That is unknown, and never read as a no. */
+export class NoAnswerError extends Error {
+  override readonly name = "NoAnswerError";
+
+  constructor(
+    readonly what: string,
+    readonly park: ParkReason,
+    cause: unknown,
+  ) {
+    super(`No usable answer about ${what}: ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
+  }
+}
+
+export interface AskOptions {
+  readonly clock: Pick<Clock, "sleep">;
+  readonly tries: number;
+  readonly pauseMs: number;
+  readonly signal: AbortSignal;
+}
+
+export interface Question<T> {
+  readonly what: string;
+  readonly call: () => Promise<T>;
+  readonly accept: (answer: T) => boolean;
+  readonly park?: ParkReason;
+}
+
+export async function ask<T>(question: Question<T>, options: AskOptions): Promise<T> {
+  let problem: unknown;
+  for (let attempt = 1; attempt <= options.tries; attempt += 1) {
+    options.signal.throwIfAborted();
+    if (attempt > 1) await options.clock.sleep(options.pauseMs, options.signal);
+    try {
+      const answer = await question.call();
+      if (question.accept(answer)) return answer;
+      problem = new Error("the answer was not recognised");
+    } catch (error) {
+      problem = error;
+    }
+  }
+  throw new NoAnswerError(question.what, question.park ?? "unexplained", problem);
+}
+
+export const isText = (value: unknown): boolean => typeof value === "string" && value !== "";
+
+export const isFlag = (value: unknown): boolean => typeof value === "boolean";
+
+export const orMissing =
+  <T>(accept: (value: T) => boolean) =>
+  (value: T | undefined): boolean =>
+    value === undefined || accept(value);
+
+const STATUSES: ReadonlySet<unknown> = new Set(["open", "merged", "closed"]);
+
+export function isPullRequest(value: PullRequest): boolean {
+  const fields = (value ?? {}) as Partial<PullRequest>;
+  return Number.isInteger(fields.number) && STATUSES.has(fields.status) && isText(fields.headSha);
+}

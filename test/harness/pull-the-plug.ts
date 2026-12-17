@@ -1,0 +1,71 @@
+import assert from "node:assert/strict";
+import type { TestContext } from "node:test";
+import { GOOD } from "../fakes/world.js";
+import { startChild, type ChildHandle, type Cleanup } from "../support/child.js";
+import { tempFolder } from "../support/files.js";
+import { issue, TestNight, type JobEnd } from "../support/night.js";
+import { waitUntil } from "../support/wait.js";
+import * as check from "./assertions.js";
+import type { ChildOptions } from "./crew-child.js";
+import { killPoint, type KillPoint, type PlugSignal } from "./kill-points.js";
+
+const CREW = new URL("./crew-child.js", import.meta.url);
+
+export const startCrew = (t: Cleanup, night: TestNight, options: ChildOptions = {}): ChildHandle =>
+  startChild(t, CREW, [night.root, JSON.stringify(options)]);
+
+/** One job that merges, one too risky, one that always fails the gate and one whose issue is gone. */
+export function plugNight(root: string): TestNight {
+  const night = new TestNight(root);
+  night.world.create([
+    { issue: issue(1), script: GOOD },
+    { issue: issue(2, "BLOCKER"), script: GOOD },
+    { issue: issue(3), script: { ...GOOD, gate: ["ERROR"] } },
+    { issue: issue(4), script: { ...GOOD, open: false } },
+  ]);
+  return night;
+}
+
+const ends = (first: Omit<JobEnd, "issue">): JobEnd[] => [
+  { issue: "AZ-1", ...first },
+  { issue: "AZ-2", state: "SKIPPED", park: null, attempts: 0 },
+  { issue: "AZ-3", state: "PARKED", park: "attempts_exhausted", attempts: 3 },
+  { issue: "AZ-4", state: "SUPERSEDED", park: null, attempts: 0 },
+];
+
+export async function pullPlugAt(t: Cleanup, night: TestNight, point: KillPoint, signal: PlugSignal): Promise<void> {
+  const before = night.events().length;
+  const crew = startCrew(t, night, { pauseAt: point.name });
+  await waitUntil(`the crew reaches ${point.name}`, () => night.events().slice(before).some(point.matches), 60_000);
+  crew.process.kill(signal);
+  const { code, signal: endedBy } = await crew.exited;
+  if (signal === "SIGKILL") assert.equal(endedBy, "SIGKILL");
+  else assert.equal(code, 0, "a closed terminal is a clean stop");
+}
+
+export async function runToTheEnd(t: Cleanup, night: TestNight): Promise<void> {
+  const { code } = await startCrew(t, night).exited;
+  assert.equal(code, 0, "the restarted crew completes the night");
+  assert.equal(night.events("crew.stop").at(-1)?.result, "completed");
+}
+
+export async function pullThePlug(t: TestContext, point: KillPoint, signal: PlugSignal): Promise<void> {
+  const night = plugNight(tempFolder(t, "plug"));
+  const quarantine = point.name === "state:QUARANTINED";
+  if (quarantine) {
+    await pullPlugAt(t, night, killPoint("state:FIXING"), "SIGKILL");
+    await pullPlugAt(t, night, killPoint("state:FIXING"), "SIGKILL");
+  }
+  await pullPlugAt(t, night, point, signal);
+  await runToTheEnd(t, night);
+
+  const fixerWasKilled = point.name === "state:FIXING" || quarantine;
+  const attempts = fixerWasKilled ? 2 : 1;
+  check.assertEnds(night, ends({ state: quarantine ? "QUARANTINED" : "MERGED", park: null, attempts }));
+  check.assertOneOfEverything(night);
+  check.assertNothingRepeated(night);
+  check.assertFirstAttempt(night, "AZ-1", fixerWasKilled ? "killed" : "running");
+  check.assertLogIsWhole(night);
+  check.assertRestarts(night, quarantine ? 3 : 1);
+  check.assertResumedAt(night, point.resumesAt[signal]);
+}
