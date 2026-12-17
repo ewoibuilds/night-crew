@@ -35,14 +35,18 @@ function totalTokens(usage: unknown): number {
   return (typeof input === "number" ? input : 0) + (typeof output === "number" ? output : 0);
 }
 
+function parseFields(text: string | undefined): Record<string, unknown> | undefined {
+  try {
+    const value: unknown = JSON.parse(text ?? "");
+    return typeof value === "object" && value !== null ? (value as Record<string, unknown>) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** The process exit code decides. The file adds detail, and a missing or broken file never turns into a success. */
 export function readTirionResult(exitCode: number, resultFile: string | undefined): TirionResult {
-  let fields: Record<string, unknown> | undefined;
-  try {
-    fields = JSON.parse(resultFile ?? "") as Record<string, unknown>;
-  } catch {
-    fields = undefined;
-  }
+  const fields = parseFields(resultFile);
   const classification = EXIT_CLASSIFICATIONS.find((name) => name === fields?.["exit_classification"]) ?? "unknown";
   const agrees = fields !== undefined && fields["exit_code"] === exitCode && classification === "success";
   return {

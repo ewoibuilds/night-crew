@@ -38,6 +38,12 @@ test("assignments and headers keep their name and lose their value", () => {
   assert.equal(mask(`Authorization: Bearer ${value}`), `Authorization: Bearer ${MASKED}`);
 });
 
+test("a megabyte of test output is masked quickly", () => {
+  const startedAt = performance.now();
+  createMask(["hidden-value"])("a".repeat(1024 * 1024));
+  assert.ok(performance.now() - startedAt < 2_000);
+});
+
 test("ordinary text, commit ids and numbers are left alone", () => {
   const text = "Fixed python:S1481 in core.py at 3f786850e387550fdab836ed7e6dc881de23001b, 12 tests passed";
   assert.equal(createMask()(text), text);

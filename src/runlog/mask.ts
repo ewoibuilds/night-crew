@@ -17,7 +17,8 @@ const SECRET_SHAPES: readonly RegExp[] = [
 ];
 
 const BEARER = /\b(bearer|basic)\s+[A-Za-z0-9+/=._~-]{8,}/gi;
-const ASSIGNMENT = /\b([\w-]*(?:password|passwd|secret|token|api[_-]?key)[\w-]*)(\s*[=:]\s*)["']?[^\s"',;]{6,}["']?/gi;
+/** The name parts are bounded, so that a long run of letters cannot make the search slow. */
+const ASSIGNMENT = /\b([\w-]{0,40}(?:password|passwd|secret|token|api[_-]?key)[\w-]{0,40})(\s{0,4}[=:]\s{0,4})["']?[^\s"',;]{6,}["']?/gi;
 
 /** Hides the given secret values, and anything that has the shape of a secret. */
 export function createMask(secrets: Iterable<string | undefined> = []): Mask {
