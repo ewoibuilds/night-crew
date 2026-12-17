@@ -10,6 +10,9 @@ export interface Start {
   readonly checkpoints: number;
 }
 
+/** The process died, or stopped itself on an error it could not explain. A stop on request is not a crash. */
+export const wasCrash = ({ endedAt, stopReason }: Start): boolean => endedAt === null || stopReason === "fatal";
+
 function toStart(row: Record<string, SQLOutputValue>): Start {
   return {
     id: Number(row["start_id"]),
@@ -27,6 +30,10 @@ export class RunStore {
   unfinished(): string | undefined {
     const row = this.db.prepare("SELECT run_id FROM runs WHERE finished_at IS NULL ORDER BY started_at DESC LIMIT 1").get();
     return row === undefined ? undefined : String(row["run_id"]);
+  }
+
+  startedAt(runId: string): string {
+    return String(this.db.prepare("SELECT started_at FROM runs WHERE run_id = ?").get(runId)?.["started_at"]);
   }
 
   begin(runId: string, pid: number, at: string): Start {

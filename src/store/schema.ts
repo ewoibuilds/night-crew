@@ -98,18 +98,16 @@ CREATE TABLE intents (
 ) STRICT;
 
 CREATE TABLE checkpoints (
-  job_key TEXT NOT NULL REFERENCES jobs (job_key),
+  job_key TEXT PRIMARY KEY REFERENCES jobs (job_key),
   step TEXT NOT NULL,
-  sequence INTEGER NOT NULL,
   next_step TEXT NOT NULL,
   workflow_hash TEXT NOT NULL,
-  body TEXT NOT NULL,
-  PRIMARY KEY (job_key, step)
+  body TEXT NOT NULL
 ) STRICT;
 
 CREATE TABLE deliveries (
   delivery_id TEXT PRIMARY KEY,
-  job_key TEXT NOT NULL REFERENCES jobs (job_key),
+  thread TEXT NOT NULL,
   sequence INTEGER NOT NULL,
   step TEXT NOT NULL,
   sender TEXT NOT NULL,
@@ -117,7 +115,7 @@ CREATE TABLE deliveries (
   created_at TEXT NOT NULL,
   done_at TEXT,
   acked_at TEXT,
-  UNIQUE (job_key, sequence)
+  UNIQUE (thread, sequence)
 ) STRICT;
 
 CREATE TABLE reviews (

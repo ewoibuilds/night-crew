@@ -20,13 +20,13 @@ export class StopControl {
     return this.cancelController.signal;
   }
 
-  /** The first request wins: it is the reason the crew stopped. */
+  /** The first request is the reason the crew stopped. Only a broken invariant replaces it. */
   get request(): StopRequest | undefined {
     return this.first;
   }
 
   ask(request: StopRequest, graceMs?: number): void {
-    this.first ??= request;
+    if (this.first === undefined || request.reason === "fatal") this.first = request;
     this.drainController.abort(request.note);
     if (graceMs === undefined || this.timer !== undefined) return;
     this.timer = setTimeout(() => this.cancelController.abort(request.note), graceMs);

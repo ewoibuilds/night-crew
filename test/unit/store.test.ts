@@ -98,21 +98,20 @@ test("the same step keeps its message, and the next step gets the next number", 
   const store = storeWithJob(t);
   const first = store.deliveries.ensure(JOB_KEY, "lease", "planner", AT);
   assert.deepEqual(store.deliveries.ensure(JOB_KEY, "lease", "planner", AT), first);
-  store.deliveries.finish(first.id, AT);
+  store.deliveries.finish(JOB_KEY, AT);
   const second = store.deliveries.ensure(JOB_KEY, "worktree", "supervisor", AT);
   assert.equal(second.sequence, first.sequence + 1);
   assert.deepEqual(store.deliveries.toAcknowledge().map((delivery) => delivery.id), [first.id]);
 });
 
-test("the latest checkpoint wins, and the one after an earlier step stays available", (t) => {
+test("a job keeps only its latest checkpoint", (t) => {
   const store = storeWithJob(t);
   const base = { jobKey: JOB_KEY, workflowHash: "hash" };
   store.checkpoints.save({ ...base, step: "begin_attempt", nextStep: "fix", body: "1" });
   store.checkpoints.save({ ...base, step: "fix", nextStep: "fingerprint", body: "2" });
   assert.equal(store.checkpoints.latest(JOB_KEY)?.step, "fix");
-  store.checkpoints.save({ ...base, step: "begin_attempt", nextStep: "fix", body: "3" });
-  assert.equal(store.checkpoints.latest(JOB_KEY)?.body, "3");
-  assert.equal(store.checkpoints.after(JOB_KEY, "fix")?.body, "2");
+  store.checkpoints.clear(JOB_KEY);
+  assert.equal(store.checkpoints.latest(JOB_KEY), undefined);
 });
 
 test("a run is resumed until it ends for the night", (t) => {

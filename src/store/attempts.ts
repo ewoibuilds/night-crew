@@ -53,8 +53,9 @@ export class AttemptStore {
     return this.db.prepare("SELECT * FROM attempts WHERE job_key = ? ORDER BY number").all(jobKey).map(toAttempt);
   }
 
-  ids(): Set<string> {
-    return new Set(this.db.prepare("SELECT attempt_id FROM attempts").all().map((row) => String(row["attempt_id"])));
+  countSince(at: string): number {
+    const row = this.db.prepare("SELECT COUNT(*) AS used FROM attempts WHERE created_at >= ? AND status <> 'ready'").get(at);
+    return Number(row?.["used"]);
   }
 
   setStatus(id: string, status: AttemptStatus, detail = ""): void {

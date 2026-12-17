@@ -1,4 +1,3 @@
-import type { SQLOutputValue } from "node:sqlite";
 import type { JobStep } from "../domain/steps.js";
 import type { Database } from "./database.js";
 
@@ -10,47 +9,26 @@ export interface SavedCheckpoint {
   readonly body: string;
 }
 
-function toCheckpoint(row: Record<string, SQLOutputValue>): SavedCheckpoint {
-  return {
-    jobKey: String(row["job_key"]),
-    step: String(row["step"]) as JobStep,
-    nextStep: String(row["next_step"]),
-    workflowHash: String(row["workflow_hash"]),
-    body: String(row["body"]),
-  };
-}
-
-/** Keeps the latest checkpoint after each step, so a changed candidate can go back to its Fixer step. */
+/** Keeps the latest checkpoint of each job. */
 export class CheckpointStore {
   constructor(private readonly db: Database) {}
 
-  save(checkpoint: SavedCheckpoint): void {
+  save({ jobKey, step, nextStep, workflowHash, body }: SavedCheckpoint): void {
     this.db
-      .prepare(
-        `INSERT INTO checkpoints (job_key, step, sequence, next_step, workflow_hash, body)
-         VALUES (?, ?, (SELECT COALESCE(MAX(sequence), 0) + 1 FROM checkpoints WHERE job_key = ?), ?, ?, ?)
-         ON CONFLICT (job_key, step) DO UPDATE SET
-           sequence = excluded.sequence, next_step = excluded.next_step,
-           workflow_hash = excluded.workflow_hash, body = excluded.body`,
-      )
-      .run(
-        checkpoint.jobKey,
-        checkpoint.step,
-        checkpoint.jobKey,
-        checkpoint.nextStep,
-        checkpoint.workflowHash,
-        checkpoint.body,
-      );
+      .prepare("INSERT OR REPLACE INTO checkpoints (job_key, step, next_step, workflow_hash, body) VALUES (?, ?, ?, ?, ?)")
+      .run(jobKey, step, nextStep, workflowHash, body);
   }
 
   latest(jobKey: string): SavedCheckpoint | undefined {
-    const row = this.db.prepare("SELECT * FROM checkpoints WHERE job_key = ? ORDER BY sequence DESC LIMIT 1").get(jobKey);
-    return row === undefined ? undefined : toCheckpoint(row);
-  }
-
-  after(jobKey: string, step: JobStep): SavedCheckpoint | undefined {
-    const row = this.db.prepare("SELECT * FROM checkpoints WHERE job_key = ? AND step = ?").get(jobKey, step);
-    return row === undefined ? undefined : toCheckpoint(row);
+    const row = this.db.prepare("SELECT * FROM checkpoints WHERE job_key = ?").get(jobKey);
+    if (row === undefined) return undefined;
+    return {
+      jobKey: String(row["job_key"]),
+      step: String(row["step"]) as JobStep,
+      nextStep: String(row["next_step"]),
+      workflowHash: String(row["workflow_hash"]),
+      body: String(row["body"]),
+    };
   }
 
   clear(jobKey: string): void {
