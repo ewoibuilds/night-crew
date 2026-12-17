@@ -30,6 +30,11 @@ export class FakeWorktrees implements Worktrees {
     return content === undefined ? undefined : sha256(content);
   }
 
+  async fileHash(file: string, sha: string): Promise<string | undefined> {
+    const content = this.world.files(sha)[file];
+    return content === undefined ? undefined : sha256(content);
+  }
+
   async create(worktree: string, baseSha: string): Promise<void> {
     this.world.count("worktree", worktree);
     if (existsSync(worktree)) throw new Error("A worktree is never used twice.");

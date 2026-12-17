@@ -12,7 +12,7 @@ async function nightStep(
   services: CrewServices,
   step: NightStep,
   sender: CrewRole,
-  work: () => Promise<() => void>,
+  work: (startedAt: string) => Promise<(() => void) | undefined>,
 ): Promise<boolean> {
   const { store, journal, mailbox, limits, runId } = services;
   const thread = nightThread(runId);
@@ -20,7 +20,9 @@ async function nightStep(
   const delivery = store.transaction(() => store.deliveries.ensure(thread, step, sender, timeOf(services)));
   await mailbox.send(delivery);
   await mailbox.claim(delivery, limits.stepTimeoutMs + limits.leaseMarginMs);
-  const saveWork = await runRole(STEP_ROLES[step], work);
+  const saveWork = await runRole(STEP_ROLES[step], () => work(delivery.createdAt));
+  // A stop cut the step short. It stays open and runs again from its start.
+  if (saveWork === undefined) return false;
   store.transaction(() => {
     saveWork();
     store.deliveries.finish(thread, timeOf(services));
@@ -66,9 +68,9 @@ async function planNight(services: CrewServices): Promise<void> {
 
 export async function scoutAndPlan(services: CrewServices): Promise<void> {
   const { hooks, mailbox, stop } = services;
-  const scouted = await nightStep(services, "scout", "supervisor", async () => {
-    const report = await scout(services);
-    return () => saveJobList(services, report);
+  const scouted = await nightStep(services, "scout", "supervisor", async (startedAt) => {
+    const report = await scout(services, startedAt);
+    return report === undefined ? undefined : () => saveJobList(services, report);
   });
   if (scouted) {
     await hooks.reached("state:DISCOVERED");

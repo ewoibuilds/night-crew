@@ -28,8 +28,14 @@ export interface AttemptContext {
 
 export type FoundIssue = Omit<IssueFacts, "fileHash">;
 
+/** The open issues of one SonarQube analysis, and the commit that analysis looked at. */
+export interface AnalysedIssues {
+  readonly commit: string;
+  readonly issues: readonly FoundIssue[];
+}
+
 export interface IssueSource {
-  openIssues(): Promise<readonly FoundIssue[]>;
+  openIssues(): Promise<AnalysedIssues>;
   isOpen(issueKey: string): Promise<boolean>;
 }
 
@@ -99,6 +105,8 @@ export interface WorktreeDiff {
 export interface Worktrees {
   /** The sha256 of a file on main, or undefined when main does not have it. */
   mainFileHash(file: string): Promise<string | undefined>;
+  /** The sha256 of a file at a commit, or undefined when that commit does not have it. */
+  fileHash(file: string, sha: string): Promise<string | undefined>;
   create(worktree: string, baseSha: string): Promise<void>;
   remove(worktree: string): Promise<void>;
   inspect(worktree: string): Promise<WorktreeState | undefined>;

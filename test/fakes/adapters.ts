@@ -46,7 +46,7 @@ export function fakeAdapters(world: FakeWorld, options: FakeOptions = {}): CrewA
     issues: {
       openIssues: async () => {
         world.count("scout", "all");
-        return world.state.issues;
+        return world.analysedIssues();
       },
       isOpen: async (issueKey) => world.state.issues.some((issue) => issue.issueKey === issueKey) && world.script(issueKey).open,
     },
