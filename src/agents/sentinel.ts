@@ -21,6 +21,10 @@ export function brokenInvariants(store: CrewStore): string[] {
   const jobs = store.jobs.all();
   const active = jobs.filter(({ state }) => isActive(state));
   const problems = active.length > 1 ? [`${active.length} jobs are active at the same time`] : [];
+  const busy = jobs.filter(({ state }) => state === "PLANNED" || isActive(state)).map(({ file }) => file);
+  for (const file of new Set(busy.filter((file, index) => busy.indexOf(file) !== index))) {
+    problems.push(`two jobs on ${file} are planned or active at the same time`);
+  }
   return [...problems, ...jobs.flatMap((job) => problemsOf(store, job))];
 }
 

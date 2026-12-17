@@ -7,12 +7,14 @@ import { runRole } from "./runtime.js";
 import { saveUpdate } from "./save-step.js";
 import { nightThread, timeOf, type CrewServices } from "./services.js";
 
+type StepCounts = Readonly<Record<string, number>>;
+
 /** Does one step of the night unless it is already committed, with the same message and acknowledgement as job steps. */
 async function nightStep(
   services: CrewServices,
   step: NightStep,
   sender: CrewRole,
-  work: (startedAt: string) => Promise<(() => void) | undefined>,
+  work: (startedAt: string) => Promise<(() => StepCounts | void) | undefined>,
 ): Promise<boolean> {
   const { store, journal, mailbox, limits, runId } = services;
   const thread = nightThread(runId);
@@ -24,7 +26,7 @@ async function nightStep(
   // A stop cut the step short. It stays open and runs again from its start.
   if (saveWork === undefined) return false;
   store.transaction(() => {
-    saveWork();
+    const counts = saveWork() ?? {};
     store.deliveries.finish(thread, timeOf(services));
     store.runs.countCheckpoint(services.startId);
     const number = NIGHT_STEPS.indexOf(step) + 1;
@@ -32,7 +34,7 @@ async function nightStep(
       agent: STEP_ROLES[step],
       event: "step.done",
       result: `${step}: passed`,
-      data: { step, number, of: NIGHT_STEPS.length },
+      data: { ...counts, step, number, of: NIGHT_STEPS.length },
     });
   });
   journal.publish();
@@ -59,11 +61,16 @@ function saveJobList({ store, journal, ...services }: CrewServices, { issues, op
   });
 }
 
-async function planNight(services: CrewServices): Promise<void> {
-  for (const { job, to, rank, note } of await plan(services)) {
-    const result = passed(note, { details: { rank, planNote: note } });
+async function planRound(services: CrewServices): Promise<StepCounts> {
+  const { decisions, waitingForFile, waitingForRoom } = await plan(services);
+  const round = services.store.rounds.latest(services.runId)?.number ?? null;
+  for (const { job, to, rank, note } of decisions) {
+    const planned = to === "PLANNED" ? { plannedRun: services.runId, plannedRound: round } : {};
+    const result = passed(note, { details: { rank, planNote: note, ...planned } });
     await saveUpdate(services, { job, actor: "planner", result, to });
   }
+  const planned = decisions.filter(({ to }) => to === "PLANNED").length;
+  return { planned, waiting_for_file: waitingForFile, waiting_for_room: waitingForRoom };
 }
 
 export async function scoutAndPlan(services: CrewServices): Promise<void> {
@@ -78,8 +85,8 @@ export async function scoutAndPlan(services: CrewServices): Promise<void> {
   }
   if (stop.drain.aborted) return;
   const planned = await nightStep(services, "plan", "scout", async () => {
-    await planNight(services);
-    return () => undefined;
+    const counts = await planRound(services);
+    return () => counts;
   });
   if (planned) await mailbox.acknowledgeDone();
 }

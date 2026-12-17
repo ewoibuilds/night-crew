@@ -12,7 +12,7 @@ import { createMask } from "../../src/runlog/mask.js";
 import type { Attempt } from "../../src/store/attempts.js";
 import type { Job } from "../../src/store/jobs.js";
 import { limitText } from "../../src/util/limit-text.js";
-import { JOB_KEY, storeWithJob } from "../support/store.js";
+import { AT, FACTS, JOB_KEY, storeWithJob } from "../support/store.js";
 
 const JOB: Job = {
   key: "key",
@@ -140,18 +140,18 @@ test("the Planner takes the safest jobs first and says why it skips the others",
     { ...JOB, key: "e", rule: "hard" },
     { ...JOB, key: "f", severity: "constructor" },
   ];
-  const decisions = planJobs(jobs, (rule) => (rule === "hard" ? 3 : 0), { maxRisk: 3, room: 1 });
+  const decisions = planJobs(jobs, (rule) => (rule === "hard" ? 3 : 0), { maxRisk: 3 });
   assert.deepEqual(decisions.map(({ key, to }) => [key, to]), [
-    ["a", "PLANNED"],
+    ["a", "ELIGIBLE"],
     ["b", "SKIPPED"],
-    ["c", "SKIPPED"],
+    ["c", "ELIGIBLE"],
     ["d", "SKIPPED"],
     ["e", "SKIPPED"],
     ["f", "SKIPPED"],
   ]);
   const notes = new Map(decisions.map(({ key, note }) => [key, note]));
   assert.match(notes.get("b") ?? "", /never be changed/);
-  assert.match(notes.get("c") ?? "", /batch is full/);
+  assert.equal(notes.get("c"), "risk 2", "a job without room is not skipped, it waits");
   assert.match(notes.get("e") ?? "", /risk 4 is over the limit/);
 });
 
@@ -190,4 +190,13 @@ test("the Sentinel sees a merged job without a confirmed merge", (t) => {
   assert.deepEqual(brokenInvariants(store), []);
   store.db.prepare("UPDATE jobs SET state = 'MERGED', candidate_sha = 'a', pr_number = 1 WHERE job_key = ?").run(JOB_KEY);
   assert.match(brokenInvariants(store).join(), /without a confirmed merge/);
+});
+
+test("the Sentinel sees two jobs on the same file that are planned or active at once", (t) => {
+  const store = storeWithJob(t);
+  store.transaction(() => store.jobs.insert("other", { ...FACTS, issueKey: "AZ-2" }, "scout", AT));
+  store.db.prepare("UPDATE jobs SET state = 'PLANNED' WHERE job_key = ?").run(JOB_KEY);
+  assert.deepEqual(brokenInvariants(store), []);
+  store.db.prepare("UPDATE jobs SET state = 'LEASED' WHERE job_key = 'other'").run();
+  assert.match(brokenInvariants(store).join(), new RegExp(`two jobs on ${FACTS.file} are planned or active`));
 });
