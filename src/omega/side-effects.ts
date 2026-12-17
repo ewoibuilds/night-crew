@@ -162,11 +162,10 @@ export async function settle(run: JobRun, effect: SideEffect): Promise<Settled> 
     }
     if (attempt === limits.adapterTries) break;
     if (attempt > 0) await adapters.clock.sleep(limits.adapterPauseMs, stop.cancel);
+    let called = false;
     try {
       await effect.act();
-      journal.write({ jobId: job.key, agent: "supervisor", event: "effect.done", result: effect.kind, data: { kind: effect.kind } });
-      journal.flush();
-      await hooks.reached(`effect:${effect.kind}`);
+      called = true;
     } catch (error) {
       stop.cancel.throwIfAborted();
       if (error instanceof HeadChangedError) {
@@ -174,6 +173,11 @@ export async function settle(run: JobRun, effect: SideEffect): Promise<Settled> 
         return { refused: { reason: "head_changed", note: error.message } };
       }
       problem = error;
+    }
+    if (called) {
+      journal.write({ jobId: job.key, agent: "supervisor", event: "effect.done", result: effect.kind, data: { kind: effect.kind } });
+      journal.flush();
+      await hooks.reached(`effect:${effect.kind}`);
     }
   }
   throw new NoAnswerError(`the ${effect.kind} of ${job.key}`, "unexplained", problem);

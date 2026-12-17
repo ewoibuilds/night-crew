@@ -114,8 +114,8 @@ function openCrew(options: CrewOptions, self: HostProcess, mask: Mask, stop: Sto
 
 async function recordVortex({ adapters, journal }: CrewServices): Promise<void> {
   const { vortexReady } = adapters;
-  const ready = vortexReady === undefined ? undefined : await vortexReady().catch(() => false);
-  const result = ready === undefined ? "off" : ready ? "ready" : "not ready";
+  let result = "off";
+  if (vortexReady !== undefined) result = (await vortexReady().catch(() => false)) ? "ready" : "not ready";
   journal.write({ agent: "supervisor", event: "preflight.vortex", result });
 }
 

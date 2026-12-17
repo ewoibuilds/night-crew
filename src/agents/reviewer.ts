@@ -9,8 +9,9 @@ function toResult(run: JobRun, { approved, reason }: ReviewVerdict, note: string
 }
 
 export async function review(run: JobRun): Promise<StepResult> {
-  const { services, candidateSha: sha } = run;
+  const { services } = run;
   if (run.attemptIsOver) return skipped(run.attempt.detail);
+  const { candidateSha: sha } = run;
   const { reviewer } = services.adapters;
   const key = { sha, model: reviewer.model, promptVersion: reviewer.promptVersion };
   const stored = services.store.reviews.find(key);

@@ -88,8 +88,6 @@ test("a command row exists before its process does, until the attempt is cleared
   const command = store.commands.begin({ attemptId: id, role: "fixer", step: "fix", at: AT });
   assert.deepEqual(store.commands.attemptsToClear(), [id]);
   store.commands.started(command, { pid: 10, startTime: "99", bootId: "boot" });
-  assert.equal(store.commands.hasRun(id, "fixer"), true);
-  assert.equal(store.commands.hasRun(id, "breaker"), false);
   store.commands.cleared(id, AT);
   assert.deepEqual(store.commands.attemptsToClear(), []);
 });

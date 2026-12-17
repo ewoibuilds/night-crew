@@ -36,8 +36,9 @@ export async function verify(run: JobRun): Promise<StepResult> {
 }
 
 export async function analyse(run: JobRun): Promise<StepResult> {
-  const { attempt, candidateSha, services } = run;
+  const { attempt, services } = run;
   if (run.attemptIsOver) return skipped(attempt.detail);
+  const { candidateSha } = run;
   await services.adapters.gate.analyse(run.context("verifier", "analyse"), candidateSha);
   const { verdict, reading } = await waitForGate(services, candidateSha);
   if (verdict === "ok") return passed("the gate is OK for the candidate");

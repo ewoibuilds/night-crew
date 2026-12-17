@@ -49,6 +49,12 @@ for (const [source, script] of Object.entries(SOURCES)) {
   });
 }
 
+test("a Fixer that fails before it commits is a used attempt", async (t) => {
+  const night = TestNight.with(t, { 1: { exitCodes: [1, 0] } });
+  assert.equal(await night.run(), "completed");
+  assert.deepEqual(night.jobs(), [{ issue: "AZ-1", state: "MERGED", park: null, attempts: 2 }]);
+});
+
 test("a job that fails three times is parked, and the next job still runs", async (t) => {
   const night = TestNight.with(t, { 1: { gate: ["ERROR"] }, 2: {} });
   assert.equal(await night.run(), "completed");

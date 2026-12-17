@@ -41,8 +41,4 @@ export class CommandStore {
     const rows = this.db.prepare("SELECT DISTINCT attempt_id FROM commands WHERE cleared_at IS NULL").all();
     return rows.map((row) => String(row["attempt_id"]));
   }
-
-  hasRun(attemptId: string, role: string): boolean {
-    return this.db.prepare("SELECT 1 FROM commands WHERE attempt_id = ? AND role = ?").get(attemptId, role) !== undefined;
-  }
 }
