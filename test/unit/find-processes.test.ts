@@ -23,6 +23,17 @@ test("a process that names the worktree without the attempt id is foreign, not a
   assert.deepEqual(foreign.map(({ pid }) => pid), [10, 11, 12]);
 });
 
+test("an editor on a worktree file is foreign, because its readable environment has no attempt id", () => {
+  const own = { attemptId, worktree: `/worktrees/${attemptId}` };
+  const { table } = new FakeProcesses([
+    { pid: 10, commandLine: `vim\0${own.worktree}/core.py\0`, environment: "EDITOR=vim\0" },
+    { pid: 11, commandLine: `tirion\0--cd\0${own.worktree}\0`, hidden: true },
+  ]);
+  const { matches, foreign } = findProcesses(own, { table, selfPid: SELF_PID, ownUid: OWN_UID });
+  assert.deepEqual(matches.map(({ pid }) => pid), [11]);
+  assert.deepEqual(foreign.map(({ pid }) => pid), [10]);
+});
+
 test("a folder whose name only starts like the worktree is unrelated", () => {
   const { matches, foreign } = scan(
     { pid: 10, commandLine: "less\0/worktrees/job-1-2/core.py\0" },

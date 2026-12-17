@@ -19,11 +19,11 @@ function scan(...processes: FakeProcess[]): ProcessScan {
 
 const pids = (items: readonly { readonly pid: number }[]): number[] => items.map((item) => item.pid);
 
-test("a process matches by its environment or by its command line", () => {
+test("a process matches by its environment, or by its command line when it hides its environment", () => {
   const { matches } = scan(
     { pid: 10, environment: marked },
-    { pid: 11, commandLine: `tirion\0--cd\0${worktree}\0` },
-    { pid: 12, commandLine: `tool\0--out=/results/${attemptId}.json\0` },
+    { pid: 11, hidden: true, commandLine: `tirion\0--cd\0${worktree}\0` },
+    { pid: 12, hidden: true, commandLine: `tool\0--out=/results/${attemptId}.json\0` },
     { pid: 13, commandLine: "vim\0notes.txt\0" },
   );
   assert.deepEqual(
@@ -98,7 +98,7 @@ test("a process that cannot be stopped is reported as a survivor", async () => {
 });
 
 test("a process of another user is never signalled", async () => {
-  const layer = new FakeProcesses([{ pid: 10, commandLine: `tool\0${attemptId}\0`, uid: 0 }]);
+  const layer = new FakeProcesses([{ pid: 10, hidden: true, commandLine: `tool\0${attemptId}\0`, uid: 0 }]);
   const outcome = await stopProcesses(target, layer, LIMITS);
   assert.deepEqual(layer.signals, []);
   assert.deepEqual(pids(outcome.survivors), [10]);

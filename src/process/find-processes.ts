@@ -61,14 +61,18 @@ function namesFolder(text: string, folder: string): boolean {
 }
 
 function judge({ table, target, ownUid }: ScanContext, pid: number): Verdict {
+  // Read in this order, because a process that is still starting gets its command line and environment together.
+  const commandLine = table.commandLine(pid);
   const environment = table.environment(pid);
   if (environment.kind === "text") {
     const marker = `${ATTEMPT_ID_VARIABLE}=${target.attemptId}`;
     if (environment.value.split("\0").includes(marker)) return "environment";
   }
-  const commandLine = table.commandLine(pid);
   const words = commandLine.kind === "text" ? commandLine.value : "";
-  if (containsWholeValue(words, target.attemptId)) return "command_line";
+  if (containsWholeValue(words, target.attemptId)) {
+    // The crew gives every command the id in its environment. Readable and without it means somebody else started it.
+    return environment.kind === "hidden" ? "command_line" : "foreign";
+  }
 
   const folder = table.workingDirectory(pid);
   const worksInside = folder.kind === "text" && isInside(folder.value, target.worktree);
