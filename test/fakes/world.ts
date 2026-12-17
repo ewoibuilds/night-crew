@@ -16,6 +16,9 @@ export interface Script {
   readonly sameBehaviour: readonly boolean[];
   readonly gate: readonly string[];
   readonly approved: readonly boolean[];
+  /** The token count of each Fixer or Reviewer run, in order. Null is a run that reported none. */
+  readonly fixerTokens?: readonly (number | null)[];
+  readonly reviewerTokens?: readonly (number | null)[];
 }
 
 export interface FakePullRequest extends PullRequest {

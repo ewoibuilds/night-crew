@@ -79,6 +79,18 @@ test("a result file only counts as success when it agrees with the exit code", (
   assert.equal(readTirionResult(75, undefined).exitCode, 75);
 });
 
+test("a result without a whole token count has no count, never 0", () => {
+  const file = { exit_code: 0, exit_classification: "success", session_id: "s", final_text: "ok" };
+  const tokensOf = (usage: unknown): number | null => readTirionResult(0, JSON.stringify({ ...file, usage })).tokens;
+  assert.equal(readTirionResult(0, JSON.stringify(file)).tokens, null);
+  assert.equal(readTirionResult(75, undefined).tokens, null);
+  assert.equal(tokensOf({ input_tokens: 2 }), null, "half a count is no count");
+  assert.equal(tokensOf({ total_tokens: "12" }), null);
+  assert.equal(tokensOf({ total_tokens: -1 }), null);
+  assert.equal(tokensOf({ total_tokens: 0 }), 0, "a reported 0 is a count");
+  assert.equal(tokensOf({ total_tokens: 12, input_tokens: 2, output_tokens: 3 }), 12);
+});
+
 test("the Tirion calls keep the session in the process and restrict it", () => {
   const call = { worktree: "/w/id", resultFile: "/r/id.json", timeoutSeconds: 60 };
   const fixer = fixerArgs(call).join(" ");

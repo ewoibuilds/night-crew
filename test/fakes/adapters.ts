@@ -21,13 +21,19 @@ export interface FakeOptions {
 
 export const REVIEWER_MODEL = "fake-reviewer";
 
+/** What a run reports when its script names no count. */
+export const FIXER_TOKENS = 1_000;
+export const REVIEWER_TOKENS = 400;
+
 /** Every call leaves a line in the world's call log, named after the attempt, so repeats can be counted. */
 export function fakeAdapters(world: FakeWorld, options: FakeOptions = {}): CrewAdapters {
   const issueOf = (jobKey: string): string => jobKey.slice(0, jobKey.indexOf("."));
-  const enter = async (role: CommandRole, context: AttemptContext): Promise<{ script: Script; number: number }> => {
+  const enter = async (role: CommandRole, context: AttemptContext): Promise<{ script: Script; number: number; call: number }> => {
     const issue = issueOf(context.jobKey);
     world.count(role, `${issue} ${context.attemptId}`);
     const attempts = new Set(world.calls("fixer").map(({ subject }) => subject).filter((subject) => subject.startsWith(`${issue} `)));
+    // Which run of this role for the issue this is, counting a retry within one attempt as a run of its own.
+    const call = world.calls(role).filter(({ subject }) => subject.startsWith(`${issue} `)).length;
     const { realCommand } = options;
     if (realCommand?.role === role) {
       const { command, args } =
@@ -36,7 +42,7 @@ export function fakeAdapters(world: FakeWorld, options: FakeOptions = {}): CrewA
           : { command: process.execPath, args: [STUB, realCommand.mode, context.attemptId] };
       await context.run({ command, args, timeoutMs: 120_000 });
     }
-    return { script: world.script(issue), number: attempts.size };
+    return { script: world.script(issue), number: attempts.size, call };
   };
 
   return {
@@ -63,7 +69,7 @@ export function fakeAdapters(world: FakeWorld, options: FakeOptions = {}): CrewA
     },
     builder: {
       fix: async (context, brief) => {
-        const { script, number } = await enter("fixer", context);
+        const { script, number, call } = await enter("fixer", context);
         appendFileSync(join(world.folder, "briefs.jsonl"), `${JSON.stringify({ attemptId: context.attemptId, brief })}\n`);
         const exitCode = answer(script.exitCodes, number);
         const issue = world.state.issues.find(({ issueKey }) => issueKey === issueOf(context.jobKey));
@@ -71,7 +77,8 @@ export function fakeAdapters(world: FakeWorld, options: FakeOptions = {}): CrewA
           appendFileSync(join(context.worktree, issue.file), `# fixed in attempt ${number}\n`);
         }
         const classification = exitCode === 0 ? "success" : "failure";
-        return { exitCode, classification, sessionId: `session-${number}`, tokens: 1_000, finalText: "" };
+        const tokens = answer(script.fixerTokens ?? [FIXER_TOKENS], call);
+        return { exitCode, classification, sessionId: `session-${number}`, tokens, finalText: "" };
       },
     },
     tests: {
@@ -90,8 +97,9 @@ export function fakeAdapters(world: FakeWorld, options: FakeOptions = {}): CrewA
       model: REVIEWER_MODEL,
       promptVersion: "1",
       review: async (context) => {
-        const { script, number } = await enter("reviewer", context);
-        return { approved: answer(script.approved, number), reason: "reviewer: the change is too wide" };
+        const { script, number, call } = await enter("reviewer", context);
+        const tokens = answer(script.reviewerTokens ?? [REVIEWER_TOKENS], call);
+        return { approved: answer(script.approved, number), reason: "reviewer: the change is too wide", tokens };
       },
     },
   };

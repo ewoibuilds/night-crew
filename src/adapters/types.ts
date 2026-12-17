@@ -88,7 +88,11 @@ export interface Reviewer {
   /** Together with the commit, these decide whether a stored verdict may be used again. */
   readonly model: string;
   readonly promptVersion: string;
-  review(context: AttemptContext, candidateSha: string): Promise<{ readonly approved: boolean; readonly reason: string }>;
+  /** `tokens` is the count the run reported. Missing or null means it reported none. */
+  review(
+    context: AttemptContext,
+    candidateSha: string,
+  ): Promise<{ readonly approved: boolean; readonly reason: string; readonly tokens?: number | null }>;
 }
 
 export interface WorktreeState {

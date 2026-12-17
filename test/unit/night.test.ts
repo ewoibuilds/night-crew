@@ -57,6 +57,31 @@ test("a Fixer that fails before it commits is a used attempt", async (t) => {
   assert.deepEqual(night.jobs(), [{ issue: "AZ-1", state: "MERGED", park: null, attempts: 2 }]);
 });
 
+test("every Fixer and Reviewer run is saved with its own token count, and a missing count stays missing", async (t) => {
+  // Attempt 1 loses its connection twice, once without a count. Attempt 2 succeeds, and its review reports no count.
+  const night = TestNight.with(t, { 1: { exitCodes: [75, 0], fixerTokens: [100, null, 300], reviewerTokens: [null] } });
+  assert.equal(await night.run(), "window_closed");
+  assert.deepEqual(night.jobs(), [{ issue: "AZ-1", state: "MERGED", park: null, attempts: 2 }]);
+  const rows = night.withStore((store) => store.db.prepare("SELECT role, round, tokens FROM token_use ORDER BY id").all());
+  assert.deepEqual(
+    rows.map((row) => [row["role"], row["round"], row["tokens"]]),
+    [["fixer", 1, 100], ["fixer", 1, null], ["fixer", 1, 300], ["reviewer", 1, null]],
+  );
+  const spent = (step: string): unknown[] =>
+    night
+      .events("step.done")
+      // A step that was skipped because its attempt was over ran no model and says nothing about tokens.
+      .filter(({ data }) => data?.["step"] === step && data["runs"] !== undefined)
+      .map(({ data }) => [data?.["tokens"], data?.["runs"], data?.["runs_without_tokens"], data?.["file"], data?.["rule"]]);
+  assert.deepEqual(spent("fix"), [
+    [100, 2, 1, "library/module_1.py", "python:S1481"],
+    [300, 1, 0, "library/module_1.py", "python:S1481"],
+  ]);
+  assert.deepEqual(spent("review"), [[0, 1, 1, "library/module_1.py", "python:S1481"]]);
+  const [end] = night.events("round.end");
+  assert.deepEqual([end?.data?.["tokens"], end?.data?.["runs"], end?.data?.["runs_without_tokens"]], [400, 4, 2]);
+});
+
 test("a job that fails three times is parked, and the next job still runs", async (t) => {
   const night = TestNight.with(t, { 1: { gate: ["ERROR"] }, 2: {} });
   assert.equal(await night.run(), "window_closed");
