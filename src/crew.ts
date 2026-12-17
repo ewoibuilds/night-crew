@@ -18,7 +18,7 @@ import { linuxProcTable } from "./process/proc-table.js";
 import { handleSignals } from "./process/signals.js";
 import { StopControl, type StopRequest } from "./process/stop-control.js";
 import { linuxProcessLayer, type ProcessLayer } from "./process/stop-processes.js";
-import { writeMorningReport } from "./report/morning-report.js";
+import { CONTINUED_RUN, writeMorningReport } from "./report/morning-report.js";
 import { resumeCrew, type LastStop } from "./resume/resume.js";
 import { Journal } from "./runlog/journal.js";
 import { readEvents } from "./runlog/log-files.js";
@@ -92,8 +92,13 @@ function openCrew(options: CrewOptions, self: HostProcess, mask: Mask, stop: Sto
     journal.write({
       agent: "supervisor",
       event: "crew.start",
-      result: unfinished === undefined ? "new run" : "continued run",
-      data: { pid: self.pid, max_jobs: maxJobsPerNight, max_fixer_runs: maxFixerRunsPerNight },
+      result: unfinished === undefined ? "new run" : CONTINUED_RUN,
+      data: {
+        pid: self.pid,
+        max_jobs: maxJobsPerNight,
+        max_fixer_runs: maxFixerRunsPerNight,
+        ...(last === undefined ? {} : { stopped_at: last.at, crashed: last.crashed }),
+      },
     });
     if (log.repair !== undefined) {
       const { file, bytesCut } = log.repair;

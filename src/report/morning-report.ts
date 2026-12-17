@@ -12,6 +12,9 @@ export interface ReportTarget {
   readonly timeZone?: string;
 }
 
+/** The result of a `crew.start` line that goes on with an interrupted run. */
+export const CONTINUED_RUN = "continued run";
+
 const NOT_FINISHED = new Set(["PARKED", "QUARANTINED", "SUPERSEDED", "SKIPPED"]);
 
 /** Text in the log can come from outside, so it must not be able to shape the report. */
@@ -77,16 +80,29 @@ class Report {
   }
 
   private health(): string[] {
-    const resumes = this.named("crew.resumed").map(({ time, data }) => {
-      const how = data?.["crashed"] === true ? "crashed" : "stopped";
-      const step = `step ${plain(data?.["number"])} of ${plain(data?.["of"])} (${plain(data?.["step"])})`;
-      return `${how} at ${this.time(data?.["stopped_at"])}, picked up at ${this.time(time)} from ${step}`;
-    });
     const repairs = this.named("log.repaired").map(({ time, result }) => `${this.time(time)} the log was repaired: ${plain(result)}`);
     const cleared = this.named("processes.stopped").map(({ time, result }) => `${this.time(time)} leftover processes: ${plain(result)}`);
     const stop = this.named("crew.stop").at(-1);
     const ending = stop === undefined ? "The run has no recorded stop." : `Last stop: ${plain(stop.result)} at ${this.time(stop.time)}.`;
-    return [...list([...resumes, ...repairs, ...cleared], "No interruptions."), "", ending];
+    return [...list([...this.restarts(), ...repairs, ...cleared], "No interruptions."), "", ending];
+  }
+
+  /** A restart can be cut short too, so every continued start is listed, whether or not it got as far as resuming. */
+  private restarts(): string[] {
+    const marks = this.events.filter(({ event }) => event === "crew.start" || event === "crew.resumed");
+    return marks.flatMap((start, index) => {
+      if (start.event !== "crew.start" || start.result !== CONTINUED_RUN) return [];
+      const next = marks[index + 1];
+      return [this.restart(start, next?.event === "crew.resumed" ? next : undefined)];
+    });
+  }
+
+  private restart({ time, data }: LogLine, resumed: LogLine | undefined): string {
+    if (data?.["stopped_at"] === undefined) return `started again at ${this.time(time)}, and the log has nothing from before that`;
+    const stopped = `${data["crashed"] === true ? "crashed" : "stopped"} at ${this.time(data["stopped_at"])}`;
+    if (resumed === undefined) return `${stopped}, started again at ${this.time(time)}, but stopped again before it could continue`;
+    const { number, of, step } = resumed.data ?? {};
+    return `${stopped}, picked up at ${this.time(resumed.time)} from step ${plain(number)} of ${plain(of)} (${plain(step)})`;
   }
 
   private spend(): string[] {

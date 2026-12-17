@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { TestContext } from "node:test";
 import type { CrewAdapters, FoundIssue } from "../../src/adapters/types.js";
@@ -90,6 +91,11 @@ export class TestNight {
         }))
         .sort((a, b) => a.issue.localeCompare(b.issue, "en")),
     );
+  }
+
+  report(): string {
+    const date = this.events()[0]?.time.slice(0, 10) ?? "";
+    return readFileSync(join(this.folders.runs, date, "morning-report.md"), "utf8");
   }
 
   events(name?: string): LogLine[] {

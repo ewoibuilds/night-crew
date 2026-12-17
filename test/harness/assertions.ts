@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { CONTINUED_RUN } from "../../src/report/morning-report.js";
 import { verifyLog } from "../../src/runlog/verify.js";
 import type { JobEnd, TestNight } from "../support/night.js";
 
@@ -40,8 +41,21 @@ export function assertLogIsWhole(night: TestNight): void {
   assert.deepEqual(verifyLog(night.folders.runs).problems, []);
 }
 
-export function assertResumedAt(night: TestNight, step: string, resumes: number): void {
-  const events = night.events("crew.resumed");
-  assert.equal(events.length, resumes, "resumes in the log");
-  assert.equal(events.at(-1)?.data?.["step"], step, "the step the last resume started from");
+/** A restart that was killed before it could resume has no `crew.resumed` line, but it still counts as a continued start. */
+export function assertRestarts(night: TestNight, expected: number): void {
+  const starts = night.events("crew.start").filter(({ result }) => result === CONTINUED_RUN);
+  assert.equal(starts.length, expected, "continued starts in the log");
+  for (const { data } of starts) {
+    assert.equal(typeof data?.["stopped_at"], "string", "a continued start says when the crew stopped");
+    assert.equal(typeof data?.["crashed"], "boolean", "a continued start says whether the crew crashed");
+  }
+  const lines = night.report().split("\n");
+  const resumed = lines.filter((line) => /^- (crashed|stopped) at .+, picked up at .+ from step \d+ of \d+ \(/.test(line));
+  const cutShort = lines.filter((line) => /^- (crashed|stopped) at .+, started again at .+, but stopped again before it could continue$/.test(line));
+  assert.equal(resumed.length, night.events("crew.resumed").length, "resumes in the Morning Report");
+  assert.equal(resumed.length + cutShort.length, expected, "continued starts in the Morning Report");
+}
+
+export function assertResumedAt(night: TestNight, step: string): void {
+  assert.equal(night.events("crew.resumed").at(-1)?.data?.["step"], step, "the step the last resume started from");
 }

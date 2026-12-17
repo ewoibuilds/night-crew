@@ -66,5 +66,6 @@ export async function pullThePlug(t: TestContext, point: KillPoint, signal: Plug
   check.assertNothingRepeated(night);
   check.assertFirstAttempt(night, "AZ-1", fixerWasKilled ? "killed" : "running");
   check.assertLogIsWhole(night);
-  check.assertResumedAt(night, point.resumesAt[signal], quarantine ? 3 : 1);
+  check.assertRestarts(night, quarantine ? 3 : 1);
+  check.assertResumedAt(night, point.resumesAt[signal]);
 }
