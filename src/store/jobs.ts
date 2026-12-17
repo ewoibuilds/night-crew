@@ -24,6 +24,9 @@ export interface JobDetails {
   readonly fingerprint: string | null;
   readonly prNumber: number | null;
   readonly crashes: number;
+  /** The night and round that last planned the job. */
+  readonly plannedRun: string | null;
+  readonly plannedRound: number | null;
 }
 
 export interface Job extends IssueFacts, JobDetails {
@@ -75,6 +78,8 @@ function toJob(row: Record<string, SQLOutputValue>): Job {
     fingerprint: text(row["fingerprint"]),
     prNumber: whole(row["pr_number"]),
     crashes: Number(row["crashes"]),
+    plannedRun: text(row["planned_run"]),
+    plannedRound: whole(row["planned_round"]),
   };
 }
 
@@ -118,7 +123,7 @@ export class JobStore {
     this.db
       .prepare(
         `UPDATE jobs SET state = ?, generation = ?, rank = ?, plan_note = ?, park_reason = ?, attempt_id = ?, base_sha = ?,
-           candidate_sha = ?, fingerprint = ?, pr_number = ?, crashes = ?, updated_at = ?
+           candidate_sha = ?, fingerprint = ?, pr_number = ?, crashes = ?, planned_run = ?, planned_round = ?, updated_at = ?
          WHERE job_key = ? AND generation = ?`,
       )
       .run(
@@ -133,6 +138,8 @@ export class JobStore {
         next.fingerprint,
         next.prNumber,
         next.crashes,
+        next.plannedRun,
+        next.plannedRound,
         change.at,
         change.jobKey,
         change.generation,

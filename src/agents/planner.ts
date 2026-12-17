@@ -1,4 +1,5 @@
-import { planJobs, type JobDecision } from "../domain/plan-jobs.js";
+import { planJobs } from "../domain/plan-jobs.js";
+import { isActive } from "../domain/states.js";
 import { OutcomesMemory } from "../omega/outcomes-memory.js";
 import type { CrewServices } from "../omega/services.js";
 import type { Job } from "../store/jobs.js";
@@ -7,34 +8,61 @@ import { whyObsolete } from "./supervisor.js";
 
 export interface PlannedJob {
   readonly job: Job;
-  readonly to: JobDecision["to"] | "SUPERSEDED";
+  readonly to: "PLANNED" | "SKIPPED" | "SUPERSEDED";
   readonly rank: number;
   readonly note: string;
 }
 
-export async function plan(services: CrewServices): Promise<PlannedJob[]> {
-  const { store, limits, folders } = services;
+export interface RoundPlan {
+  readonly decisions: readonly PlannedJob[];
+  /** Eligible jobs that stay DISCOVERED because a job for their file comes first. */
+  readonly waitingForFile: number;
+  /** Eligible jobs that stay DISCOVERED because the night has no room for more jobs now. */
+  readonly waitingForRoom: number;
+}
+
+/** A file is taken while a job for it is planned or running. */
+const takenFiles = (jobs: readonly Job[]): Set<string> =>
+  new Set(jobs.filter(({ state }) => state === "PLANNED" || isActive(state)).map(({ file }) => file));
+
+/**
+ * Plans at most one job per file. The safest eligible job for a free file is checked first and becomes SUPERSEDED when
+ * it is obsolete, and then the next job for that file is tried. Jobs that are not reached stay DISCOVERED for a later
+ * round. Only a denied path or a risk over the limit is a skip.
+ */
+export async function plan(services: CrewServices): Promise<RoundPlan> {
+  const { store, limits, folders, runId } = services;
   const all = store.jobs.all();
   const memory = new OutcomesMemory(safePath(folders.state, "outcomes.json"));
   await memory.remember(all);
 
-  const gone: PlannedJob[] = [];
-  const candidates: Job[] = [];
-  for (const job of all.filter(({ state }) => state === "DISCOVERED")) {
-    const obsolete = await whyObsolete(services, job);
-    if (obsolete === undefined) candidates.push(job);
-    else gone.push({ job, to: "SUPERSEDED", rank: 0, note: obsolete });
-  }
-  const failures = await memory.failuresByRule(candidates.map(({ rule }) => rule));
-  const waiting = all.filter(({ state }) => state === "PLANNED").length;
-  const decisions = planJobs(candidates, (rule) => failures.get(rule) ?? 0, {
-    maxRisk: limits.maxRisk,
-    room: limits.maxJobsPerNight - waiting,
-  });
-  const byKey = new Map(candidates.map((job) => [job.key, job]));
-  const planned = decisions.flatMap(({ key, to, rank, note }) => {
+  const discovered = all.filter(({ state }) => state === "DISCOVERED");
+  const failures = await memory.failuresByRule(discovered.map(({ rule }) => rule));
+  const ranked = planJobs(discovered, (rule) => failures.get(rule) ?? 0, { maxRisk: limits.maxRisk });
+  const byKey = new Map(discovered.map((job) => [job.key, job]));
+  const taken = takenFiles(all);
+  const started = store.counts.count("jobs", store.runs.startedAt(runId));
+  let room = limits.perNight.jobs - started - all.filter(({ state }) => state === "PLANNED").length;
+  const decisions: PlannedJob[] = [];
+  let waitingForFile = 0;
+  let waitingForRoom = 0;
+  for (const { key, to, rank, note } of ranked) {
     const job = byKey.get(key);
-    return job === undefined ? [] : [{ job, to, rank, note }];
-  });
-  return [...gone, ...planned];
+    if (job === undefined) continue;
+    if (to === "SKIPPED") {
+      decisions.push({ job, to, rank, note });
+    } else if (taken.has(job.file)) {
+      waitingForFile += 1;
+    } else if (room <= 0) {
+      waitingForRoom += 1;
+    } else {
+      const obsolete = await whyObsolete(services, job);
+      if (obsolete === undefined) {
+        taken.add(job.file);
+        room -= 1;
+      }
+      decisions.push(obsolete === undefined ? { job, to: "PLANNED", rank, note } : { job, to: "SUPERSEDED", rank, note: obsolete });
+    }
+  }
+  return { decisions, waitingForFile, waitingForRoom };
 }

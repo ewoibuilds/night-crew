@@ -28,7 +28,7 @@ const RESUME_AFTER_STATE: Readonly<Record<JobState, KillPoint["resumesAt"]>> = {
   GATE_OK: same("push"),
   PR_OPEN: same("merge_check"),
   MERGED: same("lease"),
-  PARKED: same("report"),
+  PARKED: same("round_end"),
   QUARANTINED: same("lease"),
 };
 
@@ -48,6 +48,14 @@ export const KILL_POINTS: readonly KillPoint[] = [
     { name: `intent:${kind}`, matches: ({ event, result }: LogLine) => event === "intent.written" && result === kind, resumesAt },
     { name: `effect:${kind}`, matches: ({ event, result }: LogLine) => event === "effect.done" && result === kind, resumesAt },
   ]),
+  // Between two rounds, and during the scout and plan of round 2.
+  { name: "round:end:1", matches: ({ event, data }: LogLine) => event === "round.end" && data?.["round"] === 1, resumesAt: same("scout") },
+  { name: "round:start:2", matches: ({ event, data }: LogLine) => event === "round.start" && data?.["round"] === 2, resumesAt: same("scout") },
+  {
+    name: "round:scouted:2",
+    matches: ({ event, data }: LogLine) => event === "step.done" && data?.["step"] === "scout" && data["round"] === 2,
+    resumesAt: same("plan"),
+  },
 ];
 
 export function killPoint(name: string): KillPoint {

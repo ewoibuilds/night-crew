@@ -18,7 +18,8 @@ function patchOf(file: string, before: string, after: string): string {
   const now = new Set(after.split("\n"));
   const removed = [...old].filter((line) => !now.has(line)).map((line) => `-${line}`);
   const added = [...now].filter((line) => !old.has(line)).map((line) => `+${line}`);
-  return [`--- a/${file}`, `+++ b/${file}`, ...removed, ...added].join("\n");
+  const hunk = `@@ -1,${removed.length} +1,${added.length} @@`;
+  return [`--- a/${file}`, `+++ b/${file}`, hunk, ...removed, ...added].join("\n");
 }
 
 export class FakeWorktrees implements Worktrees {
@@ -26,6 +27,11 @@ export class FakeWorktrees implements Worktrees {
 
   async mainFileHash(file: string): Promise<string | undefined> {
     const content = this.world.files(this.world.state.mainSha)[file];
+    return content === undefined ? undefined : sha256(content);
+  }
+
+  async fileHash(file: string, sha: string): Promise<string | undefined> {
+    const content = this.world.files(sha)[file];
     return content === undefined ? undefined : sha256(content);
   }
 

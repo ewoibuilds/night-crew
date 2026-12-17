@@ -3,6 +3,7 @@ import { parked, type StepResult } from "../domain/step-result.js";
 import { JOB_STEPS, STATE_AFTER, stepNumber, type CrewRole, type JobStep } from "../domain/steps.js";
 import { UnknownTransitionError } from "../domain/transitions.js";
 import type { Job } from "../store/jobs.js";
+import { sumOf, type TokenSpend } from "../store/tokens.js";
 import { limitText, MAX_FINDING_BYTES } from "../util/limit-text.js";
 import { timeOf, type CrewServices } from "./services.js";
 
@@ -36,6 +37,18 @@ function stateLabel(services: CrewServices, job: Job): string {
   return `FIXING(${services.store.attempts.get(job.attemptId)?.number ?? 0})`;
 }
 
+/** Saves each model run of the step in the current round, and returns what the step's log line says about them. */
+function saveSpend(services: CrewServices, job: Job, spend: readonly TokenSpend[], at: string): Record<string, string | number> {
+  const { store, runId } = services;
+  const round = store.rounds.latest(runId)?.number ?? 0;
+  for (const item of spend) store.tokens.add({ runId, round, jobKey: job.key }, item, at);
+  const { tokens, runs, runsWithoutTokens } = sumOf(spend);
+  const [first] = spend;
+  const attempt = first === undefined ? undefined : store.attempts.get(first.attemptId)?.number;
+  const where = { file: job.file, rule: job.rule, ...(attempt === undefined ? {} : { attempt }) };
+  return { tokens, runs, runs_without_tokens: runsWithoutTokens, ...where };
+}
+
 function saveInTransaction(services: CrewServices, update: JobUpdate, to: JobState | undefined): Job {
   const { store, journal, mask } = services;
   const { job, actor, result, checkpoint } = update;
@@ -58,13 +71,14 @@ function saveInTransaction(services: CrewServices, update: JobUpdate, to: JobSta
       store.findings.add(id, { source, text: limitText(mask(text), MAX_FINDING_BYTES) });
     }
   }
+  const spent = result.spend === undefined ? {} : saveSpend(services, job, result.spend, at);
   if (checkpoint !== undefined) {
     journal.save({
       jobId: job.key,
       agent: actor,
       event: "step.done",
       result: `${checkpoint.step}: ${result.result}`,
-      data: { ...result.data, step: checkpoint.step, number: stepNumber(checkpoint.step), of: JOB_STEPS.length, note },
+      data: { ...result.data, ...spent, step: checkpoint.step, number: stepNumber(checkpoint.step), of: JOB_STEPS.length, note },
     });
     store.runs.countCheckpoint(services.startId);
   }
@@ -75,7 +89,7 @@ function saveInTransaction(services: CrewServices, update: JobUpdate, to: JobSta
       event: "job.state",
       result: stateLabel(services, saved),
       ...(isCriticalState(saved) ? { critical: true } : {}),
-      data: { state: to, from: job.state, note, file: job.file, rule: job.rule, issue: job.issueKey, pr: saved.prNumber },
+      data: { state: to, from: job.state, note, file: job.file, rule: job.rule, issue: job.issueKey, pr: saved.prNumber, park: saved.parkReason },
     });
   }
   if (isTerminal(saved.state)) {

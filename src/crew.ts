@@ -5,9 +5,10 @@ import { startSentinel } from "./agents/sentinel.js";
 import { DEFAULT_LIMITS, type CrewLimits } from "./config/limits.js";
 import { disableTelemetry } from "./config/telemetry.js";
 import { machineProblems } from "./doctor/machine.js";
-import { STOP_EXIT_CODES, type StopReason } from "./domain/stop-reasons.js";
+import { FatalError, STOP_EXIT_CODES, type StopReason } from "./domain/stop-reasons.js";
 import { CrewMailbox } from "./omega/mailbox.js";
 import { runNight } from "./omega/night-run.js";
+import { nowMs, windowEnd, windowNote } from "./omega/rounds.js";
 import { NO_HOOKS, type CrewFolders, type CrewHooks, type CrewServices } from "./omega/services.js";
 import { Heartbeat } from "./process/heartbeat.js";
 import { ownProcess, type HostProcess } from "./process/identity.js";
@@ -88,15 +89,20 @@ function openCrew(options: CrewOptions, self: HostProcess, mask: Mask, stop: Sto
     const inCrashLoop = recent.length === CRASH_LOOP && recent.every((start) => wasCrash(start) && start.checkpoints === 0);
 
     const start = store.runs.begin(runId, self.pid, clock.now().toISOString());
-    const { maxJobsPerNight, maxFixerRunsPerNight } = limits;
+    const { perNight, nightWindowMs, idleRescanMs, value } = limits;
     journal.write({
       agent: "supervisor",
       event: "crew.start",
       result: unfinished === undefined ? "new run" : CONTINUED_RUN,
       data: {
         pid: self.pid,
-        max_jobs: maxJobsPerNight,
-        max_fixer_runs: maxFixerRunsPerNight,
+        max_jobs: perNight.jobs,
+        max_fixer_runs: perNight.fixerRuns,
+        max_pull_requests: perNight.pullRequests,
+        max_merges: perNight.merges,
+        window_ms: nightWindowMs,
+        idle_rescan_ms: idleRescanMs,
+        max_wasted_share: value.maxWastedShare,
         ...(last === undefined ? {} : { stopped_at: last.at, crashed: last.crashed }),
       },
     });
@@ -132,7 +138,8 @@ async function work(opened: OpenedCrew, preflight: () => string[]): Promise<Stop
   await recordVortex(services);
   await resumeCrew(services, last);
   await runNight(services);
-  return services.stop.request ?? { reason: "completed", note: "every planned job has ended" };
+  if (services.stop.request === undefined) throw new FatalError("The night loop ended without a reason to stop.");
+  return services.stop.request;
 }
 
 /** Starts everything that runs beside the job loop, and returns a function that ends all of it. */
@@ -146,7 +153,9 @@ function startWatches({ services, start }: OpenedCrew, self: HostProcess): () =>
   const heartbeat = new Heartbeat(files.heartbeat, self, adapters.clock);
   heartbeat.start(limits.heartbeatMs);
   if (killSwitchIsOn(files.killSwitch)) operatorStop("kill switch");
-  const window = setTimeout(() => stop.ask({ reason: "window_closed", note: "the night window is over" }), limits.nightWindowMs);
+  // The night loop watches the window on the crew's clock. This timer is the backstop, for a step that runs past it.
+  const left = Math.max(0, windowEnd(services) - nowMs(services));
+  const window = setTimeout(() => stop.ask({ reason: "window_closed", note: windowNote(services) }), left);
   window.unref();
   const ends = [
     () => heartbeat.stop(),

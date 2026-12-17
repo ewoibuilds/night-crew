@@ -1,7 +1,5 @@
 export const STOP_EXIT_CODES = {
-  completed: 0,
   window_closed: 0,
-  budget_exhausted: 0,
   operator_stop: 0,
   preflight_failed: 2,
   circuit_open: 3,
@@ -11,9 +9,8 @@ export const STOP_EXIT_CODES = {
 
 export type StopReason = keyof typeof STOP_EXIT_CODES;
 
-/** The night's work is over, so the next start begins a new run instead of resuming this one. */
-export const endsNight = (reason: StopReason): boolean =>
-  reason === "completed" || reason === "window_closed" || reason === "budget_exhausted";
+/** The night's work is over, so the next start begins a new run instead of resuming this one. Only the window ends it. */
+export const endsNight = (reason: StopReason): boolean => reason === "window_closed";
 
 /** A broken invariant. It stops the crew and is never turned into a job result. */
 export class FatalError extends Error {

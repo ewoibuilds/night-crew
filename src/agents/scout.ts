@@ -1,6 +1,6 @@
-import { NoAnswerError } from "../adapters/ask.js";
-import type { FoundIssue } from "../adapters/types.js";
-import { askAdapter, type CrewServices } from "../omega/services.js";
+import { isText, NoAnswerError } from "../adapters/ask.js";
+import type { AnalysedIssues, FoundIssue } from "../adapters/types.js";
+import { askAdapter, pause, type CrewServices } from "../omega/services.js";
 import type { IssueFacts } from "../store/jobs.js";
 
 export interface ScoutReport {
@@ -22,17 +22,66 @@ export async function countOpenIssues(services: CrewServices): Promise<number | 
   });
 }
 
-export async function scout(services: CrewServices): Promise<ScoutReport> {
-  const { issues, worktrees } = services.adapters;
-  const found = await askAdapter(services, {
-    what: "the open issues",
-    call: () => issues.openIssues(),
-    accept: (list) => Array.isArray(list) && list.every(isIssue),
-  });
+const isAnalysis = (value: AnalysedIssues): boolean =>
+  typeof value?.commit === "string" && value.commit !== "" && Array.isArray(value.issues) && value.issues.every(isIssue);
+
+function readIssues(services: CrewServices): Promise<AnalysedIssues> {
+  return askAdapter(services, { what: "the open issues", call: () => services.adapters.issues.openIssues(), accept: isAnalysis });
+}
+
+function mainHead(services: CrewServices): Promise<string> {
+  return askAdapter(services, { what: "the head of main", call: () => services.adapters.codeHost.mainHead(), accept: isText });
+}
+
+/** Every issue of an analysis of main's head, with the hash of its file on main. */
+async function onHead(services: CrewServices, found: readonly FoundIssue[]): Promise<IssueFacts[]> {
   const facts: IssueFacts[] = [];
   for (const issue of found) {
-    const fileHash = await worktrees.mainFileHash(issue.file);
+    const fileHash = await services.adapters.worktrees.mainFileHash(issue.file);
     if (fileHash !== undefined) facts.push({ ...issue, fileHash });
   }
-  return { issues: facts, openIssues: await countOpenIssues(services) };
+  return facts;
+}
+
+/** The issues of an old analysis whose file is the same in the analysed commit and on main, with the analysed hash. */
+async function unchangedSince(services: CrewServices, { commit, issues }: AnalysedIssues, head: string): Promise<IssueFacts[]> {
+  const { worktrees } = services.adapters;
+  const facts: IssueFacts[] = [];
+  for (const issue of issues) {
+    const analysed = await worktrees.fileHash(issue.file, commit);
+    const onMain = await worktrees.mainFileHash(issue.file);
+    if (analysed !== undefined && analysed === onMain) facts.push({ ...issue, fileHash: analysed });
+  }
+  services.journal.write({
+    agent: "scout",
+    event: "scout.stale",
+    result: `the analysis of main's head did not come in time, ${facts.length} of ${issues.length} issues kept`,
+    data: { analysed: commit, head, kept: facts.length, dropped: issues.length - facts.length },
+  });
+  return facts;
+}
+
+/**
+ * Reads the open issues of the analysis of main's head. While SonarQube still answers for an older commit, the scout
+ * waits for the new analysis until the gate deadline, counted from `startedAt`. After the deadline it keeps only the
+ * issues of files that did not change since the analysed commit. Returns undefined when a stop cut the wait short.
+ */
+export async function scout(services: CrewServices, startedAt: string): Promise<ScoutReport | undefined> {
+  const { adapters, limits, journal } = services;
+  const deadline = Date.parse(startedAt) + limits.gateTimeoutMs;
+  let waiting = false;
+  for (;;) {
+    const found = await readIssues(services);
+    const head = await mainHead(services);
+    let facts: IssueFacts[] | undefined;
+    if (found.commit === head) facts = await onHead(services, found.issues);
+    else if (adapters.clock.now().getTime() >= deadline) facts = await unchangedSince(services, found, head);
+    if (facts !== undefined) return { issues: facts, openIssues: await countOpenIssues(services) };
+    if (!waiting) {
+      const data = { analysed: found.commit, head, until: new Date(deadline).toISOString() };
+      journal.write({ agent: "scout", event: "scout.waiting", result: "SonarQube has not analysed main's head yet", data });
+      waiting = true;
+    }
+    if (!(await pause(services, Math.min(limits.gatePollMs, deadline - adapters.clock.now().getTime())))) return undefined;
+  }
 }

@@ -12,8 +12,9 @@ import type { Job } from "../store/jobs.js";
 import { safePath } from "../util/safe-path.js";
 import { runJob } from "./job-workflow.js";
 import { scoutAndPlan } from "./night-steps.js";
+import { endRound, isoTime, LIMIT_NAMES, nowMs, paceWait, roundNow, usedUpLimits, windowEnd, windowNote } from "./rounds.js";
 import { createRole, createRuntime, silentTrace } from "./runtime.js";
-import type { CrewServices } from "./services.js";
+import { pause, type CrewServices } from "./services.js";
 import { tidyWorktrees } from "./tidy-worktrees.js";
 
 const UNANSWERED: ReadonlySet<ParkReason | null> = new Set<ParkReason | null>(["gate_unavailable", "unexplained"]);
@@ -23,40 +24,94 @@ function nextJob({ store }: CrewServices): Job | undefined {
   return jobs.find(({ state }) => isActive(state)) ?? jobs.find(({ state }) => state === "PLANNED");
 }
 
-async function runJobs(services: CrewServices): Promise<void> {
-  const { store, stop, limits, runId } = services;
-  const nightStartedAt = store.runs.startedAt(runId);
+/** Runs one job, and keeps count of jobs in a row that an outside service left without an answer. */
+async function runOneJob(services: CrewServices, job: Job, unanswered: number): Promise<number> {
+  const { store, stop, limits } = services;
+  await runJob(services, job);
+  await tidyWorktrees(services);
+  const after = store.jobs.require(job.key);
+  if (stop.request === undefined && (isActive(after.state) || after.state === "PLANNED")) {
+    throw new FatalError(`The workflow of job ${job.key} ended while the job is ${after.state}.`);
+  }
+  const inARow = UNANSWERED.has(after.parkReason) ? unanswered + 1 : 0;
+  if (inARow >= limits.circuitBreaks) {
+    stop.ask({ reason: "circuit_open", note: `${inARow} jobs in a row got no usable answer from an outside service` });
+  }
+  return inARow;
+}
+
+/** Writes each used-up limit once per start, and returns whether any is used up. */
+function noticeLimits(services: CrewServices, noticed: Set<string>): boolean {
+  const used = usedUpLimits(services);
+  for (const { limit, count, max, at } of used.filter(({ limit }) => !noticed.has(limit))) {
+    noticed.add(limit);
+    const result = `all ${max} ${LIMIT_NAMES[limit]} are used, no new job starts tonight`;
+    services.journal.write({ agent: "supervisor", event: "limit.reached", result, data: { limit, count, max, at } });
+  }
+  return used.length > 0;
+}
+
+/** Scouts and plans the round unless that is done. No usable answer about the issues opens the circuit. */
+async function scoutOrStop(services: CrewServices, round: number): Promise<void> {
+  try {
+    await scoutAndPlan(services, round);
+  } catch (error) {
+    if (!(error instanceof NoAnswerError)) throw error;
+    services.stop.ask({ reason: "circuit_open", note: error.message });
+  }
+}
+
+/** Waits until a time, but never past the end of the window. A stop cuts it short. */
+const waitUntil = (services: CrewServices, until: number): Promise<boolean> =>
+  pause(services, Math.min(until, windowEnd(services)) - nowMs(services));
+
+/**
+ * A night is a series of rounds of scout, plan and jobs, until the window closes or something stops the crew. The crew
+ * waits only for a reason the log names: pacing, a used-up limit, or a round that found nothing to do.
+ */
+async function workInRounds(services: CrewServices): Promise<void> {
+  const { stop, journal, store } = services;
+  const noticed = new Set<string>();
   let unanswered = 0;
   while (stop.request === undefined) {
+    if (nowMs(services) >= windowEnd(services)) {
+      stop.ask({ reason: "window_closed", note: windowNote(services) });
+      break;
+    }
+    const { round, idleUntil } = await roundNow(services);
+    if (idleUntil !== undefined) {
+      const data = { round: round.number, until: isoTime(idleUntil) };
+      journal.write({ agent: "supervisor", event: "crew.idle", result: `nothing to do, the next scout is at ${data.until}`, data });
+      await waitUntil(services, idleUntil);
+      continue;
+    }
+    const active = store.jobs.all().some(({ state }) => isActive(state));
+    if (noticeLimits(services, noticed) && !active) {
+      await waitUntil(services, windowEnd(services));
+      continue;
+    }
+    if (!active) await scoutOrStop(services, round.number);
+    if (stop.request !== undefined) break;
     const job = nextJob(services);
-    if (job === undefined) return;
-    if (job.state === "PLANNED" && store.attempts.countSince(nightStartedAt) >= limits.maxFixerRunsPerNight) {
-      stop.ask({ reason: "budget_exhausted", note: `the night's ${limits.maxFixerRunsPerNight} Fixer runs are used` });
-      return;
+    if (job === undefined) {
+      await endRound(services, round);
+      continue;
     }
-    await runJob(services, job);
-    await tidyWorktrees(services);
-    const after = store.jobs.require(job.key);
-    if (stop.request === undefined && (isActive(after.state) || after.state === "PLANNED")) {
-      throw new FatalError(`The workflow of job ${job.key} ended while the job is ${after.state}.`);
+    const wait = job.state === "PLANNED" ? paceWait(services) : undefined;
+    if (wait !== undefined) {
+      const data = { round: round.number, limit: wait.limit, blocked: wait.blocked.join(","), until: isoTime(wait.until) };
+      journal.write({ agent: "supervisor", event: "round.wait", result: `${LIMIT_NAMES[wait.limit]} wait for their share until ${data.until}`, data });
+      await waitUntil(services, wait.until);
+      continue;
     }
-    unanswered = UNANSWERED.has(after.parkReason) ? unanswered + 1 : 0;
-    if (unanswered >= limits.circuitBreaks) {
-      stop.ask({ reason: "circuit_open", note: `${unanswered} jobs in a row got no usable answer from an outside service` });
-    }
+    unanswered = await runOneJob(services, job, unanswered);
   }
 }
 
 async function workTheNight(services: CrewServices): Promise<void> {
   const { stop, journal } = services;
-  try {
-    if (stop.request === undefined) await scoutAndPlan(services);
-  } catch (error) {
-    if (!(error instanceof NoAnswerError)) throw error;
-    stop.ask({ reason: "circuit_open", note: error.message });
-  }
-  await runJobs(services);
-  if (stop.request !== undefined) return;
+  await workInRounds(services);
+  if (stop.request?.reason !== "window_closed") return;
   const open = await countOpenIssues(services);
   journal.write({
     agent: "scout",

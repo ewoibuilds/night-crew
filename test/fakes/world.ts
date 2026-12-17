@@ -16,6 +16,9 @@ export interface Script {
   readonly sameBehaviour: readonly boolean[];
   readonly gate: readonly string[];
   readonly approved: readonly boolean[];
+  /** The token count of each Fixer or Reviewer run, in order. Null is a run that reported none. */
+  readonly fixerTokens?: readonly (number | null)[];
+  readonly reviewerTokens?: readonly (number | null)[];
 }
 
 export interface FakePullRequest extends PullRequest {
@@ -24,8 +27,17 @@ export interface FakePullRequest extends PullRequest {
   readonly merges: number;
 }
 
+/** What SonarQube last analysed. It answers for that commit until it has been read `analysisLag` times after main moved on. */
+export interface Analysis {
+  readonly sha: string;
+  readonly issues: readonly FoundIssue[];
+  readonly staleReads: number;
+}
+
 export interface WorldState {
   readonly issues: readonly FoundIssue[];
+  readonly analysis: Analysis;
+  readonly analysisLag: number;
   readonly scripts: Readonly<Record<string, Script>>;
   readonly mainSha: string;
   readonly commits: Readonly<Record<string, Files>>;
@@ -70,8 +82,11 @@ export class FakeWorld {
     if (existsSync(this.stateFile)) throw new Error("The world already exists.");
     const files = Object.fromEntries(issues.map(({ issue }) => [issue.file, `unused = 1\nprint("${issue.file}")\n`]));
     const mainSha = commitId(files, "");
+    const found = issues.map(({ issue }) => issue);
     this.save({
-      issues: issues.map(({ issue }) => issue),
+      issues: found,
+      analysis: { sha: mainSha, issues: found, staleReads: 0 },
+      analysisLag: 0,
       scripts: Object.fromEntries(issues.map(({ issue, script }) => [issue.issueKey, script])),
       mainSha,
       commits: { [mainSha]: files },
@@ -88,6 +103,17 @@ export class FakeWorld {
   change(patch: (state: WorldState) => Partial<WorldState>): void {
     const { state } = this;
     this.save({ ...state, ...patch(state) });
+  }
+
+  /** The open issues as SonarQube reports them, with the commit they belong to. Each read of an old analysis counts. */
+  analysedIssues(): { readonly commit: string; readonly issues: readonly FoundIssue[] } {
+    const { mainSha, issues, analysis, analysisLag } = this.state;
+    if (analysis.sha !== mainSha && analysis.staleReads < analysisLag) {
+      this.change(() => ({ analysis: { ...analysis, staleReads: analysis.staleReads + 1 } }));
+      return { commit: analysis.sha, issues: analysis.issues };
+    }
+    this.change(() => ({ analysis: { sha: mainSha, issues, staleReads: 0 } }));
+    return { commit: mainSha, issues };
   }
 
   script(issueKey: string): Script {

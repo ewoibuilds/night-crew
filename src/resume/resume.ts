@@ -1,6 +1,7 @@
 import { isActive } from "../domain/states.js";
 import { asJobStep, JOB_STEPS, NIGHT_STEPS, stepNumber, type JobStep } from "../domain/steps.js";
 import { recoverMailbox } from "../omega/recovery.js";
+import { nowMs } from "../omega/rounds.js";
 import { nightThread, type CrewServices } from "../omega/services.js";
 import { tidyWorktrees } from "../omega/tidy-worktrees.js";
 import { safePath } from "../util/safe-path.js";
@@ -19,20 +20,38 @@ interface ResumePoint {
   readonly step: string;
   readonly number: number;
   readonly of: number;
+  readonly round?: number;
 }
 
 const jobPoint = (jobId: string, step: JobStep): ResumePoint => ({ jobId, step, number: stepNumber(step), of: JOB_STEPS.length });
 
-function resumePoint({ store, runId }: CrewServices): ResumePoint {
+const nightPoint = (step: (typeof NIGHT_STEPS)[number], round: number): ResumePoint => ({
+  step,
+  number: NIGHT_STEPS.indexOf(step) + 1,
+  of: NIGHT_STEPS.length,
+  round,
+});
+
+/** In this order: the active job's step, the open step of the round, the next planned job, the end of the round, the next round. */
+function resumePoint(services: CrewServices): ResumePoint {
+  const { store, runId } = services;
   const jobs = store.jobs.all();
+  const round = store.rounds.latest(runId);
   const active = jobs.find(({ state }) => isActive(state));
   if (active !== undefined) {
-    return jobPoint(active.key, asJobStep(store.checkpoints.latest(active.key)?.nextStep) ?? "lease");
+    const point = jobPoint(active.key, asJobStep(store.checkpoints.latest(active.key)?.nextStep) ?? "lease");
+    return round === undefined ? point : { ...point, round: round.number };
   }
-  const open = NIGHT_STEPS.find((step) => !store.deliveries.isDone(nightThread(runId), step));
-  if (open !== undefined) return { step: open, number: NIGHT_STEPS.indexOf(open) + 1, of: NIGHT_STEPS.length };
-  const planned = jobs.find(({ state }) => state === "PLANNED");
-  return planned === undefined ? { step: "report", number: 1, of: 1 } : jobPoint(planned.key, "lease");
+  if (round === undefined) return nightPoint("scout", 1);
+  if (round.endedAt === null) {
+    const open = NIGHT_STEPS.find((step) => !store.deliveries.isDone(nightThread(runId, round.number), step));
+    if (open !== undefined) return nightPoint(open, round.number);
+    const planned = jobs.find(({ state }) => state === "PLANNED");
+    if (planned !== undefined) return { ...jobPoint(planned.key, "lease"), round: round.number };
+    return { step: "round_end", number: 1, of: 1, round: round.number };
+  }
+  if (round.nextAt !== null && Date.parse(round.nextAt) > nowMs(services)) return { step: "idle", number: 1, of: 1, round: round.number };
+  return nightPoint("scout", round.number + 1);
 }
 
 async function repairMailbox(services: CrewServices): Promise<void> {
@@ -54,12 +73,12 @@ export async function resumeCrew(services: CrewServices, last: LastStop | undefi
   await resumeJobs(services, last?.crashed === true);
   await tidyWorktrees(services);
   if (last === undefined) return;
-  const { jobId, step, number, of } = resumePoint(services);
+  const { jobId, step, number, of, round } = resumePoint(services);
   services.journal.write({
     ...(jobId === undefined ? {} : { jobId }),
     agent: "supervisor",
     event: "crew.resumed",
     result: `from step ${number} of ${of}: ${step}`,
-    data: { step, number, of, stopped_at: last.at, crashed: last.crashed },
+    data: { step, number, of, stopped_at: last.at, crashed: last.crashed, ...(round === undefined ? {} : { round }) },
   });
 }

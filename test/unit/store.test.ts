@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { createAttemptId } from "../../src/domain/attempt-id.js";
 import { openDatabase, SchemaVersionError } from "../../src/store/database.js";
 import { StaleGenerationError } from "../../src/store/jobs.js";
+import { SCHEMA, SCHEMA_VERSION } from "../../src/store/schema.js";
 import { CrewStore } from "../../src/store/store.js";
 import { tempFolder } from "../support/files.js";
 import { AT, FACTS, JOB_KEY, storeWithJob } from "../support/store.js";
@@ -69,6 +71,53 @@ test("a newer schema version is refused with a clear message", (t) => {
   });
 });
 
+test("a database of schema version 1 is migrated in place and keeps its jobs", (t) => {
+  const file = join(tempFolder(t, "schema"), "crew.sqlite");
+  const old = new DatabaseSync(file);
+  old.exec(SCHEMA);
+  old.prepare("INSERT INTO meta (name, value) VALUES ('schema_version', '1')").run();
+  const v1 = new CrewStore(old);
+  v1.jobs.insert(JOB_KEY, FACTS, "scout", AT);
+  old.close();
+  const store = CrewStore.open(file);
+  t.after(() => store.close());
+  assert.equal(store.db.prepare("SELECT value FROM meta WHERE name = 'schema_version'").get()?.["value"], String(SCHEMA_VERSION));
+  assert.deepEqual([store.jobs.require(JOB_KEY).state, store.jobs.require(JOB_KEY).plannedRound], ["DISCOVERED", null]);
+  store.runs.begin("night-1", 1, AT);
+  assert.equal(store.transaction(() => store.rounds.begin("night-1", AT)).number, 1);
+});
+
+test("rounds count up within a night, and the jobs of a round are counted by state", (t) => {
+  const store = storeWithJob(t);
+  store.runs.begin("night-1", 1, AT);
+  const job = store.jobs.require(JOB_KEY);
+  store.transaction(() => {
+    store.rounds.begin("night-1", AT);
+    store.rounds.end("night-1", 1, AT, "2026-12-17T00:42:00.000Z");
+    store.rounds.begin("night-1", AT);
+    const details = { plannedRun: "night-1", plannedRound: 2 };
+    store.jobs.apply({ jobKey: JOB_KEY, generation: job.generation, to: "PLANNED", actor: "planner", reason: "", at: AT, details });
+  });
+  assert.deepEqual(store.rounds.latest("night-1"), { runId: "night-1", number: 2, startedAt: AT, endedAt: null, nextAt: null });
+  assert.deepEqual(store.rounds.jobCounts("night-1", 2), { PLANNED: 1 });
+  assert.deepEqual(store.rounds.jobCounts("night-1", 1), {});
+});
+
+test("the night's limits are counted from rows, with the time each was used up", (t) => {
+  const store = storeWithJob(t);
+  store.runs.begin("night-1", 1, AT);
+  const at = (minute: number): string => `2026-12-17T00:${String(minute).padStart(2, "0")}:00.000Z`;
+  for (const [minute, kind, sha] of [[10, "open_pr", "a"], [20, "merge", "a"], [30, "open_pr", "b"]] as const) {
+    store.intents.write({ jobKey: JOB_KEY, kind, sha, mainSha: null }, at(minute), () => undefined);
+  }
+  assert.equal(store.counts.count("pullRequests", at(0)), 2);
+  assert.equal(store.counts.count("pullRequests", at(15)), 1);
+  assert.equal(store.counts.reachedAt("pullRequests", at(0), 2), at(30));
+  assert.equal(store.counts.reachedAt("merges", at(0), 2), undefined);
+  store.transaction(() => store.tokens.add({ runId: "night-1", round: 1, jobKey: JOB_KEY }, { role: "fixer", attemptId: "x", tokens: null }, AT));
+  assert.deepEqual(store.tokens.ofRound("night-1", 1), { tokens: 0, runs: 1, runsWithoutTokens: 1 });
+});
+
 test("an intent stays open until its result is saved", (t) => {
   const store = storeWithJob(t);
   const intent = store.intents.write({ jobKey: JOB_KEY, kind: "push", sha: "abc", mainSha: null }, AT, () => undefined);
@@ -120,6 +169,6 @@ test("a run is resumed until it ends for the night", (t) => {
   const second = store.runs.begin("night-1", 2, AT);
   store.runs.countCheckpoint(second.id);
   assert.deepEqual(store.runs.recent(2).map((start) => start.checkpoints), [1, 0]);
-  store.runs.end(second, "completed", AT);
+  store.runs.end(second, "window_closed", AT);
   assert.equal(store.runs.unfinished(), undefined);
 });

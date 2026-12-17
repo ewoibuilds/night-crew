@@ -1,5 +1,6 @@
-export const SCHEMA_VERSION = 1;
+export const SCHEMA_VERSION = 2;
 
+/** The tables of version 1. A new database gets them and then every migration, so it is the same as a migrated one. */
 export const SCHEMA = `
 CREATE TABLE meta (name TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;
 
@@ -133,3 +134,31 @@ CREATE TABLE outbox (
   written INTEGER NOT NULL DEFAULT 0
 ) STRICT;
 `;
+
+/** Each migration only adds, and runs in the same transaction as the new version number. */
+export const MIGRATIONS: Readonly<Record<number, string>> = {
+  2: `
+CREATE TABLE rounds (
+  run_id TEXT NOT NULL REFERENCES runs (run_id),
+  number INTEGER NOT NULL,
+  started_at TEXT NOT NULL,
+  ended_at TEXT,
+  next_at TEXT,
+  PRIMARY KEY (run_id, number)
+) STRICT;
+
+CREATE TABLE token_use (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  run_id TEXT NOT NULL REFERENCES runs (run_id),
+  round INTEGER NOT NULL,
+  job_key TEXT NOT NULL REFERENCES jobs (job_key),
+  attempt_id TEXT NOT NULL,
+  role TEXT NOT NULL CHECK (role IN ('fixer', 'reviewer')),
+  tokens INTEGER CHECK (tokens IS NULL OR tokens >= 0),
+  at TEXT NOT NULL
+) STRICT;
+
+ALTER TABLE jobs ADD COLUMN planned_run TEXT;
+ALTER TABLE jobs ADD COLUMN planned_round INTEGER;
+`,
+};

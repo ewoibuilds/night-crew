@@ -105,7 +105,7 @@ test("a process that cannot be stopped parks its job, and no next attempt starts
     },
   };
   const limits = { ...FAST_LIMITS, stop: { termGraceMs: 40, killGraceMs: 40, pollMs: 20 } };
-  assert.equal(await night.run({ processes, limits }), "completed");
+  assert.equal(await night.run({ processes, limits }), "window_closed");
   check.assertEnds(night, [
     { issue: "AZ-1", state: "PARKED", park: "orphan_alive", attempts: 1 },
     { issue: "AZ-2", state: "MERGED", park: null, attempts: 1 },

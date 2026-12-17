@@ -6,14 +6,14 @@ const UNKNOWN_RISK = 99;
 
 export interface PlanLimits {
   readonly maxRisk: number;
-  /** How many more jobs the night can take. */
-  readonly room: number;
 }
 
+/** A skip is final. An eligible job is planned when its file is free and the night has room, and else waits. */
 export type JobDecision = {
   readonly key: string;
-  readonly to: "PLANNED" | "SKIPPED";
+  readonly to: "ELIGIBLE" | "SKIPPED";
   readonly rank: number;
+  readonly risk: number;
   readonly note: string;
 };
 
@@ -25,13 +25,10 @@ export function planJobs(jobs: readonly Job[], pastFailures: (rule: string) => n
   const ranked = jobs
     .map((job) => ({ job, risk: riskOf(job.severity, pastFailures(job.rule)) }))
     .sort((a, b) => a.risk - b.risk || a.job.key.localeCompare(b.job.key, "en"));
-  let planned = 0;
   return ranked.map(({ job, risk }, rank) => {
-    const skip = (note: string): JobDecision => ({ key: job.key, to: "SKIPPED", rank, note });
+    const skip = (note: string): JobDecision => ({ key: job.key, to: "SKIPPED", rank, risk, note });
     if (isDeniedPath(job.file)) return skip(`${job.file} must never be changed by a job`);
     if (risk > limits.maxRisk) return skip(`risk ${risk} is over the limit of ${limits.maxRisk}`);
-    if (planned >= limits.room) return skip("the night's batch is full");
-    planned += 1;
-    return { key: job.key, to: "PLANNED", rank, note: `risk ${risk}, number ${planned} in the batch` };
+    return { key: job.key, to: "ELIGIBLE", rank, risk, note: `risk ${risk}` };
   });
 }

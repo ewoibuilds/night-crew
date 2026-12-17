@@ -18,11 +18,65 @@ export interface GuardRules {
   readonly mask: Mask;
 }
 
+const HUNK = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/;
+
+interface ChangedLines {
+  readonly changed: string[];
+  readonly readable: boolean;
+}
+
+interface HunkLeft {
+  readonly old: number;
+  readonly new: number;
+}
+
+/** What is left of a hunk after one of its lines, or undefined when the line does not fit the hunk. */
+function afterHunkLine(line: string, left: HunkLeft): HunkLeft | undefined {
+  const used = { "+": [0, 1], "-": [1, 0], " ": [1, 1] }[line.slice(0, 1)];
+  if (line.startsWith("\\")) return left;
+  if (used === undefined) return undefined;
+  const after = { old: left.old - (used[0] ?? 0), new: left.new - (used[1] ?? 0) };
+  return after.old < 0 || after.new < 0 ? undefined : after;
+}
+
+/**
+ * Finds the changed lines by their place in the diff. Inside a hunk, whose length its header gives, every line that starts
+ * with + or - is content, also one that looks like a file header. Outside a hunk, only a --- line followed directly by a
+ * +++ line is a file header, and any other + or - line counts as content, so a strange diff is checked more, never less.
+ */
+function changedLines(patch: string): ChangedLines {
+  const lines = patch === "" ? [] : patch.split("\n");
+  const changed: string[] = [];
+  let readable = true;
+  let left: HunkLeft = { old: 0, new: 0 };
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index] ?? "";
+    const hunk = HUNK.exec(line);
+    if (left.old > 0 || left.new > 0) {
+      if (line.startsWith("+") || line.startsWith("-")) changed.push(line);
+      const after = afterHunkLine(line, left);
+      if (after === undefined) readable = false;
+      left = after ?? { old: 0, new: 0 };
+    } else if (hunk !== null) {
+      left = { old: Number(hunk[1] ?? "1"), new: Number(hunk[2] ?? "1") };
+    } else if (line.startsWith("--- ") && lines[index + 1]?.startsWith("+++ ") === true) {
+      index += 1;
+    } else if (line.startsWith("@@")) {
+      readable = false;
+    } else if (line.startsWith("+") || line.startsWith("-")) {
+      changed.push(line);
+    }
+  }
+  if (left.old > 0 || left.new > 0) readable = false;
+  return { changed, readable };
+}
+
 /** Returns what is wrong with a diff. An empty list means it may go on to the tests. */
 export function checkDiff({ files, patch }: WorktreeDiff, { allowedFile, maxDiffLines, mask }: GuardRules): string[] {
-  const changed = patch.split("\n").filter((line) => /^[+-](?![+-]{2} )/.test(line));
+  const { changed, readable } = changedLines(patch);
   const added = changed.filter((line) => line.startsWith("+"));
   const problems = files.filter((file) => file !== allowedFile).map((file) => `${file} is outside the brief`);
+  if (!readable) problems.push("the diff cannot be read");
   problems.push(...files.filter(isDeniedPath).map((file) => `${file} must never be changed by a job`));
   if (files.length === 0) problems.push("nothing was changed");
   if (changed.length > maxDiffLines) problems.push(`${changed.length} changed lines, and ${maxDiffLines} are allowed`);

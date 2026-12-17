@@ -1,8 +1,24 @@
 import { DEFAULT_STOP_LIMITS, type StopLimits } from "../process/stop-processes.js";
 
+/** What one night may use. Each is spread over the night's window, so it cannot run out in the first hours. */
+export interface PerNightLimits {
+  readonly jobs: number;
+  readonly fixerRuns: number;
+  readonly pullRequests: number;
+  readonly merges: number;
+}
+
+/** The fixed rules of the verdict in the Morning Report. */
+export interface ValueRules {
+  /** The largest share of the night's tokens that may go to jobs that did not merge, for a night that was worth it. */
+  readonly maxWastedShare: number;
+}
+
 export interface CrewLimits {
-  readonly maxJobsPerNight: number;
-  readonly maxFixerRunsPerNight: number;
+  readonly perNight: PerNightLimits;
+  /** How long the crew waits before it scouts again, after a scout and plan found no job that may be done. */
+  readonly idleRescanMs: number;
+  readonly value: ValueRules;
   readonly maxRisk: number;
   readonly maxDiffLines: number;
   readonly nightWindowMs: number;
@@ -25,8 +41,9 @@ const SECOND = 1_000;
 const MINUTE = 60 * SECOND;
 
 export const DEFAULT_LIMITS: CrewLimits = {
-  maxJobsPerNight: 5,
-  maxFixerRunsPerNight: 12,
+  perNight: { jobs: 20, fixerRuns: 40, pullRequests: 10, merges: 5 },
+  idleRescanMs: 30 * MINUTE,
+  value: { maxWastedShare: 0.5 },
   maxRisk: 3,
   maxDiffLines: 120,
   nightWindowMs: 8 * 60 * MINUTE,

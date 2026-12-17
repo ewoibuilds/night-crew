@@ -20,7 +20,8 @@ export function assertOneOfEverything(night: TestNight): void {
 }
 
 export function assertNothingRepeated(night: TestNight): void {
-  assert.equal(night.world.calls("scout").length, 1, "the issues were read once");
+  const rounds = new Set(night.events("round.start").map(({ data }) => data?.["round"])).size;
+  assert.equal(night.world.calls("scout").length, rounds, "the issues were read once per round");
   for (const name of ONCE_PER_ATTEMPT) {
     const subjects = night.world.calls(name).map(({ subject }) => subject);
     assert.deepEqual(subjects, [...new Set(subjects)], `${name} ran twice for one attempt`);

@@ -15,7 +15,8 @@ export interface TirionResult {
   readonly exitCode: number;
   readonly classification: ExitClassification | "unknown";
   readonly sessionId: string;
-  readonly tokens: number;
+  /** Null when the run reported no count. A missing count is never read as 0. */
+  readonly tokens: number | null;
   readonly finalText: string;
   readonly structuredOutput?: unknown;
 }
@@ -28,11 +29,14 @@ export function crewAction(exitCode: number): CrewAction {
   return exitCode === 75 ? "retry_once" : "count_attempt";
 }
 
-function totalTokens(usage: unknown): number {
-  if (typeof usage !== "object" || usage === null) return 0;
+const isCount = (value: unknown): value is number => typeof value === "number" && Number.isInteger(value) && value >= 0;
+
+/** The total, or input plus output when both are given. Anything less is no count, so nothing is guessed. */
+function totalTokens(usage: unknown): number | null {
+  if (typeof usage !== "object" || usage === null) return null;
   const { total_tokens: total, input_tokens: input, output_tokens: output } = usage as Record<string, unknown>;
-  if (typeof total === "number") return total;
-  return (typeof input === "number" ? input : 0) + (typeof output === "number" ? output : 0);
+  if (isCount(total)) return total;
+  return isCount(input) && isCount(output) ? input + output : null;
 }
 
 function parseFields(text: string | undefined): Record<string, unknown> | undefined {

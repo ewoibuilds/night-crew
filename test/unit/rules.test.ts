@@ -12,7 +12,7 @@ import { createMask } from "../../src/runlog/mask.js";
 import type { Attempt } from "../../src/store/attempts.js";
 import type { Job } from "../../src/store/jobs.js";
 import { limitText } from "../../src/util/limit-text.js";
-import { JOB_KEY, storeWithJob } from "../support/store.js";
+import { AT, FACTS, JOB_KEY, storeWithJob } from "../support/store.js";
 
 const JOB: Job = {
   key: "key",
@@ -34,6 +34,8 @@ const JOB: Job = {
   fingerprint: null,
   prNumber: null,
   crashes: 0,
+  plannedRun: null,
+  plannedRound: null,
 };
 
 const attempt = (number: number, status: Attempt["status"]): Attempt => ({
@@ -77,6 +79,18 @@ test("a result file only counts as success when it agrees with the exit code", (
   assert.equal(readTirionResult(75, undefined).exitCode, 75);
 });
 
+test("a result without a whole token count has no count, never 0", () => {
+  const file = { exit_code: 0, exit_classification: "success", session_id: "s", final_text: "ok" };
+  const tokensOf = (usage: unknown): number | null => readTirionResult(0, JSON.stringify({ ...file, usage })).tokens;
+  assert.equal(readTirionResult(0, JSON.stringify(file)).tokens, null);
+  assert.equal(readTirionResult(75, undefined).tokens, null);
+  assert.equal(tokensOf({ input_tokens: 2 }), null, "half a count is no count");
+  assert.equal(tokensOf({ total_tokens: "12" }), null);
+  assert.equal(tokensOf({ total_tokens: -1 }), null);
+  assert.equal(tokensOf({ total_tokens: 0 }), 0, "a reported 0 is a count");
+  assert.equal(tokensOf({ total_tokens: 12, input_tokens: 2, output_tokens: 3 }), 12);
+});
+
 test("the Tirion calls keep the session in the process and restrict it", () => {
   const call = { worktree: "/w/id", resultFile: "/r/id.json", timeoutSeconds: 60 };
   const fixer = fixerArgs(call).join(" ");
@@ -107,6 +121,21 @@ test("the guards refuse a diff that is empty, too wide, too long, suppressing or
   assert.equal(check(own, "-x = 1  # noqa"), "");
 });
 
+test("the guards tell file headers from content by their place in the diff", () => {
+  const rules = { allowedFile: "library/core.py", maxDiffLines: 3, mask: createMask(["hidden-value"]) };
+  const check = (patch: string): string => checkDiff({ files: ["library/core.py"], patch }, rules).join("; ");
+  const header = "diff --git a/library/core.py b/library/core.py\n--- a/library/core.py\n+++ b/library/core.py";
+  assert.equal(check(`${header}\n@@ -1,2 +1,2 @@\n x = 1\n-y = 2\n+y = 3`), "");
+  assert.match(check(`${header}\n@@ -1 +1,2 @@\n x = 1\n+++ x  # NOSONAR`), /suppressed/);
+  assert.equal(check(`${header}\n@@ -1,2 +1 @@\n x = 1\n--- y  # NOSONAR`), "");
+  assert.match(check(`${header}\n@@ -1 +1,2 @@\n x = 1\n+++ key = hidden-value`), /secret/);
+  assert.match(check(`${header}\n@@ -1 +1,4 @@\n+a\n+b\n+c\n+++ d`), /4 changed lines, and 3 are allowed/);
+  assert.match(check("+++ x  # NOSONAR"), /suppressed/);
+  assert.match(check(`${header}\n@@ -1 +1,3 @@\n+a`), /cannot be read/);
+  assert.match(check(`${header}\n@@ -1 +1 @@\n+a\n+b`), /cannot be read/);
+  assert.match(check(`${header}\n@@ broken @@\n+a`), /cannot be read/);
+});
+
 test("CI, gate settings, secrets and paths outside the project are denied", () => {
   for (const file of [".github/x.yml", "sonar-project.properties", "sub/.env.local", "pyproject.toml", "../x.py", "/etc/x", ""]) {
     assert.equal(isDeniedPath(file), true, file);
@@ -123,18 +152,18 @@ test("the Planner takes the safest jobs first and says why it skips the others",
     { ...JOB, key: "e", rule: "hard" },
     { ...JOB, key: "f", severity: "constructor" },
   ];
-  const decisions = planJobs(jobs, (rule) => (rule === "hard" ? 3 : 0), { maxRisk: 3, room: 1 });
+  const decisions = planJobs(jobs, (rule) => (rule === "hard" ? 3 : 0), { maxRisk: 3 });
   assert.deepEqual(decisions.map(({ key, to }) => [key, to]), [
-    ["a", "PLANNED"],
+    ["a", "ELIGIBLE"],
     ["b", "SKIPPED"],
-    ["c", "SKIPPED"],
+    ["c", "ELIGIBLE"],
     ["d", "SKIPPED"],
     ["e", "SKIPPED"],
     ["f", "SKIPPED"],
   ]);
   const notes = new Map(decisions.map(({ key, note }) => [key, note]));
   assert.match(notes.get("b") ?? "", /never be changed/);
-  assert.match(notes.get("c") ?? "", /batch is full/);
+  assert.equal(notes.get("c"), "risk 2", "a job without room is not skipped, it waits");
   assert.match(notes.get("e") ?? "", /risk 4 is over the limit/);
 });
 
@@ -173,4 +202,13 @@ test("the Sentinel sees a merged job without a confirmed merge", (t) => {
   assert.deepEqual(brokenInvariants(store), []);
   store.db.prepare("UPDATE jobs SET state = 'MERGED', candidate_sha = 'a', pr_number = 1 WHERE job_key = ?").run(JOB_KEY);
   assert.match(brokenInvariants(store).join(), /without a confirmed merge/);
+});
+
+test("the Sentinel sees two jobs on the same file that are planned or active at once", (t) => {
+  const store = storeWithJob(t);
+  store.transaction(() => store.jobs.insert("other", { ...FACTS, issueKey: "AZ-2" }, "scout", AT));
+  store.db.prepare("UPDATE jobs SET state = 'PLANNED' WHERE job_key = ?").run(JOB_KEY);
+  assert.deepEqual(brokenInvariants(store), []);
+  store.db.prepare("UPDATE jobs SET state = 'LEASED' WHERE job_key = 'other'").run();
+  assert.match(brokenInvariants(store).join(), new RegExp(`two jobs on ${FACTS.file} are planned or active`));
 });

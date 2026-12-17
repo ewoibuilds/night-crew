@@ -11,7 +11,7 @@ so the `run` command checks its configuration and then says that it cannot start
 
 ## What it does
 
-1. The **Scout** reads the open issues, and the **Planner** ranks them by safety and picks the night's batch.
+1. The **Scout** reads the open issues, and the **Planner** ranks them by safety and picks this round's jobs.
 2. For each job, the **Fixer** gets its own worktree and a narrow brief.
 3. The **Verifier** runs the guards and the tests, the **Breaker** compares behaviour, the Verifier reads the quality
    gate for that exact commit, and the **Reviewer** can veto.
@@ -22,6 +22,44 @@ so the `run` command checks its configuration and then says that it cannot start
 
 Every step is saved in one SQLite transaction before the next one starts. When the crew is killed, the next start stops
 leftover processes, asks the outside services what really happened, and goes on from the last saved step.
+
+## A night in rounds
+
+A night is a series of rounds of scout, plan and jobs. When the jobs of a round have ended, the next round starts. The
+night ends when its window closes, when the operator stops it, when outside services keep failing, or on an error that
+cannot be explained. Running out of work or of a limit does not end it.
+
+- **One job per file in each round.** After a merge the file has changed, so the other issues in that file are planned
+  in a later round, against the new file.
+- **A full round is not a skip.** A job without room stays open and is planned in a later round or on a later night.
+  Only a denied path or a risk over the limit skips a job.
+- **The right analysis.** After a merge, the Scout waits for SonarQube to analyse the head of main, up to the gate
+  deadline. After the deadline it plans only files that are the same in the analysed commit and on main.
+- **Pacing.** The night's limits are spread over its window. For each limit, the share allowed so far is
+  `ceil(limit * elapsed / window)`, at least 1. A new job starts only when every count is below its share. Otherwise the
+  crew writes `round.wait` and waits for the next share.
+- **Nothing to do.** When a round finds no job, the crew writes `crew.idle` and scouts again after `idleRescanMs`.
+- **Limits.** Once a limit is used up, no new job starts and the crew watches until the window closes. The stop note
+  names every used-up limit and when it was reached. The counts come from the database, so a restart resets nothing.
+  The window also counts from the start of the run in the database.
+
+Every wait is cut short by a stop request or the end of the window. The heartbeat, the Sentinel and the kill switch keep
+working while the crew waits. All of these live in `src/config/limits.ts`:
+
+| Setting | Starting value |
+|---|---|
+| Jobs per night | 20 |
+| Fixer runs per night | 40 |
+| Pull requests per night | 10 |
+| Merges per night | 5 |
+| `idleRescanMs` | 30 minutes |
+| `maxWastedShare` | 0.5 |
+
+The Morning Report shows the number of rounds, the time spent working, waiting for pacing, idle and down, and which
+limits were used up. Its section "Tokens and value" gives the tokens of the Fixer and the Reviewer, the tokens per job
+outcome and per merged fix, SonarQube issues removed per 100,000 tokens, and a verdict. The night is "Worth it" when at
+least one fix merged and at most `maxWastedShare` of the tokens went to jobs that did not merge. A run that reports no
+token count is named, and its tokens are never guessed.
 
 ## What it will never do
 
@@ -57,7 +95,7 @@ with a limit of 60 seconds for the step.
 
 | Exit code | Stop reasons |
 |---|---|
-| 0 | `completed`, `window_closed`, `budget_exhausted`, `operator_stop` |
+| 0 | `window_closed`, `operator_stop` |
 | 2 | `preflight_failed`, or another crew is already running |
 | 3 | `circuit_open`, `crash_loop` |
 | 4 | `fatal` |
@@ -95,10 +133,12 @@ went on and how every job ended. You can choose the point and the signal:
 ```sh
 scripts/pull-the-plug.sh state:VERIFYING
 scripts/pull-the-plug.sh effect:merge SIGHUP
+scripts/pull-the-plug.sh round:start:2
 ```
 
-The full suite does this at every lifecycle state, after every saved intent and after every side effect, with `SIGKILL`
-and with `SIGHUP`:
+The full suite does this at 26 points, with `SIGKILL` and with `SIGHUP`: every lifecycle state, after every saved intent
+and after every side effect, between rounds 1 and 2 (`round:end:1`, `round:start:2`), and during the scout and plan of
+round 2 (`round:scouted:2`):
 
 ```sh
 node scripts/run-tests.mjs "dist/test/plug/*.test.js"

@@ -41,7 +41,7 @@ test("another commit on the remote branch parks the job as a conflict", async (t
   await crash(night, "intent:push");
   const branch = night.withStore((store) => `night-crew/${store.jobs.all()[0]?.key}`);
   night.world.change(() => ({ branches: { [branch]: { sha: OTHER, pushes: 1 } } }));
-  assert.equal(await night.run(), "completed");
+  assert.equal(await night.run(), "window_closed");
   assertParked(night, "conflict", true);
   assert.equal(night.world.state.branches[branch]?.sha, OTHER);
 });
@@ -131,7 +131,7 @@ test("a damaged mailbox file is kept as evidence and rebuilt", async (t) => {
   const night = TestNight.with(t, { 1: {} });
   await crash(night, "state:BREAKING");
   writeFileSync(join(night.folders.state, "mailbox.json"), "{ half a fi");
-  assert.equal(await night.run(), "completed");
+  assert.equal(await night.run(), "window_closed");
   assert.deepEqual(firstEnd(night), MERGED);
   assert.equal(night.events("mailbox.rebuilt")[0]?.critical, true);
   assert.ok(readdirSync(night.folders.state).some((file) => file.startsWith("mailbox.json.damaged-")));

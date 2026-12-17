@@ -15,6 +15,9 @@ import { tempFolder } from "./files.js";
 
 export const FAST_LIMITS: CrewLimits = {
   ...DEFAULT_LIMITS,
+  // The skip clock passes these in moments: a night of two hours, with half an hour between empty rounds.
+  nightWindowMs: 2 * 60 * 60_000,
+  idleRescanMs: 30 * 60_000,
   gateTimeoutMs: 60,
   gatePollMs: 10,
   adapterPauseMs: 1,
@@ -32,6 +35,8 @@ export const issue = (number: number, severity = "MINOR"): FoundIssue => ({
   line: 1,
   message: "Remove the unused local variable.",
 });
+
+export type IssueScript = Partial<Script> & { readonly file?: string };
 
 export const foldersOf = (root: string): CrewFolders => ({
   state: join(root, "state"),
@@ -60,9 +65,15 @@ export class TestNight {
     this.adapters = fakeAdapters(this.world);
   }
 
-  static with(t: TestContext, scripts: Readonly<Record<number, Partial<Script>>>): TestNight {
+  /** A night with one issue per entry. An entry with a `file` puts its issue in that file, so issues can share one. */
+  static with(t: TestContext, scripts: Readonly<Record<number, IssueScript>>): TestNight {
     const night = new TestNight(tempFolder(t, "night"));
-    night.world.create(Object.entries(scripts).map(([number, script]) => ({ issue: issue(Number(number)), script: { ...GOOD, ...script } })));
+    night.world.create(
+      Object.entries(scripts).map(([number, { file, ...script }]) => {
+        const found = issue(Number(number));
+        return { issue: file === undefined ? found : { ...found, file }, script: { ...GOOD, ...script } };
+      }),
+    );
     return night;
   }
 
