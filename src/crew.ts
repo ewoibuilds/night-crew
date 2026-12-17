@@ -1,0 +1,265 @@
+import { randomBytes } from "node:crypto";
+import type { CrewAdapters } from "./adapters/types.js";
+import { report } from "./agents/reporter.js";
+import { startSentinel } from "./agents/sentinel.js";
+import { DEFAULT_LIMITS, type CrewLimits } from "./config/limits.js";
+import { disableTelemetry } from "./config/telemetry.js";
+import { machineProblems } from "./doctor/machine.js";
+import { STOP_EXIT_CODES, type StopReason } from "./domain/stop-reasons.js";
+import { CrewMailbox } from "./omega/mailbox.js";
+import { runNight } from "./omega/night-run.js";
+import { NO_HOOKS, type CrewFolders, type CrewHooks, type CrewServices } from "./omega/services.js";
+import { Heartbeat } from "./process/heartbeat.js";
+import { ownProcess, type HostProcess } from "./process/identity.js";
+import { killSwitchIsOn, watchKillSwitch } from "./process/kill-switch.js";
+import { handleIncident, installLastResort, type LastResortOptions } from "./process/last-resort.js";
+import { InstanceLock, LockHeldError } from "./process/lock.js";
+import { linuxProcTable } from "./process/proc-table.js";
+import { handleSignals } from "./process/signals.js";
+import { StopControl, type StopRequest } from "./process/stop-control.js";
+import { linuxProcessLayer, type ProcessLayer } from "./process/stop-processes.js";
+import { writeMorningReport } from "./report/morning-report.js";
+import { resumeCrew, type LastStop } from "./resume/resume.js";
+import { Journal } from "./runlog/journal.js";
+import { readEvents } from "./runlog/log-files.js";
+import { createMask, type Mask } from "./runlog/mask.js";
+import { LogDamagedError, RunLog } from "./runlog/writer.js";
+import { DatabaseDamagedError, SchemaVersionError } from "./store/database.js";
+import { wasCrash, type Start } from "./store/runs.js";
+import { CrewStore } from "./store/store.js";
+import { safePath } from "./util/safe-path.js";
+
+const CRASH_LOOP = 3;
+
+export interface CrewOptions {
+  readonly folders: CrewFolders;
+  readonly adapters: CrewAdapters;
+  readonly secrets: readonly string[];
+  readonly limits?: CrewLimits;
+  readonly hooks?: CrewHooks;
+  readonly processes?: ProcessLayer;
+  readonly stop?: StopControl;
+  readonly preflight?: () => string[];
+}
+
+export const stateFiles = (folder: string) => ({
+  database: safePath(folder, "crew.sqlite"),
+  lock: safePath(folder, "lock.sqlite"),
+  heartbeat: safePath(folder, "heartbeat.json"),
+  killSwitch: safePath(folder, "STOP"),
+  mailbox: safePath(folder, "mailbox.json"),
+});
+
+/** Opened state of one start, kept together so that the stop can close all of it. */
+interface OpenedCrew {
+  readonly services: CrewServices;
+  readonly log: RunLog;
+  readonly start: Start;
+  readonly last: LastStop | undefined;
+  readonly inCrashLoop: boolean;
+}
+
+const newRunId = (now: Date): string => `${now.toISOString().slice(0, 19).replaceAll(":", "-")}Z-${randomBytes(3).toString("hex")}`;
+
+function say(text: string): void {
+  process.stderr.write(`${text}\n`);
+}
+
+function lastStop(store: CrewStore, log: RunLog, runId: string | undefined): LastStop | undefined {
+  const [previous] = store.runs.recent(1);
+  const line = readEvents(log.root, runId).at(-1);
+  if (runId === undefined || previous === undefined || line === undefined) return undefined;
+  return { at: line.time, crashed: wasCrash(previous) };
+}
+
+function openCrew(options: CrewOptions, self: HostProcess, mask: Mask, stop: StopControl): OpenedCrew {
+  const { folders, adapters, limits = DEFAULT_LIMITS, hooks = NO_HOOKS, processes = linuxProcessLayer() } = options;
+  const { clock } = adapters;
+  const files = stateFiles(folders.state);
+  const store = CrewStore.open(files.database);
+  try {
+    const log = new RunLog(folders.runs, mask, clock);
+    const unfinished = store.runs.unfinished();
+    const runId = unfinished ?? newRunId(clock.now());
+    const journal = new Journal(store.outbox, log, clock, runId);
+    const missing = journal.catchUp();
+    const last = lastStop(store, log, unfinished);
+    const recent = store.runs.recent(CRASH_LOOP);
+    const inCrashLoop = recent.length === CRASH_LOOP && recent.every((start) => wasCrash(start) && start.checkpoints === 0);
+
+    const start = store.runs.begin(runId, self.pid, clock.now().toISOString());
+    const { maxJobsPerNight, maxFixerRunsPerNight } = limits;
+    journal.write({
+      agent: "supervisor",
+      event: "crew.start",
+      result: unfinished === undefined ? "new run" : "continued run",
+      data: { pid: self.pid, max_jobs: maxJobsPerNight, max_fixer_runs: maxFixerRunsPerNight },
+    });
+    if (log.repair !== undefined) {
+      const { file, bytesCut } = log.repair;
+      journal.write({ agent: "supervisor", event: "log.repaired", result: `${bytesCut} bytes of a torn line cut`, data: { file } });
+    }
+    if (missing > 0) journal.write({ agent: "supervisor", event: "log.caught_up", result: `${missing} lines added` });
+    journal.flush();
+    const mailbox = new CrewMailbox(files.mailbox, store.deliveries, clock, (waitedMs) =>
+      journal.write({ agent: "supervisor", event: "mailbox.locked", result: `waited ${waitedMs} ms` }),
+    );
+    const services = { runId, startId: start.id, folders, store, journal, mailbox, adapters, limits, mask, stop, processes, hooks };
+    return { services, log, start, last, inCrashLoop };
+  } catch (error) {
+    store.close();
+    throw error;
+  }
+}
+
+async function recordVortex({ adapters, journal }: CrewServices): Promise<void> {
+  const { vortexReady } = adapters;
+  const ready = vortexReady === undefined ? undefined : await vortexReady().catch(() => false);
+  const result = ready === undefined ? "off" : ready ? "ready" : "not ready";
+  journal.write({ agent: "supervisor", event: "preflight.vortex", result });
+}
+
+async function work(opened: OpenedCrew, preflight: () => string[]): Promise<StopRequest> {
+  const { services, last, inCrashLoop } = opened;
+  if (inCrashLoop) return { reason: "crash_loop", note: `${CRASH_LOOP} crashes in a row without a new checkpoint` };
+  const problems = preflight();
+  if (problems.length > 0) return { reason: "preflight_failed", note: problems.join("; ") };
+  await recordVortex(services);
+  await resumeCrew(services, last);
+  await runNight(services);
+  return services.stop.request ?? { reason: "completed", note: "every planned job has ended" };
+}
+
+/** Starts everything that runs beside the job loop, and returns a function that ends all of it. */
+function startWatches({ services, start }: OpenedCrew, self: HostProcess): () => void {
+  const { stop, limits, folders, adapters, journal, store } = services;
+  const files = stateFiles(folders.state);
+  const operatorStop = (note: string, graceMs?: number): void => {
+    journal.write({ agent: "supervisor", event: "stop.asked", result: note });
+    stop.ask({ reason: "operator_stop", note }, graceMs);
+  };
+  const heartbeat = new Heartbeat(files.heartbeat, self, adapters.clock);
+  heartbeat.start(limits.heartbeatMs);
+  if (killSwitchIsOn(files.killSwitch)) operatorStop("kill switch");
+  const window = setTimeout(() => stop.ask({ reason: "window_closed", note: "the night window is over" }), limits.nightWindowMs);
+  window.unref();
+  const ends = [
+    () => heartbeat.stop(),
+    () => clearTimeout(window),
+    () => stop.dispose(),
+    startSentinel(services),
+    handleSignals((signal) => operatorStop(signal, limits.signalGraceMs)),
+    watchKillSwitch(files.killSwitch, () => operatorStop("kill switch"), limits.killSwitchPollMs),
+    installLastResort(lastResortFor(services, () => store.runs.recent(1)[0]?.id === start.id)),
+  ];
+  return () => {
+    for (const end of ends) end();
+  };
+}
+
+function lastResortFor({ journal, folders, mask, adapters, runId }: CrewServices, isCurrent: () => boolean): LastResortOptions {
+  return {
+    runsFolder: folders.runs,
+    mask,
+    clock: adapters.clock,
+    logIncident: (incident, message) => {
+      if (isCurrent()) journal.publish();
+      const note = message.split("\n", 1)[0] ?? "";
+      journal.write({ agent: "supervisor", event: "crew.incident", result: "unexpected error", critical: true, data: { incident, note } });
+      journal.flush();
+    },
+    writeReport: () => {
+      writeMorningReport({ runsFolder: folders.runs, runId, mask });
+    },
+  };
+}
+
+const CRITICAL_STOPS: ReadonlySet<StopReason> = new Set<StopReason>(["fatal", "crash_loop", "circuit_open", "preflight_failed"]);
+
+async function finish({ services, log, start }: OpenedCrew, { reason, note }: StopRequest): Promise<void> {
+  const { journal, store, folders, mask, runId, adapters } = services;
+  journal.publish();
+  journal.write({
+    agent: "supervisor",
+    event: "crew.stop",
+    result: reason,
+    ...(CRITICAL_STOPS.has(reason) ? { critical: true } : {}),
+    data: { note, exit: STOP_EXIT_CODES[reason] },
+  });
+  journal.flush();
+  await report({ runsFolder: folders.runs, runId, mask });
+  store.runs.end(start, reason, adapters.clock.now().toISOString());
+  log.close();
+  store.close();
+}
+
+async function runOpened(options: CrewOptions, opened: OpenedCrew, self: HostProcess): Promise<StopReason> {
+  const { services } = opened;
+  const endWatches = startWatches(opened, self);
+  try {
+    let request: StopRequest;
+    try {
+      request = await work(opened, options.preflight ?? (() => machineProblems(options.folders.state)));
+    } catch (error) {
+      const asked = services.stop.request;
+      if (services.stop.cancel.aborted && asked !== undefined) {
+        request = asked;
+      } else {
+        handleIncident(error, lastResortFor(services, () => true));
+        request = { reason: "fatal", note: error instanceof Error ? error.message : String(error) };
+      }
+    }
+    await finish(opened, request);
+    return request.reason;
+  } finally {
+    endWatches();
+  }
+}
+
+/** State that cannot be trusted is never repaired by guessing: the crew says so and stops. */
+function refuseToOpen(error: unknown, { folders, adapters }: CrewOptions, mask: Mask): StopReason {
+  if (error instanceof SchemaVersionError) {
+    say(error.message);
+    return "preflight_failed";
+  }
+  if (!(error instanceof DatabaseDamagedError) && !(error instanceof LogDamagedError)) throw error;
+  handleIncident(error, {
+    runsFolder: folders.runs,
+    mask,
+    clock: adapters.clock,
+    logIncident: () => undefined,
+    writeReport: () => {
+      const runId = readEvents(folders.runs).at(-1)?.run_id;
+      if (runId !== undefined) writeMorningReport({ runsFolder: folders.runs, runId, mask });
+    },
+  });
+  say(error.message);
+  return "fatal";
+}
+
+/** Runs one night, or continues the one that was interrupted. Returns why it stopped. */
+export async function runCrew(options: CrewOptions): Promise<StopReason> {
+  disableTelemetry();
+  const { folders, adapters, stop = new StopControl() } = options;
+  const mask = createMask(options.secrets);
+  const self = ownProcess();
+  let lock: InstanceLock;
+  try {
+    lock = InstanceLock.acquire(stateFiles(folders.state).lock, self, linuxProcTable, adapters.clock.now().toISOString());
+  } catch (error) {
+    if (!(error instanceof LockHeldError)) throw error;
+    say(error.message);
+    return "preflight_failed";
+  }
+  try {
+    let opened: OpenedCrew;
+    try {
+      opened = openCrew(options, self, mask, stop);
+    } catch (error) {
+      return refuseToOpen(error, options, mask);
+    }
+    return await runOpened(options, opened, self);
+  } finally {
+    lock.release();
+  }
+}

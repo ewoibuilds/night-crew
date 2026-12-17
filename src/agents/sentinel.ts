@@ -1,0 +1,44 @@
+import { isActive, type JobState } from "../domain/states.js";
+import { runRole } from "../omega/runtime.js";
+import type { CrewServices } from "../omega/services.js";
+import { MAX_ATTEMPTS } from "../store/attempts.js";
+import type { Job } from "../store/jobs.js";
+import type { CrewStore } from "../store/store.js";
+
+const NEEDS_CANDIDATE: ReadonlySet<JobState> = new Set<JobState>(["CANDIDATE", "VERIFYING", "BREAKING", "ANALYSING", "REVIEWING", "GATE_OK", "PR_OPEN", "MERGED"]);
+
+function problemsOf(store: CrewStore, job: Job): string[] {
+  const problems: string[] = [];
+  if (NEEDS_CANDIDATE.has(job.state) && job.candidateSha === null) problems.push(`${job.key} is ${job.state} without a candidate`);
+  if ((job.state === "PR_OPEN" || job.state === "MERGED") && job.prNumber === null) problems.push(`${job.key} is ${job.state} without a pull request`);
+  const merged = job.candidateSha === null ? undefined : store.intents.find(job.key, "merge", job.candidateSha)?.result;
+  if (job.state === "MERGED" && merged !== job.candidateSha) problems.push(`${job.key} is MERGED without a confirmed merge`);
+  if (store.attempts.ofJob(job.key).length > MAX_ATTEMPTS) problems.push(`${job.key} has more than ${MAX_ATTEMPTS} attempts`);
+  return problems;
+}
+
+export function brokenInvariants(store: CrewStore): string[] {
+  const jobs = store.jobs.all();
+  const active = jobs.filter(({ state }) => isActive(state));
+  const problems = active.length > 1 ? [`${active.length} jobs are active at the same time`] : [];
+  return [...problems, ...jobs.flatMap((job) => problemsOf(store, job))];
+}
+
+/** Checks on a timer, apart from the job loop. Returns a function that ends the watch. */
+export function startSentinel({ store, journal, stop, limits }: CrewServices): () => void {
+  let busy = false;
+  const check = async (): Promise<void> => {
+    if (busy) return;
+    busy = true;
+    const problems = await runRole("sentinel", async () => brokenInvariants(store)).finally(() => {
+      busy = false;
+    });
+    if (problems.length === 0) return;
+    const note = problems.join("; ");
+    journal.write({ agent: "sentinel", event: "invariant.broken", result: note, critical: true });
+    stop.ask({ reason: "fatal", note }, 0);
+  };
+  const timer = setInterval(() => void check(), limits.sentinelMs);
+  timer.unref();
+  return () => clearInterval(timer);
+}
