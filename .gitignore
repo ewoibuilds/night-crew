@@ -1,0 +1,33 @@
+# Local files
+ops/
+CLAUDE.md
+AGENTS.md
+.claude/
+pr_*.md
+
+# Secrets
+.env
+.env.*
+!.env.example
+
+# Dependencies and build output
+node_modules/
+dist/
+coverage/
+.scannerwork/
+*.tsbuildinfo
+
+# Local runtime state (the committed evidence lives in runs/)
+state/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+worktrees/
+.venvs/
+.cache/
+
+# Editors and OS
+.vscode/
+.idea/
+.DS_Store
+*.log
