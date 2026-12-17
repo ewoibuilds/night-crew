@@ -1,0 +1,91 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { test, type TestContext } from "node:test";
+import { fileURLToPath } from "node:url";
+import { checkConfig, REQUIRED_VARIABLES } from "../../src/config/env.js";
+import { diagnose } from "../../src/doctor/doctor.js";
+import { judgeMachine, nodeIsSupported, type MachineFacts } from "../../src/doctor/machine.js";
+import { tempFolder } from "../support/files.js";
+
+const MAIN = fileURLToPath(new URL("../../src/main.js", import.meta.url));
+const EXAMPLE = fileURLToPath(new URL("../../../.env.example", import.meta.url));
+
+const VALID: Readonly<Record<string, string>> = Object.fromEntries(
+  REQUIRED_VARIABLES.map((name) => {
+    if (name.startsWith("SLACK")) return [name, `https://example.invalid/hooks/${name.toLowerCase()}`];
+    if (name === "NIGHTCREW_SONAR_URL") return [name, "https://sonarcloud.io"];
+    if (name === "NIGHTCREW_GITHUB_REPO") return [name, "owner/library"];
+    return [name, `value-of-${name.toLowerCase()}`];
+  }),
+);
+
+function main(t: TestContext, args: readonly string[], env: Readonly<Record<string, string>> = {}) {
+  const { status, stdout } = spawnSync(process.execPath, ["--disable-warning=ExperimentalWarning", MAIN, ...args], {
+    cwd: tempFolder(t, "main"),
+    env: { PATH: process.env["PATH"] ?? "", ...env },
+    encoding: "utf8",
+  });
+  return { status, stdout };
+}
+
+test("the required variables are the ones in .env.example, whose values are all refused", () => {
+  const pairs = readFileSync(EXAMPLE, "utf8").split("\n").filter((line) => /^[A-Z]/.test(line)).map((line) => line.split(/=(.*)/s, 2));
+  const example = Object.fromEntries(pairs.map(([name = "", value = ""]) => [name, value]));
+  for (const name of REQUIRED_VARIABLES) assert.ok(name in example, name);
+  const refused = checkConfig(example).problems.map((problem) => problem.split(" ")[0]);
+  assert.deepEqual(refused, REQUIRED_VARIABLES.filter((name) => name !== "NIGHTCREW_SONAR_URL"));
+});
+
+test("missing, short, malformed and shared values are refused by name, without the value", () => {
+  assert.deepEqual(checkConfig(VALID).problems, []);
+  const { problems } = checkConfig({
+    ...VALID,
+    NIGHTCREW_SONAR_TOKEN: "tiny-value",
+    NIGHTCREW_GITHUB_REPO: "no-slash",
+    NIGHTCREW_SONAR_ORG: "",
+    SLACK_WEBHOOK_COST: VALID["SLACK_WEBHOOK_ERRORS"],
+  });
+  const text = problems.join("\n");
+  assert.match(text, /NIGHTCREW_SONAR_TOKEN is too short/);
+  assert.match(text, /NIGHTCREW_GITHUB_REPO does not have the expected form/);
+  assert.match(text, /NIGHTCREW_SONAR_ORG is missing/);
+  assert.match(text, /SLACK_WEBHOOK_COST has the same value as SLACK_WEBHOOK_ERRORS/);
+  assert.ok(!text.includes("tiny-value"));
+});
+
+test("run refuses to start without its configuration", (t) => {
+  const { status, stdout } = main(t, ["run"]);
+  assert.equal(status, 2);
+  for (const name of REQUIRED_VARIABLES) assert.ok(stdout.includes(name), name);
+});
+
+test("run with a valid configuration says that the real adapters do not exist yet", (t) => {
+  const { status, stdout } = main(t, ["run"], VALID);
+  assert.equal(status, 2);
+  assert.match(stdout, /not part of this version yet/);
+});
+
+test("doctor names missing variables and never prints a value", (t) => {
+  const { status, stdout } = main(t, ["doctor"], { NIGHTCREW_SONAR_TOKEN: "a-value-that-must-not-show" });
+  assert.equal(status, 1);
+  assert.match(stdout, /Lock: free/);
+  assert.match(stdout, /missing environment variables: .*NIGHTCREW_GITHUB_TOKEN/);
+  assert.ok(!stdout.includes("NIGHTCREW_SONAR_TOKEN"));
+  assert.ok(!stdout.includes("must-not-show"));
+});
+
+test("verify-log, watchdog and an unknown command answer with an exit code", (t) => {
+  assert.deepEqual(main(t, ["verify-log"]), { status: 0, stdout: "0 file(s), 0 line(s)\nThe hash chain is whole.\n" });
+  assert.deepEqual(main(t, ["watchdog"]), { status: 1, stdout: "Heartbeat: missing\n" });
+  assert.equal(main(t, ["constructor"]).status, 2);
+});
+
+test("doctor reports an unfit machine", () => {
+  const machine: MachineFacts = { platform: "linux", nodeVersion: "22.18.0", freeDisk: 10_000, freeMemory: 4_000 };
+  assert.deepEqual(judgeMachine(machine), []);
+  assert.match(judgeMachine({ ...machine, platform: "darwin" }).join(), /needs Linux/);
+  assert.match(judgeMachine({ ...machine, freeDisk: 1, freeMemory: 1 }).join(), /disk.*memory/);
+  assert.equal(diagnose({ machine, lock: "free", missing: [] }).healthy, true);
+  assert.deepEqual(["22.17.9", "22.18.0", "23.0.0", "20.19.0"].map(nodeIsSupported), [false, true, true, false]);
+});
