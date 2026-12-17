@@ -46,7 +46,7 @@ export async function pullPlugAt(t: Cleanup, night: TestNight, point: KillPoint,
 export async function runToTheEnd(t: Cleanup, night: TestNight): Promise<void> {
   const { code } = await startCrew(t, night).exited;
   assert.equal(code, 0, "the restarted crew completes the night");
-  assert.equal(night.events("crew.stop").at(-1)?.result, "completed");
+  assert.equal(night.events("crew.stop").at(-1)?.result, "window_closed");
 }
 
 export async function pullThePlug(t: TestContext, point: KillPoint, signal: PlugSignal): Promise<void> {

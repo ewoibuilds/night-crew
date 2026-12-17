@@ -31,9 +31,7 @@ function endBuilderWith(night: TestNight, exitCodes: readonly number[], touch = 
 
 test("every stop reason has the exit code of the design", () => {
   assert.deepEqual(STOP_EXIT_CODES, {
-    completed: 0,
     window_closed: 0,
-    budget_exhausted: 0,
     operator_stop: 0,
     preflight_failed: 2,
     circuit_open: 3,
@@ -54,7 +52,7 @@ test("a second supervisor stops at once and leaves the log alone", async (t) => 
       assert.equal(night.events().length, linesBefore);
     },
   };
-  assert.equal(await night.run({ hooks }), "completed");
+  assert.equal(await night.run({ hooks }), "window_closed");
   assert.equal(second, "preflight_failed");
   assert.ok(linesBefore > 0);
 });
@@ -74,7 +72,7 @@ test("the kill switch finishes the current step, and the night goes on when it i
   assert.equal(night.jobs()[0]?.state, "CANDIDATE");
   assert.match(reportOf(night), /Last stop: operator\\_stop/);
   rmSync(file);
-  assert.equal(await night.run(), "completed");
+  assert.equal(await night.run(), "window_closed");
   assert.equal(night.jobs()[0]?.state, "MERGED");
   assert.match(reportOf(night), /stopped at \d\d:\d\d \S+, picked up at \d\d:\d\d \S+ from step 5 of 15 \(fingerprint\)/);
 });
@@ -86,11 +84,12 @@ test("a failed preflight starts no work", async (t) => {
   assert.match(reportOf(night), /the disk is full/);
 });
 
-test("the night ends when the Fixer budget is used, and a later night takes the rest", async (t) => {
+test("a used Fixer budget starts no new job, the night ends at its window, and a later night takes the rest", async (t) => {
   const night = TestNight.with(t, { 1: {}, 2: {} });
-  assert.equal(await night.run({ limits: { ...FAST_LIMITS, perNight: { ...FAST_LIMITS.perNight, fixerRuns: 1 } } }), "budget_exhausted");
+  assert.equal(await night.run({ limits: { ...FAST_LIMITS, perNight: { ...FAST_LIMITS.perNight, fixerRuns: 1 } } }), "window_closed");
   assert.deepEqual(night.jobs().map(({ state }) => state), ["MERGED", "PLANNED"]);
-  assert.equal(await night.run(), "completed");
+  assert.match(String(night.events("crew.stop").at(-1)?.data?.["note"]), /used up: all 1 Fixer runs at \d{4}-/);
+  assert.equal(await night.run(), "window_closed");
   assert.deepEqual(night.jobs().map(({ state }) => state), ["MERGED", "MERGED"]);
 });
 
@@ -127,14 +126,14 @@ test("three crashes in a row without a checkpoint are a crash loop", async (t) =
     assert.equal(await night.run({ preflight }), "fatal");
   }
   assert.equal(await night.run(), "crash_loop");
-  assert.equal(await night.run(), "completed");
+  assert.equal(await night.run(), "window_closed");
 });
 
 test("two crashes on the same job quarantine it, and the next job runs", async (t) => {
   const night = TestNight.with(t, { 1: {}, 2: {} });
   await crash(night, "state:VERIFYING");
   await crash(night, "state:BREAKING");
-  assert.equal(await night.run(), "completed");
+  assert.equal(await night.run(), "window_closed");
   assert.deepEqual(night.jobs().map(({ state }) => state), ["QUARANTINED", "MERGED"]);
 });
 
@@ -142,7 +141,7 @@ test("a merge that happened is recorded, also after a second crash", async (t) =
   const night = TestNight.with(t, { 1: {} });
   await crash(night, "state:VERIFYING");
   await crash(night, "effect:merge");
-  assert.equal(await night.run(), "completed");
+  assert.equal(await night.run(), "window_closed");
   assert.equal(night.jobs()[0]?.state, "MERGED");
   assert.equal(night.world.state.pullRequests[0]?.merges, 1);
 });
@@ -212,7 +211,7 @@ test("a broken log chain stops the crew as fatal and leaves an incident", async 
 test("the Vortex state is recorded and never blocks", async (t) => {
   const night = TestNight.with(t, { 1: {} });
   night.adapters = { ...night.adapters, vortexReady: async () => false };
-  assert.equal(await night.run(), "completed");
+  assert.equal(await night.run(), "window_closed");
   assert.equal(night.events("preflight.vortex")[0]?.result, "not ready");
 });
 

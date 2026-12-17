@@ -45,6 +45,12 @@ export class RoundStore {
     this.db.prepare("UPDATE rounds SET ended_at = ?, next_at = ? WHERE run_id = ? AND number = ? AND ended_at IS NULL").run(at, nextAt, runId, number);
   }
 
+  /** How many jobs left PLANNED since a time, to start or to be superseded. */
+  jobsTaken(since: string): number {
+    const row = this.db.prepare("SELECT COUNT(*) AS taken FROM transitions WHERE from_state = 'PLANNED' AND at >= ?").get(since);
+    return Number(row?.["taken"]);
+  }
+
   /** The jobs this round planned, by the state they are in now. */
   jobCounts(runId: string, number: number): Record<string, number> {
     const rows = this.db

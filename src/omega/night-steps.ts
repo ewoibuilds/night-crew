@@ -12,12 +12,12 @@ type StepCounts = Readonly<Record<string, number>>;
 /** Does one step of the night unless it is already committed, with the same message and acknowledgement as job steps. */
 async function nightStep(
   services: CrewServices,
-  step: NightStep,
+  { step, round }: { readonly step: NightStep; readonly round: number },
   sender: CrewRole,
   work: (startedAt: string) => Promise<(() => StepCounts | void) | undefined>,
 ): Promise<boolean> {
   const { store, journal, mailbox, limits, runId } = services;
-  const thread = nightThread(runId);
+  const thread = nightThread(runId, round);
   if (store.deliveries.isDone(thread, step)) return false;
   const delivery = store.transaction(() => store.deliveries.ensure(thread, step, sender, timeOf(services)));
   await mailbox.send(delivery);
@@ -34,7 +34,7 @@ async function nightStep(
       agent: STEP_ROLES[step],
       event: "step.done",
       result: `${step}: passed`,
-      data: { ...counts, step, number, of: NIGHT_STEPS.length },
+      data: { ...counts, step, number, of: NIGHT_STEPS.length, round },
     });
   });
   journal.publish();
@@ -73,18 +73,21 @@ async function planRound(services: CrewServices): Promise<StepCounts> {
   return { planned, waiting_for_file: waitingForFile, waiting_for_room: waitingForRoom };
 }
 
-export async function scoutAndPlan(services: CrewServices): Promise<void> {
+export async function scoutAndPlan(services: CrewServices, round: number): Promise<void> {
   const { hooks, mailbox, stop } = services;
-  const scouted = await nightStep(services, "scout", "supervisor", async (startedAt) => {
+  // A stop asked before the round's first step starts no new step.
+  if (stop.drain.aborted) return;
+  const scouted = await nightStep(services, { step: "scout", round }, "supervisor", async (startedAt) => {
     const report = await scout(services, startedAt);
     return report === undefined ? undefined : () => saveJobList(services, report);
   });
   if (scouted) {
     await hooks.reached("state:DISCOVERED");
+    await hooks.reached(`round:scouted:${round}`);
     await mailbox.acknowledgeDone();
   }
   if (stop.drain.aborted) return;
-  const planned = await nightStep(services, "plan", "scout", async () => {
+  const planned = await nightStep(services, { step: "plan", round }, "scout", async () => {
     const counts = await planRound(services);
     return () => counts;
   });

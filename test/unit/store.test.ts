@@ -169,6 +169,6 @@ test("a run is resumed until it ends for the night", (t) => {
   const second = store.runs.begin("night-1", 2, AT);
   store.runs.countCheckpoint(second.id);
   assert.deepEqual(store.runs.recent(2).map((start) => start.checkpoints), [1, 0]);
-  store.runs.end(second, "completed", AT);
+  store.runs.end(second, "window_closed", AT);
   assert.equal(store.runs.unfinished(), undefined);
 });

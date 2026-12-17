@@ -38,7 +38,8 @@ export interface CrewServices {
 
 export const timeOf = ({ adapters }: Pick<CrewServices, "adapters">): string => adapters.clock.now().toISOString();
 
-export const nightThread = (runId: string): string => `night:${runId}`;
+/** The messages of the scout and plan of one round. */
+export const nightThread = (runId: string, round: number): string => `night:${runId}:round:${round}`;
 
 /** Waits, unless a stop is asked first. Returns false when the wait was cut short. */
 export async function pause({ adapters, stop }: Pick<CrewServices, "adapters" | "stop">, ms: number): Promise<boolean> {

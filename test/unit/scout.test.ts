@@ -25,10 +25,12 @@ test("an analysis of an old commit is waited for, and the analysis of main's hea
   // The polls skip ahead, so a deadline of ten minutes passes in moments when nothing comes.
   await night.run({ limits: { ...FAST_LIMITS, gateTimeoutMs: 10 * 60_000, gatePollMs: 60_000 } });
 
-  const [waiting, ...more] = night.events("scout.waiting");
-  assert.equal(more.length, 0, "the wait is written once");
+  const lines = night.events();
+  const scouted = lines.findIndex(({ event, data }) => event === "step.done" && data?.["step"] === "scout");
+  const [waiting, ...more] = lines.slice(0, scouted).filter(({ event }) => event === "scout.waiting");
+  assert.equal(more.length, 0, "the wait of round 1 is written once");
+  assert.notEqual(waiting?.data?.["analysed"], waiting?.data?.["head"]);
   assert.deepEqual(night.events("scout.stale"), []);
-  assert.equal(night.world.calls("scout").length, 3, "two reads of the old analysis, then the new one");
   const head = night.world.files(String(waiting?.data?.["head"]));
   assert.deepEqual(keysOf(night), [{ issue: "AZ-1", hash: sha256(head["library/module_1.py"] ?? "") }]);
   assert.equal(night.jobs()[0]?.state, "MERGED");

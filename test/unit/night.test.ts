@@ -8,7 +8,7 @@ import { TestNight } from "../support/night.js";
 
 test("a night without trouble merges the safe job and reports it", async (t) => {
   const night = TestNight.with(t, { 1: {} });
-  assert.equal(await night.run(), "completed");
+  assert.equal(await night.run(), "window_closed");
   assert.deepEqual(night.jobs(), [{ issue: "AZ-1", state: "MERGED", park: null, attempts: 1 }]);
   assert.deepEqual(verifyLog(night.folders.runs).problems, []);
 
@@ -26,7 +26,9 @@ test("every message is acknowledged once its step is committed", async (t) => {
   await night.run();
   night.withStore((store) => assert.deepEqual(store.deliveries.toAcknowledge(), []));
   const mailbox = JSON.parse(readFileSync(join(night.folders.state, "mailbox.json"), "utf8")) as { deliveries: { status: string }[] };
-  assert.equal(mailbox.deliveries.length, 17);
+  const rounds = night.events("round.start").length;
+  assert.ok(rounds >= 2, "the night goes on after its first round");
+  assert.equal(mailbox.deliveries.length, 2 * rounds + 15, "a scout and a plan in each round, and 15 job steps");
   assert.ok(mailbox.deliveries.every(({ status }) => status === "acknowledged"));
 });
 
@@ -51,13 +53,13 @@ for (const [source, script] of Object.entries(SOURCES)) {
 
 test("a Fixer that fails before it commits is a used attempt", async (t) => {
   const night = TestNight.with(t, { 1: { exitCodes: [1, 0] } });
-  assert.equal(await night.run(), "completed");
+  assert.equal(await night.run(), "window_closed");
   assert.deepEqual(night.jobs(), [{ issue: "AZ-1", state: "MERGED", park: null, attempts: 2 }]);
 });
 
 test("a job that fails three times is parked, and the next job still runs", async (t) => {
   const night = TestNight.with(t, { 1: { gate: ["ERROR"] }, 2: {} });
-  assert.equal(await night.run(), "completed");
+  assert.equal(await night.run(), "window_closed");
   assert.deepEqual(night.jobs(), [
     { issue: "AZ-1", state: "PARKED", park: "attempts_exhausted", attempts: 3 },
     { issue: "AZ-2", state: "MERGED", park: null, attempts: 1 },

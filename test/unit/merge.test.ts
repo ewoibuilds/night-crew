@@ -91,7 +91,7 @@ test("an open merge intent is checked again after a restart, and does not merge 
   const night = TestNight.with(t, { 1: {} });
   await crash(night, "intent:merge");
   moveMain(night);
-  assert.equal(await night.run(), "completed");
+  assert.equal(await night.run(), "window_closed");
   assertNothingMerged(night);
   assertParked(night, "main_moved", false);
 });

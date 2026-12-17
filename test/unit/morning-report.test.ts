@@ -33,7 +33,7 @@ test("the report has its sections in order and takes every number from the log",
       line("00:13", "crew.resumed", "", { step: "review", number: 9, of: 15, stopped_at: "2026-12-17T00:12:00.000Z", crashed: true }),
       line("00:20", "job.state", "MERGED", { ...job, state: "MERGED" }),
       line("00:30", "job.state", "PARKED(conflict)", { ...job, state: "PARKED", note: "# not a [heading](x)\n" }, true),
-      line("00:40", "crew.stop", "completed"),
+      line("00:40", "crew.stop", "window_closed"),
     ],
     "Africa/Nairobi",
   );
@@ -65,7 +65,7 @@ test("a restart that was cut short is listed before the one that continued", () 
       line("00:14", "job.state", "QUARANTINED", { state: "QUARANTINED" }, true),
       line("00:20", "crew.start", CONTINUED_RUN, second),
       line("00:21", "crew.resumed", "", { ...second, step: "lease", number: 1, of: 15 }),
-      line("00:40", "crew.stop", "completed"),
+      line("00:40", "crew.stop", "window_closed"),
     ],
     "Africa/Nairobi",
   );

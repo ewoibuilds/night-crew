@@ -15,6 +15,9 @@ import { tempFolder } from "./files.js";
 
 export const FAST_LIMITS: CrewLimits = {
   ...DEFAULT_LIMITS,
+  // The skip clock passes these in moments: a night of two hours, with half an hour between empty rounds.
+  nightWindowMs: 2 * 60 * 60_000,
+  idleRescanMs: 30 * 60_000,
   gateTimeoutMs: 60,
   gatePollMs: 10,
   adapterPauseMs: 1,

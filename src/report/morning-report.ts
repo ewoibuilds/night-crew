@@ -117,8 +117,10 @@ class Report {
   }
 
   private sonar(): string[] {
+    // Every round reads a count before its jobs. The night's "before" is the first one.
     const count = (when: string): string => {
-      const open = this.named("sonar.count").findLast(({ data }) => data?.["when"] === when)?.data?.["open"];
+      const lines = this.named("sonar.count").filter(({ data }) => data?.["when"] === when);
+      const open = (when === "before" ? lines[0] : lines.at(-1))?.data?.["open"];
       return typeof open === "number" ? `${open} open issues` : "not read";
     };
     return [`- Before: ${count("before")}`, `- After: ${count("after")}`];
