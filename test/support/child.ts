@@ -9,9 +9,14 @@ export interface ChildHandle {
   readonly exited: Promise<{ readonly code: number | null; readonly signal: NodeJS.Signals | null }>;
 }
 
+/** The part of a test that cleans up after it. */
+export type Cleanup = Pick<TestContext, "after">;
+
 /** Starts a compiled test module as its own process, and makes sure it never outlives the test. */
-export function startChild(t: TestContext, module: URL, args: readonly string[]): ChildHandle {
-  const child = spawn(process.execPath, [fileURLToPath(module), ...args], { stdio: ["ignore", "ignore", "inherit"] });
+export function startChild(t: Cleanup, module: URL, args: readonly string[]): ChildHandle {
+  const child = spawn(process.execPath, ["--disable-warning=ExperimentalWarning", fileURLToPath(module), ...args], {
+    stdio: ["ignore", "ignore", "inherit"],
+  });
   if (child.pid === undefined) throw new Error("The child process did not start.");
   const exited = once(child, "exit").then(([code, signal]) => ({
     code: code as number | null,

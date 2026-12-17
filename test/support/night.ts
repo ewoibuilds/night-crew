@@ -38,6 +38,8 @@ export const foldersOf = (root: string): CrewFolders => ({
   worktrees: join(root, "worktrees"),
 });
 
+export const worldFolder = (root: string): string => join(root, "world");
+
 export interface JobEnd {
   readonly issue: string;
   readonly state: string;
@@ -53,7 +55,7 @@ export class TestNight {
 
   constructor(readonly root: string) {
     this.folders = foldersOf(root);
-    this.world = new FakeWorld(join(root, "world"));
+    this.world = new FakeWorld(worldFolder(root));
     this.adapters = fakeAdapters(this.world);
   }
 

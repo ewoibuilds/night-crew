@@ -1,0 +1,57 @@
+import { JOB_STATES, type JobState } from "../../src/domain/states.js";
+import type { LogLine } from "../../src/runlog/chain.js";
+
+export type PlugSignal = "SIGKILL" | "SIGHUP";
+
+export interface KillPoint {
+  readonly name: string;
+  readonly matches: (line: LogLine) => boolean;
+  /** The step the restart must name. After SIGHUP the current step still finishes, so it can be a later one. */
+  readonly resumesAt: Readonly<Record<PlugSignal, string>>;
+}
+
+const same = (step: string): KillPoint["resumesAt"] => ({ SIGKILL: step, SIGHUP: step });
+
+const RESUME_AFTER_STATE: Readonly<Record<JobState, KillPoint["resumesAt"]>> = {
+  DISCOVERED: same("plan"),
+  PLANNED: { SIGKILL: "plan", SIGHUP: "lease" },
+  SKIPPED: { SIGKILL: "plan", SIGHUP: "lease" },
+  SUPERSEDED: { SIGKILL: "plan", SIGHUP: "lease" },
+  LEASED: same("lease"),
+  WORKTREE_READY: same("lease"),
+  FIXING: same("fix"),
+  CANDIDATE: same("fingerprint"),
+  VERIFYING: same("verify"),
+  BREAKING: same("break"),
+  ANALYSING: same("analyse"),
+  REVIEWING: same("review"),
+  GATE_OK: same("push"),
+  PR_OPEN: same("merge_check"),
+  MERGED: same("lease"),
+  PARKED: same("report"),
+  QUARANTINED: same("lease"),
+};
+
+const EFFECTS: Readonly<Record<string, KillPoint["resumesAt"]>> = {
+  push: { SIGKILL: "push", SIGHUP: "open_pr" },
+  open_pr: { SIGKILL: "open_pr", SIGHUP: "merge_check" },
+  merge: { SIGKILL: "merge", SIGHUP: "lease" },
+};
+
+export const KILL_POINTS: readonly KillPoint[] = [
+  ...JOB_STATES.map((state) => ({
+    name: `state:${state}`,
+    matches: ({ event, data }: LogLine) => event === "job.state" && data?.["state"] === state,
+    resumesAt: RESUME_AFTER_STATE[state],
+  })),
+  ...Object.entries(EFFECTS).flatMap(([kind, resumesAt]) => [
+    { name: `intent:${kind}`, matches: ({ event, result }: LogLine) => event === "intent.written" && result === kind, resumesAt },
+    { name: `effect:${kind}`, matches: ({ event, result }: LogLine) => event === "effect.done" && result === kind, resumesAt },
+  ]),
+];
+
+export function killPoint(name: string): KillPoint {
+  const point = KILL_POINTS.find((item) => item.name === name);
+  if (point === undefined) throw new Error(`There is no kill point ${name}.`);
+  return point;
+}

@@ -1,9 +1,10 @@
 import { appendFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { AttemptContext, CrewAdapters } from "../../src/adapters/types.js";
 import type { CommandRole } from "../../src/omega/command-runner.js";
 import { systemClock } from "../../src/util/clock.js";
+import { hiddenCommand } from "../support/hidden-command.js";
 import { FakeCodeHost } from "./code-host.js";
 import { answer, type FakeWorld, type Script } from "./world.js";
 import { FakeWorktrees } from "./worktrees.js";
@@ -26,7 +27,11 @@ export function fakeAdapters(world: FakeWorld, options: FakeOptions = {}): CrewA
     const attempts = new Set(world.calls("fixer").map(({ subject }) => subject).filter((subject) => subject.startsWith(`${issue} `)));
     const { realCommand } = options;
     if (realCommand?.role === role) {
-      await context.run({ command: process.execPath, args: [STUB, realCommand.mode, context.attemptId], timeoutMs: 120_000 });
+      const { command, args } =
+        realCommand.mode === "hidden"
+          ? hiddenCommand(dirname(context.worktree), context.attemptId)
+          : { command: process.execPath, args: [STUB, realCommand.mode, context.attemptId] };
+      await context.run({ command, args, timeoutMs: 120_000 });
     }
     return { script: world.script(issue), number: attempts.size };
   };
