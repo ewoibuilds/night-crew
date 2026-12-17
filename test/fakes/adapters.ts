@@ -3,8 +3,9 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { AttemptContext, CrewAdapters } from "../../src/adapters/types.js";
 import type { CommandRole } from "../../src/omega/command-runner.js";
-import { systemClock } from "../../src/util/clock.js";
+import type { Clock } from "../../src/util/clock.js";
 import { hiddenCommand } from "../support/hidden-command.js";
+import { SkipClock } from "../support/skip-clock.js";
 import { FakeCodeHost } from "./code-host.js";
 import { answer, type FakeWorld, type Script } from "./world.js";
 import { FakeWorktrees } from "./worktrees.js";
@@ -14,6 +15,8 @@ const STUB = fileURLToPath(new URL("./stub-command.js", import.meta.url));
 export interface FakeOptions {
   /** This role starts a real process, so that a killed crew leaves one behind. */
   readonly realCommand?: { readonly role: CommandRole; readonly mode: string };
+  /** Sleeps skip ahead unless a test needs time to pass for real. */
+  readonly clock?: Clock;
 }
 
 export const REVIEWER_MODEL = "fake-reviewer";
@@ -37,7 +40,7 @@ export function fakeAdapters(world: FakeWorld, options: FakeOptions = {}): CrewA
   };
 
   return {
-    clock: systemClock,
+    clock: options.clock ?? new SkipClock(join(world.folder, "skipped-ms")),
     codeHost: new FakeCodeHost(world),
     worktrees: new FakeWorktrees(world),
     issues: {
