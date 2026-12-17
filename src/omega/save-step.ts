@@ -43,7 +43,10 @@ function saveSpend(services: CrewServices, job: Job, spend: readonly TokenSpend[
   const round = store.rounds.latest(runId)?.number ?? 0;
   for (const item of spend) store.tokens.add({ runId, round, jobKey: job.key }, item, at);
   const { tokens, runs, runsWithoutTokens } = sumOf(spend);
-  return { tokens, runs, runs_without_tokens: runsWithoutTokens, file: job.file, rule: job.rule };
+  const [first] = spend;
+  const attempt = first === undefined ? undefined : store.attempts.get(first.attemptId)?.number;
+  const where = { file: job.file, rule: job.rule, ...(attempt === undefined ? {} : { attempt }) };
+  return { tokens, runs, runs_without_tokens: runsWithoutTokens, ...where };
 }
 
 function saveInTransaction(services: CrewServices, update: JobUpdate, to: JobState | undefined): Job {

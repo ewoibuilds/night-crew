@@ -28,9 +28,9 @@ test("the report has its sections in order and takes every number from the log",
     [
       line("00:00", "crew.start", "new run", { max_jobs: 5, max_fixer_runs: 12 }),
       line("00:01", "sonar.count", "9 open", { when: "before", open: 9 }),
-      line("00:05", "step.done", "fix: passed", { step: "fix", tokens: 1200 }),
+      line("00:05", "step.done", "fix: passed", { step: "fix", tokens: 1200, runs: 1, runs_without_tokens: 0 }),
       line("00:13", "crew.start", CONTINUED_RUN, { max_jobs: 5, max_fixer_runs: 12, stopped_at: "2026-12-17T00:12:00.000Z", crashed: true }),
-      line("00:13", "crew.resumed", "", { step: "review", number: 9, of: 15, stopped_at: "2026-12-17T00:12:00.000Z", crashed: true }),
+      line("00:13", "crew.resumed", "", { step: "review", number: 9, of: 15, round: 2, stopped_at: "2026-12-17T00:12:00.000Z", crashed: true }),
       line("00:20", "job.state", "MERGED", { ...job, state: "MERGED" }),
       line("00:30", "job.state", "PARKED(conflict)", { ...job, state: "PARKED", note: "# not a [heading](x)\n" }, true),
       line("00:40", "crew.stop", "window_closed"),
@@ -43,12 +43,12 @@ test("the report has its sections in order and takes every number from the log",
     "## 2. Done",
     "## 3. Parked and why",
     "## 4. Night health",
-    "## 5. Spend and limits",
+    "## 5. Tokens and value",
     "## 6. SonarQube before and after",
   ]);
-  assert.match(report, /crashed at 03:12 EAT, picked up at 03:13 EAT from step 9 of 15 \(review\)/);
+  assert.match(report, /crashed at 03:12 EAT, picked up at 03:13 EAT from step 9 of 15 \(review\) in round 2\n/);
   assert.match(report, /python:S1481 in library\/core\.py, merged in pull request 7 at 03:20 EAT/);
-  assert.match(report, /Tokens they reported: 1200/);
+  assert.match(report, /- Fixer: 1200 tokens in 1 run\n/);
   assert.match(report, /Before: 9 open issues\n- After: not read/);
   assert.ok(report.includes(String.raw`\# not a \[heading\](x)`));
 });
@@ -84,4 +84,112 @@ test("a log without events gives a report without numbers", () => {
   const report = buildReport([]);
   assert.match(report, /Nothing was merged/);
   assert.match(report, /The run has no recorded stop/);
+  assert.match(report, /## 5\. Tokens and value\n\n- Verdict: Not worth it yet: no job started\./);
+});
+
+const jobLine = (job: string, time: string, event: string, result: string, data: LogLine["data"] = {}): LogLine => ({
+  ...line(time, event, result, data),
+  job_id: job,
+});
+
+const LIMITS = { max_jobs: 20, max_fixer_runs: 40, max_pull_requests: 10, max_merges: 5, max_wasted_share: 0.5 };
+const WHERE = { file: "library/core.py", rule: "python:S1481" };
+const spent = (step: string, tokens: number, runs: number, missing = 0, attempt = 1) => ({
+  step,
+  tokens,
+  runs,
+  runs_without_tokens: missing,
+  attempt,
+  ...WHERE,
+});
+const leased = (job: string, time: string): LogLine => jobLine(job, time, "job.state", "LEASED", { state: "LEASED", from: "PLANNED" });
+
+const sectionOf = (report: string): string => report.slice(report.indexOf("## 5."), report.indexOf("## 6."));
+
+test("a night with merged and parked jobs gives the token numbers and is worth it", () => {
+  const report = buildReport(
+    [
+      line("00:00", "crew.start", "new run", LIMITS),
+      line("00:00", "round.start", "round 1", { round: 1 }),
+      line("00:01", "sonar.count", "10 open", { when: "before", open: 10, round: 1 }),
+      line("00:02", "round.wait", "", { round: 1, limit: "jobs", until: "2026-12-17T00:10:00.000Z" }),
+      leased("A", "00:12"),
+      jobLine("A", "00:13", "step.done", "fix: passed", spent("fix", 3000, 1)),
+      jobLine("A", "00:14", "step.done", "review: passed", spent("review", 1000, 1)),
+      jobLine("A", "00:15", "intent.written", "open_pr"),
+      jobLine("A", "00:16", "intent.written", "merge"),
+      jobLine("A", "00:17", "job.state", "MERGED", { ...WHERE, state: "MERGED", pr: 1 }),
+      leased("B", "00:18"),
+      jobLine("B", "00:19", "step.done", "fix: failed", spent("fix", 1000, 1)),
+      jobLine("B", "00:20", "job.state", "PARKED(conflict)", { ...WHERE, state: "PARKED", park: "conflict" }),
+      line("00:20", "round.start", "round 2", { round: 2 }),
+      line("00:21", "sonar.count", "9 open", { when: "before", open: 9, round: 2 }),
+      line("00:40", "sonar.count", "8 open", { when: "after", open: 8 }),
+      line("00:40", "crew.stop", "window_closed"),
+    ],
+    "UTC",
+  );
+  assert.deepEqual(sectionOf(report).split("\n").slice(2, 13), [
+    "- Verdict: Worth it: 1 fix merged, and 20% of the tokens went to jobs that did not merge (at most 50%).",
+    "- Fixer: 4000 tokens in 2 runs",
+    "- Reviewer: 1000 tokens in 1 run",
+    "- Total: 5000 tokens in 3 runs",
+    "- Limits used: jobs 2 of 20, Fixer runs 2 of 40, pull requests 1 of 10, merges 1 of 5",
+    "- Tokens per job outcome: merged 4000 (1 job), parked 1000 (1 job), superseded 0 (0 jobs), quarantined 0 (0 jobs), still open 0 (0 jobs)",
+    "- Tokens per merged fix: 5000 (5000 tokens over 1 merged fix)",
+    "- SonarQube issues removed per 100,000 tokens: 40.0, from 10 open issues in round 1 to 8 in the reading after the window closed",
+    "- Tokens on jobs that did not merge: 20%",
+    "- Costliest park reasons: conflict 1000 tokens (1 job)",
+    "- Runs without a token count: none",
+  ]);
+  assert.match(report, /Rounds: 2\./);
+  assert.match(report, /Time: worked 32 min, waited for pacing or a used-up limit 8 min, idle 0 s, down 0 s\./);
+  assert.match(report, /Limits used up: none\./);
+});
+
+test("a night without merges is not worth it yet, names its cause and the runs without a token count", () => {
+  const report = buildReport(
+    [
+      line("00:00", "crew.start", "new run", LIMITS),
+      line("00:01", "sonar.count", "10 open", { when: "before", open: 10, round: 1 }),
+      leased("A", "00:02"),
+      jobLine("A", "00:03", "step.done", "fix: failed", spent("fix", 2000, 2, 1)),
+      jobLine("A", "00:04", "step.done", "fix: passed", spent("fix", 500, 1, 0, 2)),
+      jobLine("A", "00:05", "step.done", "review: passed", spent("review", 0, 1, 1, 2)),
+      jobLine("A", "00:06", "job.state", "PARKED(gate)", { ...WHERE, state: "PARKED", park: "conflict" }),
+      line("00:07", "limit.reached", "", { limit: "fixerRuns", count: 2, max: 2, at: "2026-12-17T00:04:00.000Z" }),
+      line("00:40", "crew.stop", "window_closed"),
+    ],
+    "UTC",
+  );
+  const section = sectionOf(report);
+  assert.match(section, /- Verdict: Not worth it yet: no fix merged\.\n/);
+  assert.match(section, /- Tokens per merged fix: no fix merged\n/);
+  assert.match(section, /removed per 100,000 tokens: 0\.0, from 10 open issues in round 1 to 10 in the count of round 1, as there is no reading after the night/);
+  assert.match(section, /- Tokens on jobs that did not merge: 100%\n/);
+  assert.match(
+    section,
+    /- Runs without a token count: 2, and their tokens are not guessed\n {2}- Fixer, python:S1481 in library\/core\.py, attempt 1: 1 run\n {2}- Reviewer, python:S1481 in library\/core\.py, attempt 2: 1 run\n/,
+  );
+  assert.match(report, /Limits used up: all 2 Fixer runs at 00:04 UTC\./);
+  assert.match(report, /waited for pacing or a used-up limit 33 min/);
+});
+
+test("too many tokens on jobs that did not merge is not worth it yet, and the costliest park reason is the cause", () => {
+  const report = buildReport(
+    [
+      line("00:00", "crew.start", "new run", LIMITS),
+      leased("A", "00:01"),
+      jobLine("A", "00:02", "step.done", "fix: passed", spent("fix", 1000, 1)),
+      jobLine("A", "00:03", "job.state", "MERGED", { ...WHERE, state: "MERGED" }),
+      leased("B", "00:04"),
+      jobLine("B", "00:05", "step.done", "fix: passed", spent("fix", 3000, 1)),
+      jobLine("B", "00:06", "job.state", "PARKED(conflict)", { ...WHERE, state: "PARKED", park: "conflict" }),
+    ],
+    "UTC",
+  );
+  assert.match(
+    sectionOf(report),
+    /- Verdict: Not worth it yet: 75% of the tokens went to jobs that did not merge \(more than 50%\), the costliest park reason was conflict 3000 tokens \(1 job\)\.\n/,
+  );
 });

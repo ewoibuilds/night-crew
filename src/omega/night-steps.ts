@@ -41,7 +41,7 @@ async function nightStep(
   return true;
 }
 
-function saveJobList({ store, journal, ...services }: CrewServices, { issues, openIssues }: ScoutReport): void {
+function saveJobList({ store, journal, ...services }: CrewServices, { issues, openIssues }: ScoutReport, round: number): void {
   for (const facts of issues) {
     const key = jobKey(facts);
     if (!store.jobs.insert(key, facts, "scout", timeOf(services))) continue;
@@ -57,7 +57,7 @@ function saveJobList({ store, journal, ...services }: CrewServices, { issues, op
     agent: "scout",
     event: "sonar.count",
     result: openIssues === undefined ? "not read" : `${openIssues} open`,
-    data: { when: "before", open: openIssues ?? null },
+    data: { when: "before", open: openIssues ?? null, round },
   });
 }
 
@@ -79,7 +79,7 @@ export async function scoutAndPlan(services: CrewServices, round: number): Promi
   if (stop.drain.aborted) return;
   const scouted = await nightStep(services, { step: "scout", round }, "supervisor", async (startedAt) => {
     const report = await scout(services, startedAt);
-    return report === undefined ? undefined : () => saveJobList(services, report);
+    return report === undefined ? undefined : () => saveJobList(services, report, round);
   });
   if (scouted) {
     await hooks.reached("state:DISCOVERED");

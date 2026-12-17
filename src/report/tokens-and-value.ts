@@ -1,0 +1,179 @@
+import type { LogLine } from "../runlog/chain.js";
+import { countOf, percent, plain, plural } from "./plain.js";
+
+type Role = "Fixer" | "Reviewer";
+
+const ROLE_OF_STEP: Readonly<Record<string, Role>> = { fix: "Fixer", review: "Reviewer" };
+
+const OUTCOMES = ["merged", "parked", "superseded", "quarantined", "still open"] as const;
+
+type Outcome = (typeof OUTCOMES)[number];
+
+const OUTCOME_OF_STATE: Readonly<Record<string, Outcome>> = {
+  MERGED: "merged",
+  PARKED: "parked",
+  SUPERSEDED: "superseded",
+  QUARANTINED: "quarantined",
+};
+
+/** What one step that ran a model wrote about its tokens. */
+interface Spent {
+  readonly job: string;
+  readonly role: Role;
+  readonly tokens: number;
+  readonly runs: number;
+  readonly missing: number;
+  readonly line: LogLine;
+}
+
+interface Totals {
+  readonly tokens: number;
+  readonly runs: number;
+  readonly missing: number;
+}
+
+const totalOf = (spent: readonly Spent[]): Totals => ({
+  tokens: spent.reduce((sum, { tokens }) => sum + tokens, 0),
+  runs: spent.reduce((sum, { runs }) => sum + runs, 0),
+  missing: spent.reduce((sum, { missing }) => sum + missing, 0),
+});
+
+/** Every number comes from the log, and a run without a count is named, never guessed. */
+export class TokensAndValue {
+  private readonly spent: readonly Spent[];
+  private readonly lastState = new Map<string, LogLine>();
+  private readonly limits: Readonly<Record<string, unknown>>;
+
+  constructor(private readonly events: readonly LogLine[]) {
+    this.spent = this.named("step.done").flatMap((line) => {
+      const role = ROLE_OF_STEP[String(line.data?.["step"])];
+      if (role === undefined || typeof line.data?.["runs"] !== "number") return [];
+      const { tokens, runs, runs_without_tokens: missing } = line.data;
+      return [{ job: String(line.job_id), role, tokens: countOf(tokens), runs: countOf(runs), missing: countOf(missing), line }];
+    });
+    for (const line of this.named("job.state")) if (line.job_id !== null) this.lastState.set(line.job_id, line);
+    this.limits = this.named("crew.start").at(-1)?.data ?? {};
+  }
+
+  lines(): string[] {
+    const total = totalOf(this.spent);
+    return [
+      `- Verdict: ${this.verdict(total)}`,
+      ...(["Fixer", "Reviewer"] as const).map((role) => this.roleLine(role, totalOf(this.spent.filter((item) => item.role === role)))),
+      this.roleLine("Total", total),
+      `- Limits used: ${this.limitsUsed()}`,
+      `- Tokens per job outcome: ${this.perOutcome()}`,
+      `- Tokens per merged fix: ${this.perMergedFix(total)}`,
+      `- SonarQube issues removed per 100,000 tokens: ${this.removedPerTokens(total)}`,
+      `- Tokens on jobs that did not merge: ${total.tokens === 0 ? "none were counted" : percent(this.wastedTokens() / total.tokens)}`,
+      `- Costliest park reasons: ${this.costliestParks().join("; ") || "none"}`,
+      ...this.withoutCount(total),
+    ];
+  }
+
+  private named(event: string): LogLine[] {
+    return this.events.filter((line) => line.event === event);
+  }
+
+  private roleLine(name: string, { tokens, runs }: Totals): string {
+    return `- ${name}: ${tokens} tokens in ${plural(runs, "run")}`;
+  }
+
+  private outcomeOf(job: string): Outcome {
+    return OUTCOME_OF_STATE[String(this.lastState.get(job)?.data?.["state"])] ?? "still open";
+  }
+
+  private jobsStarted(): number {
+    const leased = this.named("job.state").filter(({ data }) => data?.["state"] === "LEASED" && data["from"] === "PLANNED");
+    return new Set(leased.map(({ job_id: job }) => job)).size;
+  }
+
+  private merged(): number {
+    return [...this.lastState.keys()].filter((job) => this.outcomeOf(job) === "merged").length;
+  }
+
+  private limitsUsed(): string {
+    const intents = (kind: string): number => this.named("intent.written").filter(({ result }) => result === kind).length;
+    const fixerRuns = this.spent.filter(({ role }) => role === "Fixer").length;
+    const used: [string, number, string][] = [
+      ["jobs", this.jobsStarted(), "max_jobs"],
+      ["Fixer runs", fixerRuns, "max_fixer_runs"],
+      ["pull requests", intents("open_pr"), "max_pull_requests"],
+      ["merges", intents("merge"), "max_merges"],
+    ];
+    return used.map(([name, count, limit]) => `${name} ${count} of ${plain(this.limits[limit])}`).join(", ");
+  }
+
+  private perOutcome(): string {
+    return OUTCOMES.map((outcome) => {
+      const jobs = new Set(this.spent.filter(({ job }) => this.outcomeOf(job) === outcome).map(({ job }) => job));
+      const tokens = totalOf(this.spent.filter(({ job }) => jobs.has(job))).tokens;
+      return `${outcome} ${tokens} (${plural(jobs.size, "job")})`;
+    }).join(", ");
+  }
+
+  private perMergedFix({ tokens }: Totals): string {
+    const merged = this.merged();
+    return merged === 0 ? "no fix merged" : `${Math.round(tokens / merged)} (${tokens} tokens over ${plural(merged, "merged fix", "merged fixes")})`;
+  }
+
+  /** Before is the count of round 1. After is the reading after the window closed, or else the latest round's count. */
+  private removedPerTokens({ tokens }: Totals): string {
+    const counts = this.named("sonar.count");
+    const before = counts.find(({ data }) => data?.["when"] === "before" && (data["round"] ?? 1) === 1)?.data?.["open"];
+    const after = counts.findLast(({ data }) => data?.["when"] === "after" && typeof data["open"] === "number");
+    const latest = counts.findLast(({ data }) => data?.["when"] === "before" && typeof data["open"] === "number");
+    const end = after ?? latest;
+    const open = end?.data?.["open"];
+    if (typeof before !== "number" || typeof open !== "number") return "not known, SonarQube was not read before and after";
+    const source = after === undefined ? `the count of round ${plain(end?.data?.["round"] ?? 1)}, as there is no reading after the night` : "the reading after the window closed";
+    const removed = before - open;
+    const rate = tokens === 0 ? "no tokens were counted" : ((removed * 100_000) / tokens).toFixed(1);
+    return `${rate}, from ${before} open issues in round 1 to ${open} in ${source}`;
+  }
+
+  private wastedTokens(): number {
+    return totalOf(this.spent.filter(({ job }) => this.outcomeOf(job) !== "merged")).tokens;
+  }
+
+  private costliestParks(): string[] {
+    const byReason = new Map<string, { tokens: number; jobs: Set<string> }>();
+    for (const { job, tokens } of this.spent.filter(({ job }) => this.outcomeOf(job) === "parked")) {
+      const reason = String(this.lastState.get(job)?.data?.["park"] ?? "unknown");
+      const entry = byReason.get(reason) ?? { tokens: 0, jobs: new Set<string>() };
+      entry.tokens += tokens;
+      entry.jobs.add(job);
+      byReason.set(reason, entry);
+    }
+    return [...byReason]
+      .sort(([a, x], [b, y]) => y.tokens - x.tokens || a.localeCompare(b, "en"))
+      .slice(0, 3)
+      .map(([reason, { tokens, jobs }]) => `${plain(reason)} ${tokens} tokens (${plural(jobs.size, "job")})`);
+  }
+
+  private verdict(total: Totals): string {
+    const merged = this.merged();
+    const max = this.limits["max_wasted_share"];
+    const wasted = total.tokens === 0 ? 0 : this.wastedTokens() / total.tokens;
+    if (this.jobsStarted() === 0 && this.spent.length === 0) return "Not worth it yet: no job started.";
+    if (merged === 0) return "Not worth it yet: no fix merged.";
+    if (typeof max !== "number") return "Not worth it yet: the log does not hold the rule for tokens on jobs that did not merge.";
+    const share = `${percent(wasted)} of the tokens went to jobs that did not merge`;
+    if (wasted <= max) return `Worth it: ${plural(merged, "fix", "fixes")} merged, and ${share} (at most ${percent(max)}).`;
+    const [costliest] = this.costliestParks();
+    const cause = costliest === undefined ? "" : `, the costliest park reason was ${costliest}`;
+    return `Not worth it yet: ${share} (more than ${percent(max)})${cause}.`;
+  }
+
+  /** Each run that reported no count, by role, rule, file and attempt. */
+  private withoutCount(total: Totals): string[] {
+    if (total.missing === 0) return ["- Runs without a token count: none"];
+    const named = this.spent
+      .filter(({ missing }) => missing > 0)
+      .map(({ role, missing, line: { data } }) => {
+        const attempt = data?.["attempt"] === undefined ? "" : `, attempt ${plain(data["attempt"])}`;
+        return `  - ${role}, ${plain(data?.["rule"])} in ${plain(data?.["file"])}${attempt}: ${plural(missing, "run")}`;
+      });
+    return [`- Runs without a token count: ${total.missing}, and their tokens are not guessed`, ...named];
+  }
+}

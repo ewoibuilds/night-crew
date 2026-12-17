@@ -4,6 +4,8 @@ import type { Mask } from "../runlog/mask.js";
 import { writeFileAtomic } from "../util/atomic-file.js";
 import { safePath } from "../util/safe-path.js";
 import { localTime } from "./local-time.js";
+import { list, plain } from "./plain.js";
+import { TokensAndValue } from "./tokens-and-value.js";
 
 export interface ReportTarget {
   readonly runsFolder: string;
@@ -17,13 +19,21 @@ export const CONTINUED_RUN = "continued run";
 
 const NOT_FINISHED = new Set(["PARKED", "QUARANTINED", "SUPERSEDED", "SKIPPED"]);
 
-/** Text in the log can come from outside, so it must not be able to shape the report. */
-const plain = (value: unknown): string =>
-  String(value ?? "unknown")
-    .replace(/\s+/g, " ")
-    .replace(/[\\`*_[\]<>|#]/g, String.raw`\$&`);
+const LIMIT_NAMES: Readonly<Record<string, string>> = {
+  jobs: "jobs",
+  fixerRuns: "Fixer runs",
+  pullRequests: "pull requests",
+  merges: "merges",
+};
 
-const list = (lines: readonly string[], none: string): string[] => (lines.length > 0 ? lines.map((line) => `- ${line}`) : [none]);
+/** Lines after which the crew waited, for pacing or for the window once a limit was used up. */
+const PACING = new Set(["round.wait", "limit.reached"]);
+
+function duration(ms: number): string {
+  const minutes = Math.round(ms / 60_000);
+  if (minutes >= 60) return `${Math.floor(minutes / 60)} h ${String(minutes % 60).padStart(2, "0")} min`;
+  return minutes >= 1 ? `${minutes} min` : `${Math.round(ms / 1000)} s`;
+}
 
 class Report {
   constructor(
@@ -38,7 +48,7 @@ class Report {
       ["Done", this.done()],
       ["Parked and why", this.parked()],
       ["Night health", this.health()],
-      ["Spend and limits", this.spend()],
+      ["Tokens and value", new TokensAndValue(this.events).lines()],
       ["SonarQube before and after", this.sonar()],
     ];
     const body = sections.flatMap(([title, lines], index) => [`## ${index + 1}. ${title}`, "", ...lines, ""]);
@@ -84,7 +94,50 @@ class Report {
     const cleared = this.named("processes.stopped").map(({ time, result }) => `${this.time(time)} leftover processes: ${plain(result)}`);
     const stop = this.named("crew.stop").at(-1);
     const ending = stop === undefined ? "The run has no recorded stop." : `Last stop: ${plain(stop.result)} at ${this.time(stop.time)}.`;
-    return [...list([...this.restarts(), ...repairs, ...cleared], "No interruptions."), "", ending];
+    const rounds = new Set(this.named("round.start").map(({ data }) => data?.["round"])).size;
+    return [
+      ...list([...this.restarts(), ...repairs, ...cleared], "No interruptions."),
+      "",
+      `Rounds: ${rounds}.`,
+      this.timeSplit(),
+      this.usedUp(),
+      ending,
+    ];
+  }
+
+  /** Waits last until their `until` or the next line, whichever is first. Down time is the gap before each continued start. */
+  private timeSplit(): string {
+    const times = this.events.map(({ time }) => Date.parse(time));
+    const [start] = times;
+    const end = times.at(-1);
+    if (start === undefined || end === undefined || times.length < 2) return "Time: too little in the log to measure.";
+    let pacing = 0;
+    let idle = 0;
+    let down = 0;
+    this.events.forEach(({ event, result, data }, index) => {
+      const at = times[index] ?? start;
+      if (event === "crew.start" && result === CONTINUED_RUN && index > 0) down += Math.max(0, at - (times[index - 1] ?? at));
+      const next = times[index + 1];
+      if (next === undefined) return;
+      const until = Date.parse(String(data?.["until"]));
+      const length = Math.max(0, (Number.isNaN(until) ? next : Math.min(until, next)) - at);
+      if (PACING.has(event)) pacing += length;
+      if (event === "crew.idle") idle += length;
+    });
+    const worked = Math.max(0, end - start - pacing - idle - down);
+    const parts = [`worked ${duration(worked)}`, `waited for pacing or a used-up limit ${duration(pacing)}`, `idle ${duration(idle)}`, `down ${duration(down)}`];
+    return `Time: ${parts.join(", ")}.`;
+  }
+
+  private usedUp(): string {
+    const seen = new Map<string, LogLine>();
+    for (const line of this.named("limit.reached")) {
+      const limit = String(line.data?.["limit"]);
+      if (!seen.has(limit)) seen.set(limit, line);
+    }
+    if (seen.size === 0) return "Limits used up: none.";
+    const named = [...seen].map(([limit, { data }]) => `all ${plain(data?.["max"])} ${plain(LIMIT_NAMES[limit] ?? limit)} at ${this.time(data?.["at"])}`);
+    return `Limits used up: ${named.join(", ")}.`;
   }
 
   /** A restart can be cut short too, so every continued start is listed, whether or not it got as far as resuming. */
@@ -101,26 +154,17 @@ class Report {
     if (data?.["stopped_at"] === undefined) return `started again at ${this.time(time)}, and the log has nothing from before that`;
     const stopped = `${data["crashed"] === true ? "crashed" : "stopped"} at ${this.time(data["stopped_at"])}`;
     if (resumed === undefined) return `${stopped}, started again at ${this.time(time)}, but stopped again before it could continue`;
-    const { number, of, step } = resumed.data ?? {};
-    return `${stopped}, picked up at ${this.time(resumed.time)} from step ${plain(number)} of ${plain(of)} (${plain(step)})`;
-  }
-
-  private spend(): string[] {
-    const runs = this.named("step.done").filter(({ data }) => data?.["step"] === "fix" && typeof data["tokens"] === "number");
-    const tokens = runs.reduce((sum, { data }) => sum + Number(data?.["tokens"]), 0);
-    const limits = this.named("crew.start").at(-1)?.data;
-    return [
-      `- Fixer runs that finished: ${runs.length}, limit ${plain(limits?.["max_fixer_runs"])}`,
-      `- Tokens they reported: ${tokens}`,
-      `- Job limit: ${plain(limits?.["max_jobs"])}`,
-    ];
+    const { number, of, step, round } = resumed.data ?? {};
+    const inRound = round === undefined ? "" : ` in round ${plain(round)}`;
+    return `${stopped}, picked up at ${this.time(resumed.time)} from step ${plain(number)} of ${plain(of)} (${plain(step)})${inRound}`;
   }
 
   private sonar(): string[] {
-    // Every round reads a count before its jobs. The night's "before" is the first one.
+    // Every round reads a count before its jobs. The night's "before" is the one of round 1.
     const count = (when: string): string => {
       const lines = this.named("sonar.count").filter(({ data }) => data?.["when"] === when);
-      const open = (when === "before" ? lines[0] : lines.at(-1))?.data?.["open"];
+      const first = lines.find(({ data }) => (data?.["round"] ?? 1) === 1);
+      const open = (when === "before" ? first : lines.at(-1))?.data?.["open"];
       return typeof open === "number" ? `${open} open issues` : "not read";
     };
     return [`- Before: ${count("before")}`, `- After: ${count("after")}`];
