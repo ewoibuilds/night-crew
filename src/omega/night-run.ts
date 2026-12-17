@@ -30,8 +30,8 @@ async function runJobs(services: CrewServices): Promise<void> {
   while (stop.request === undefined) {
     const job = nextJob(services);
     if (job === undefined) return;
-    if (job.state === "PLANNED" && store.attempts.countSince(nightStartedAt) >= limits.maxFixerRunsPerNight) {
-      stop.ask({ reason: "budget_exhausted", note: `the night's ${limits.maxFixerRunsPerNight} Fixer runs are used` });
+    if (job.state === "PLANNED" && store.attempts.countSince(nightStartedAt) >= limits.perNight.fixerRuns) {
+      stop.ask({ reason: "budget_exhausted", note: `the night's ${limits.perNight.fixerRuns} Fixer runs are used` });
       return;
     }
     await runJob(services, job);

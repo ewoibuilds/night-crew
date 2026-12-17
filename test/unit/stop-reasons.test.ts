@@ -88,7 +88,7 @@ test("a failed preflight starts no work", async (t) => {
 
 test("the night ends when the Fixer budget is used, and a later night takes the rest", async (t) => {
   const night = TestNight.with(t, { 1: {}, 2: {} });
-  assert.equal(await night.run({ limits: { ...FAST_LIMITS, maxFixerRunsPerNight: 1 } }), "budget_exhausted");
+  assert.equal(await night.run({ limits: { ...FAST_LIMITS, perNight: { ...FAST_LIMITS.perNight, fixerRuns: 1 } } }), "budget_exhausted");
   assert.deepEqual(night.jobs().map(({ state }) => state), ["MERGED", "PLANNED"]);
   assert.equal(await night.run(), "completed");
   assert.deepEqual(night.jobs().map(({ state }) => state), ["MERGED", "MERGED"]);

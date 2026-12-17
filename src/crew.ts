@@ -88,15 +88,20 @@ function openCrew(options: CrewOptions, self: HostProcess, mask: Mask, stop: Sto
     const inCrashLoop = recent.length === CRASH_LOOP && recent.every((start) => wasCrash(start) && start.checkpoints === 0);
 
     const start = store.runs.begin(runId, self.pid, clock.now().toISOString());
-    const { maxJobsPerNight, maxFixerRunsPerNight } = limits;
+    const { perNight, nightWindowMs, idleRescanMs, value } = limits;
     journal.write({
       agent: "supervisor",
       event: "crew.start",
       result: unfinished === undefined ? "new run" : CONTINUED_RUN,
       data: {
         pid: self.pid,
-        max_jobs: maxJobsPerNight,
-        max_fixer_runs: maxFixerRunsPerNight,
+        max_jobs: perNight.jobs,
+        max_fixer_runs: perNight.fixerRuns,
+        max_pull_requests: perNight.pullRequests,
+        max_merges: perNight.merges,
+        window_ms: nightWindowMs,
+        idle_rescan_ms: idleRescanMs,
+        max_wasted_share: value.maxWastedShare,
         ...(last === undefined ? {} : { stopped_at: last.at, crashed: last.crashed }),
       },
     });

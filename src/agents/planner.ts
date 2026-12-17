@@ -29,7 +29,7 @@ export async function plan(services: CrewServices): Promise<PlannedJob[]> {
   const waiting = all.filter(({ state }) => state === "PLANNED").length;
   const decisions = planJobs(candidates, (rule) => failures.get(rule) ?? 0, {
     maxRisk: limits.maxRisk,
-    room: limits.maxJobsPerNight - waiting,
+    room: limits.perNight.jobs - waiting,
   });
   const byKey = new Map(candidates.map((job) => [job.key, job]));
   const planned = decisions.flatMap(({ key, to, rank, note }) => {
