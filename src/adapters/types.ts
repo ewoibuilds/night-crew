@@ -1,0 +1,121 @@
+import type { GateReading } from "../domain/gate.js";
+import type { IssueFacts } from "../store/jobs.js";
+import type { Clock } from "../util/clock.js";
+import type { TirionResult } from "./tirion-result.js";
+
+export interface AttemptCommand {
+  readonly command: string;
+  readonly args: readonly string[];
+  readonly stdin?: string;
+  readonly env?: Readonly<Record<string, string>>;
+  readonly timeoutMs: number;
+}
+
+export interface CommandOutcome {
+  readonly exitCode: number;
+  readonly stdout: string;
+  readonly stderr: string;
+}
+
+/** Adapters start every outside command through `run`, so that it can be found again after a crash. */
+export interface AttemptContext {
+  readonly jobKey: string;
+  readonly attemptId: string;
+  readonly worktree: string;
+  readonly signal: AbortSignal;
+  readonly run: (command: AttemptCommand) => Promise<CommandOutcome>;
+}
+
+export type FoundIssue = Omit<IssueFacts, "fileHash">;
+
+export interface IssueSource {
+  openIssues(): Promise<readonly FoundIssue[]>;
+  isOpen(issueKey: string): Promise<boolean>;
+}
+
+export interface QualityGate {
+  /** Asks for an analysis of exactly this commit. */
+  analyse(context: AttemptContext, sha: string): Promise<void>;
+  read(sha: string): Promise<GateReading | undefined>;
+  /** For the before and after numbers in the Morning Report. */
+  countOpenIssues(): Promise<number>;
+}
+
+export interface PullRequest {
+  readonly number: number;
+  readonly status: "open" | "merged" | "closed";
+  readonly headSha: string;
+}
+
+/** `merge` throws this, and merges nothing, when the pull request head is not the expected commit. */
+export class HeadChangedError extends Error {
+  override readonly name = "HeadChangedError";
+}
+
+export interface CodeHost {
+  mainHead(): Promise<string>;
+  branchHead(branch: string): Promise<string | undefined>;
+  /** Never forces: a branch that already has another commit is an error. */
+  push(request: { readonly worktree: string; readonly branch: string; readonly sha: string }): Promise<void>;
+  findPullRequest(branch: string): Promise<PullRequest | undefined>;
+  openPullRequest(request: { readonly branch: string; readonly title: string; readonly body: string }): Promise<PullRequest>;
+  pullRequest(number: number): Promise<PullRequest>;
+  merge(request: { readonly number: number; readonly expectedHeadSha: string }): Promise<void>;
+}
+
+export interface Builder {
+  fix(context: AttemptContext, brief: string): Promise<TirionResult>;
+}
+
+export interface TestSuite {
+  run(context: AttemptContext): Promise<{ readonly passed: boolean; readonly output: string }>;
+}
+
+export interface BehaviourCheck {
+  compare(
+    context: AttemptContext,
+    commits: { readonly baseSha: string; readonly candidateSha: string },
+  ): Promise<{ readonly same: boolean; readonly notes: string }>;
+}
+
+export interface Reviewer {
+  /** Together with the commit, these decide whether a stored verdict may be used again. */
+  readonly model: string;
+  readonly promptVersion: string;
+  review(context: AttemptContext, candidateSha: string): Promise<{ readonly approved: boolean; readonly reason: string }>;
+}
+
+export interface WorktreeState {
+  readonly headSha: string;
+  /** Covers every file, committed or not. */
+  readonly contentHash: string;
+}
+
+export interface WorktreeDiff {
+  readonly files: readonly string[];
+  readonly patch: string;
+}
+
+export interface Worktrees {
+  /** The sha256 of a file on main, or undefined when main does not have it. */
+  mainFileHash(file: string): Promise<string | undefined>;
+  create(worktree: string, baseSha: string): Promise<void>;
+  remove(worktree: string): Promise<void>;
+  inspect(worktree: string): Promise<WorktreeState | undefined>;
+  diff(worktree: string, baseSha: string): Promise<WorktreeDiff>;
+  commit(worktree: string, message: string): Promise<string>;
+}
+
+export interface CrewAdapters {
+  readonly issues: IssueSource;
+  readonly gate: QualityGate;
+  readonly codeHost: CodeHost;
+  readonly builder: Builder;
+  readonly tests: TestSuite;
+  readonly behaviour: BehaviourCheck;
+  readonly reviewer: Reviewer;
+  readonly worktrees: Worktrees;
+  readonly clock: Clock;
+  /** Optional add-on. Its state is recorded and never blocks a run. */
+  readonly vortexReady?: () => Promise<boolean>;
+}
