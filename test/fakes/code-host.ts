@@ -3,6 +3,14 @@ import type { FakePullRequest, FakeWorld } from "./world.js";
 
 const publicPart = ({ number, status, headSha }: FakePullRequest): PullRequest => ({ number, status, headSha });
 
+/** The job key in the brackets that end a title, or an empty key when the title does not end with one. */
+function keyAtEnd(title: string): string {
+  if (!title.endsWith("]")) return "";
+  const text = title.slice(0, -1);
+  const open = text.indexOf("[", text.lastIndexOf("]") + 1);
+  return open === -1 ? "" : text.slice(open + 1);
+}
+
 export class FakeCodeHost implements CodeHost {
   constructor(private readonly world: FakeWorld) {}
 
@@ -43,7 +51,7 @@ export class FakeCodeHost implements CodeHost {
     const found = this.find(number);
     if (found.headSha !== expectedHeadSha) throw new HeadChangedError(`the pull request head is ${found.headSha}`);
     if (found.status !== "open") throw new Error("The pull request is not open.");
-    const key = /\[([^\]]+)\]$/.exec(found.title)?.[1] ?? "";
+    const key = keyAtEnd(found.title);
     this.world.change(({ pullRequests, issues }) => ({
       pullRequests: pullRequests.map((item) => (item.number === number ? { ...item, status: "merged", merges: item.merges + 1 } : item)),
       issues: issues.filter(({ issueKey }) => !key.startsWith(`${issueKey}.`)),
