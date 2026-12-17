@@ -1,0 +1,52 @@
+import {
+  CommandSubagentRunner,
+  createShellSubagentProfile,
+  LocalSandbox,
+  type SubagentRunResult,
+} from "@future-agi/omega-core";
+import { assertAttemptId, ATTEMPT_ID_VARIABLE, containsWholeValue } from "../domain/attempt-id.js";
+
+export type CommandRole = "fixer" | "verifier" | "breaker" | "reviewer";
+
+export interface OutsideCommand {
+  readonly attemptId: string;
+  readonly role: CommandRole;
+  readonly command: string;
+  readonly args: readonly string[];
+  readonly worktree: string;
+  readonly timeoutMs: number;
+  readonly stdin?: string;
+  readonly env?: Readonly<Record<string, string>>;
+  readonly signal?: AbortSignal;
+}
+
+/** Some programs hide their environment, so the command line has to name the attempt as well. */
+export function assertNamesAttempt(command: Pick<OutsideCommand, "attemptId" | "args" | "role">): void {
+  assertAttemptId(command.attemptId);
+  if (!command.args.some((arg) => containsWholeValue(arg, command.attemptId))) {
+    throw new Error(`The ${command.role} command must carry its attempt id in an argument.`);
+  }
+}
+
+export async function runOutsideCommand(command: OutsideCommand): Promise<SubagentRunResult> {
+  assertNamesAttempt(command);
+  const sandbox = new LocalSandbox({ mode: "local", root: command.worktree, inheritEnv: false });
+  try {
+    return await new CommandSubagentRunner().run({
+      task: command.stdin ?? "",
+      profile: createShellSubagentProfile({
+        id: `night-crew-${command.role}`,
+        name: `Night Crew ${command.role}`,
+        command: command.command,
+        args: command.args,
+        env: { ...command.env, [ATTEMPT_ID_VARIABLE]: command.attemptId },
+        timeoutMs: command.timeoutMs,
+      }),
+      sandbox,
+      traceValueFree: true,
+      ...(command.signal === undefined ? {} : { signal: command.signal }),
+    });
+  } finally {
+    await sandbox.dispose();
+  }
+}
