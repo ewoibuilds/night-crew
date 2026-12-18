@@ -24,7 +24,12 @@ export interface UsedUp {
   readonly count: number;
   readonly max: number;
   readonly at: string;
+  /** Set when an outside cap used the limit up before its count did. */
+  readonly heldBy?: string;
 }
+
+/** The name a hold of a limit has in the log and the report. */
+export const BUDGET_CAP = "Tirion's budget cap";
 
 /** The limits that are used up, each with the time it happened, all counted from the database. */
 export function usedUpLimits(services: CrewServices): UsedUp[] {
@@ -33,15 +38,20 @@ export function usedUpLimits(services: CrewServices): UsedUp[] {
     const max = services.limits.perNight[limit];
     const uses = services.store.counts.uses(limit, since);
     const at = max <= 0 ? since : uses[max - 1];
+    const hold = limit === "fixerRuns" ? services.store.holds.find(services.runId, limit) : undefined;
+    if (hold !== undefined && (at === undefined || hold.at < at)) return [{ limit, count: uses.length, max, at: hold.at, heldBy: BUDGET_CAP }];
     return at === undefined ? [] : [{ limit, count: uses.length, max, at }];
   });
 }
 
+/** One used-up limit in words, such as `all 6 Fixer runs at <time>` or `Fixer runs at <time> (Tirion's budget cap)`. */
+export const usedUpText = ({ limit, max, at, heldBy }: UsedUp): string =>
+  heldBy === undefined ? `all ${max} ${LIMIT_NAMES[limit]} at ${at}` : `${LIMIT_NAMES[limit]} at ${at} (${heldBy})`;
+
 export function windowNote(services: CrewServices): string {
   const used = usedUpLimits(services);
   if (used.length === 0) return "the night window is over";
-  const named = used.map(({ limit, max, at }) => `all ${max} ${LIMIT_NAMES[limit]} at ${at}`);
-  return `the night window is over; used up: ${named.join(", ")}`;
+  return `the night window is over; used up: ${used.map(usedUpText).join(", ")}`;
 }
 
 export interface PaceWait {

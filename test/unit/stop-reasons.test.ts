@@ -15,7 +15,12 @@ function reportOf(night: TestNight): string {
   return readFileSync(join(night.folders.runs, date, "morning-report.md"), "utf8");
 }
 
-function endBuilderWith(night: TestNight, exitCodes: readonly number[], touch = false): string[] {
+function endBuilderWith(
+  night: TestNight,
+  exitCodes: readonly number[],
+  touch = false,
+  ending: Pick<TirionResult, "classification" | "finalText"> = { classification: "unknown", finalText: "" },
+): string[] {
   const calls: string[] = [];
   const real: Builder = night.adapters.builder;
   const fix: Builder["fix"] = async (context, brief): Promise<TirionResult> => {
@@ -23,7 +28,7 @@ function endBuilderWith(night: TestNight, exitCodes: readonly number[], touch = 
     calls.push(context.attemptId);
     if (exitCode === 0) return real.fix(context, brief);
     if (touch) appendFileSync(join(context.worktree, "library/module_1.py"), "half = 1\n");
-    return { exitCode, classification: "unknown", sessionId: "", tokens: 10, finalText: "" };
+    return { exitCode, sessionId: "", tokens: 10, ...ending };
   };
   night.adapters = { ...night.adapters, builder: { fix } };
   return calls;
@@ -158,6 +163,32 @@ for (const exitCode of [2, 3]) {
   });
 }
 
+test("a Tirion permission failure stops the night as fatal with its reason, and uses one attempt only", async (t) => {
+  const night = TestNight.with(t, { 1: {}, 2: {} });
+  const calls = endBuilderWith(night, [1, 1, 1, 1], false, { classification: "permission_fail", finalText: "asked to run a command" });
+  assert.equal(await night.run(), "fatal");
+  assert.equal(calls.length, 1);
+  const stop = night.events("crew.stop").at(-1);
+  assert.match(JSON.stringify(stop?.data), /permission_fail\): asked to run a command/);
+  assert.deepEqual(night.jobs().map(({ issue, attempts }) => [issue, attempts]), [["AZ-1", 1], ["AZ-2", 0]]);
+});
+
+test("Tirion's budget cap parks the job, keeps its attempts and starts no new Fixer run tonight", async (t) => {
+  const night = TestNight.with(t, { 1: {}, 2: {} });
+  const calls = endBuilderWith(night, [1], false, { classification: "budget_cap", finalText: "" });
+  assert.equal(await night.run(), "window_closed");
+  assert.equal(calls.length, 1, "no Fixer run after the cap");
+  assert.deepEqual(night.jobs(), [
+    { issue: "AZ-1", state: "PARKED", park: "fixer_budget_cap", attempts: 1 },
+    { issue: "AZ-2", state: "PLANNED", park: null, attempts: 0 },
+  ]);
+  const statuses = night.withStore((store) => store.jobs.all().flatMap(({ key }) => store.attempts.ofJob(key).map(({ status }) => status)));
+  assert.deepEqual(statuses, ["stopped"]);
+  const [reached] = night.events("limit.reached");
+  assert.equal(reached?.data?.["held_by"], "Tirion's budget cap");
+  assert.match(reportOf(night), /Limits used up: Fixer runs at \d\d:\d\d EAT \(Tirion's budget cap\)\./);
+});
+
 test("a lost connection is tried once more when nothing was changed", async (t) => {
   const night = TestNight.with(t, { 1: {} });
   const calls = endBuilderWith(night, [75]);
@@ -183,7 +214,7 @@ test("a review that changes files parks the job", async (t) => {
       ...reviewer,
       review: async (context) => {
         appendFileSync(join(context.worktree, "library/module_1.py"), "x = 1\n");
-        return { approved: true, reason: "" };
+        return { outcome: "approved", reasons: [] };
       },
     },
   };
@@ -209,6 +240,21 @@ test("a broken log chain stops the crew as fatal and leaves an incident", async 
   const before = readFileSync(file, "utf8");
   assert.equal(await night.run(), "fatal");
   assert.equal(readFileSync(file, "utf8"), before);
+});
+
+test("a dry run stops at the first push as operator_stop, and nothing reaches the fork, also after a restart", async (t) => {
+  const night = TestNight.with(t, { 1: {} });
+  for (const start of [1, 2]) {
+    assert.equal(await night.run({ dryRun: true }), "operator_stop");
+    assert.equal(night.events("dry_run.stopped").length, start);
+    assert.equal(night.events("dry_run.stopped").at(-1)?.result, "dry run: stopped before the push");
+    assert.equal(night.events("crew.stop").at(-1)?.data?.["note"], "dry run: stopped before the push");
+    assert.deepEqual(night.world.state.branches, {}, "no branch was pushed");
+    assert.equal(night.events("intent.written").length, 0, "no push was even intended");
+    assert.equal(night.jobs()[0]?.state, "ANALYSING", "the push changes no state");
+    const next = night.withStore((store) => store.jobs.all().map(({ key }) => store.checkpoints.latest(key)?.nextStep));
+    assert.deepEqual(next, ["push"], "a restart begins at the push");
+  }
 });
 
 test("the Vortex state is recorded and never blocks", async (t) => {

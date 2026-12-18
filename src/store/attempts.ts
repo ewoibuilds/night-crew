@@ -3,8 +3,18 @@ import type { Database } from "./database.js";
 
 export const MAX_ATTEMPTS = 3;
 
-/** `ready` has a worktree and no Fixer yet. Every other status counts as a used attempt. */
-export type AttemptStatus = "ready" | "running" | "failed" | "killed";
+/**
+ * `ready` has a worktree and no Fixer yet. `stopped` only marks an attempt whose job was parked because Tirion's budget
+ * cap held the night's Fixer runs: it counts as a Fixer run, never as a used attempt. Every other status is a used
+ * attempt, `killed` included: an attempt that a crash or any stop of the crew interrupted.
+ */
+export type AttemptStatus = "ready" | "running" | "failed" | "killed" | "stopped";
+
+/** An earlier step, a crash, a stop or Tirion's budget cap already ended the attempt. */
+export const isAttemptOver = (status: AttemptStatus): boolean => status === "failed" || status === "killed" || status === "stopped";
+
+/** The attempt is one of the job's `MAX_ATTEMPTS`. */
+export const usesAnAttempt = (status: AttemptStatus): boolean => status !== "ready" && status !== "stopped";
 
 export interface Attempt {
   readonly id: string;

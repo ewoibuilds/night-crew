@@ -22,7 +22,8 @@ export async function verify(run: JobRun): Promise<StepResult> {
   const { attempt, job, services } = run;
   if (run.attemptIsOver) return skipped(attempt.detail);
   const { worktrees, tests } = services.adapters;
-  const problems = checkDiff(await worktrees.diff(attempt.worktree, attempt.baseSha), {
+  const diff = await worktrees.diff(attempt.worktree, attempt.baseSha);
+  const problems = checkDiff(diff, {
     allowedFile: job.file,
     maxDiffLines: services.limits.maxDiffLines,
     mask: services.mask,
@@ -30,9 +31,10 @@ export async function verify(run: JobRun): Promise<StepResult> {
   if (problems.length > 0) {
     return failedAttempt(attempt.id, "the guards refused the diff", problems.map((text) => ({ source: "guards", text })));
   }
-  const { passed: green, output } = await tests.run(run.context("verifier", "verify"));
+  const change = { baseSha: attempt.baseSha, files: diff.files };
+  const { passed: green, check, output } = await tests.run(run.context("verifier", "verify"), change);
   if (green === true) return passed("the guards and the tests passed");
-  return failedAttempt(attempt.id, "the tests failed", [{ source: "tests", text: output }]);
+  return failedAttempt(attempt.id, `the ${check} check failed`, [{ source: "tests", text: `${check}: ${output}` }]);
 }
 
 /** The push started the analysis in the fork's CI. This only waits for its result. */

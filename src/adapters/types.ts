@@ -81,26 +81,55 @@ export interface Builder {
   fix(context: AttemptContext, brief: string): Promise<TirionResult>;
 }
 
-export interface TestSuite {
-  run(context: AttemptContext): Promise<{ readonly passed: boolean; readonly output: string }>;
+/** The change the checks look at: the commit it starts from, and the files it changed. */
+export interface CheckedChange {
+  readonly baseSha: string;
+  readonly files: readonly string[];
 }
+
+export interface SuiteResult {
+  readonly passed: boolean;
+  /** The check that failed, or the last one that ran when all passed. */
+  readonly check: string;
+  /** The failed check's output, masked and cut short. Empty when all passed. */
+  readonly output: string;
+}
+
+export interface TestSuite {
+  run(context: AttemptContext, change: CheckedChange): Promise<SuiteResult>;
+}
+
+/**
+ * `held`: the same inputs gave the same results. `broken`: they did not. `not_covered`: the check could not reach the
+ * changed code. `not_run`: the check did not run. Only `held` is a behaviour proof.
+ */
+export const BEHAVIOUR_VERDICTS = ["held", "broken", "not_covered", "not_run"] as const;
+
+export type BehaviourVerdict = (typeof BEHAVIOUR_VERDICTS)[number];
 
 export interface BehaviourCheck {
   compare(
     context: AttemptContext,
     commits: { readonly baseSha: string; readonly candidateSha: string },
-  ): Promise<{ readonly same: boolean; readonly notes: string }>;
+  ): Promise<{ readonly verdict: BehaviourVerdict; readonly notes: string }>;
 }
 
 export interface Reviewer {
   /** Together with the commit, these decide whether a stored verdict may be used again. */
   readonly model: string;
   readonly promptVersion: string;
-  /** `tokens` is the count the run reported. Missing or null means it reported none. */
-  review(
-    context: AttemptContext,
-    candidateSha: string,
-  ): Promise<{ readonly approved: boolean; readonly reason: string; readonly tokens?: number | null }>;
+  /**
+   * Approved only for exit 0, an answer that matches the schema and APPROVE. Anything else is never approval.
+   * A Tirion setup error throws `FatalError`. `tokens` is the count the run reported; missing or null means none.
+   */
+  review(context: AttemptContext, commits: { readonly baseSha: string; readonly candidateSha: string }): Promise<ReviewOutcome>;
+}
+
+export interface ReviewOutcome {
+  /** `undecided`: NEEDS_DISCUSSION, or no usable answer at all. */
+  readonly outcome: "approved" | "refused" | "undecided";
+  readonly reasons: readonly string[];
+  readonly tokens?: number | null;
 }
 
 export interface WorktreeState {

@@ -1,0 +1,49 @@
+import { mkdirSync, rmSync } from "node:fs";
+import { dirname } from "node:path";
+import { TIRION_GRACE_MS } from "../config/limits.js";
+import { unsafeWorkspace, type HostPaths } from "../config/host.js";
+import { ATTEMPT_ID_VARIABLE } from "../domain/attempt-id.js";
+import { FatalError } from "../domain/stop-reasons.js";
+import { readResultFile, readTirionResult, type TirionResult } from "./tirion-result.js";
+import type { AttemptContext } from "./types.js";
+
+/** The only names a Tirion child gets. Every other variable of the crew, tokens and webhooks above all, stays out. */
+export const TIRION_ENV_NAMES = ["PATH", "HOME", "LANG", ATTEMPT_ID_VARIABLE, "TIRION_HOME"] as const;
+
+/** Built from the allow-list alone. It never reads or copies `process.env`. */
+export function tirionEnv(host: Pick<HostPaths, "childPath" | "home" | "tirionHome">, attemptId: string): Record<string, string> {
+  return {
+    PATH: host.childPath,
+    HOME: host.home,
+    LANG: "C.UTF-8",
+    [ATTEMPT_ID_VARIABLE]: attemptId,
+    TIRION_HOME: host.tirionHome,
+  };
+}
+
+export interface TirionRun {
+  readonly args: readonly string[];
+  readonly stdin: string;
+  /** Outside the worktree, so the guards never see it and the model cannot write it. */
+  readonly resultFile: string;
+  readonly timeoutSeconds: number;
+}
+
+/**
+ * Starts Tirion in the attempt worktree through `context.run`, then reads its result file as text. A file from an
+ * earlier run is removed first, so an old success can never be read for a new run.
+ */
+export async function runTirion(context: AttemptContext, host: HostPaths, run: TirionRun): Promise<TirionResult> {
+  const unsafe = unsafeWorkspace(context.worktree, host);
+  if (unsafe !== undefined) throw new FatalError(`Tirion may not work in this folder: ${unsafe}.`);
+  mkdirSync(dirname(run.resultFile), { recursive: true, mode: 0o700 });
+  rmSync(run.resultFile, { force: true });
+  const { exitCode } = await context.run({
+    command: host.tirion,
+    args: run.args,
+    stdin: run.stdin,
+    env: tirionEnv(host, context.attemptId),
+    timeoutMs: run.timeoutSeconds * 1_000 + TIRION_GRACE_MS,
+  });
+  return readTirionResult(exitCode, readResultFile(run.resultFile));
+}

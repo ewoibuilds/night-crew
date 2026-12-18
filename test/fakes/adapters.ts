@@ -78,13 +78,14 @@ export function fakeAdapters(world: FakeWorld, options: FakeOptions = {}): CrewA
     tests: {
       run: async (context) => {
         const { script, number } = await enter("verifier", context);
-        return { passed: answer(script.testsPass, number), output: "tests: 1 failed" };
+        const green = answer(script.testsPass, number);
+        return { passed: green, check: "pytest-3.14", output: green ? "" : "tests: 1 failed" };
       },
     },
     behaviour: {
       compare: async (context) => {
         const { script, number } = await enter("breaker", context);
-        return { same: answer(script.sameBehaviour, number), notes: "breaker: the output differs" };
+        return { verdict: answer(script.sameBehaviour, number) ? "held" : "broken", notes: "breaker: the output differs" };
       },
     },
     reviewer: {
@@ -93,7 +94,8 @@ export function fakeAdapters(world: FakeWorld, options: FakeOptions = {}): CrewA
       review: async (context) => {
         const { script, number, call } = await enter("reviewer", context);
         const tokens = answer(script.reviewerTokens ?? [REVIEWER_TOKENS], call);
-        return { approved: answer(script.approved, number), reason: "reviewer: the change is too wide", tokens };
+        const outcome = answer(script.approved, number) ? "approved" : "refused";
+        return { outcome, reasons: ["reviewer: the change is too wide"], tokens };
       },
     },
   };

@@ -1,6 +1,7 @@
 import type { JsonObject } from "@future-agi/omega-core";
 import type { AttemptStatus } from "../store/attempts.js";
 import type { JobDetails } from "../store/jobs.js";
+import type { HeldLimit } from "../store/night-holds.js";
 import type { TokenSpend } from "../store/tokens.js";
 import type { Finding } from "./findings.js";
 import type { ParkReason } from "./states.js";
@@ -22,6 +23,8 @@ export interface StepResult {
   readonly data?: Readonly<Record<string, string | number | boolean | null>>;
   /** One entry per model run of the step, saved with the step. A step that ran no model leaves it empty. */
   readonly spend?: readonly TokenSpend[];
+  /** A limit an outside cap used up for the rest of the night, saved with the step. */
+  readonly hold?: { readonly what: HeldLimit; readonly note: string };
 }
 
 type Extra = Omit<StepResult, "result" | "note" | "again">;

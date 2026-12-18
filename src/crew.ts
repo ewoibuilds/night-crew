@@ -43,9 +43,14 @@ export interface CrewOptions {
   readonly hooks?: CrewHooks;
   readonly processes?: ProcessLayer;
   readonly stop?: StopControl;
-  readonly preflight?: () => string[];
+  /** Each problem it returns names its check. Any problem stops the night before it starts, as `preflight_failed`. */
+  readonly preflight?: () => string[] | Promise<string[]>;
   /** Sends critical messages and reports to Slack beside the crew. Without it, nothing is sent. */
   readonly slack?: NotifierOptions["slack"];
+  /** Stops the crew at the first push, before anything is sent. Its folders must be its own. */
+  readonly dryRun?: boolean;
+  /** The instance lock. By default the state folder's; a dry run takes the real crew's, so only one of them runs. */
+  readonly lock?: string;
 }
 
 export const stateFiles = (folder: string) => ({
@@ -124,7 +129,8 @@ function openCrew(options: CrewOptions, self: HostProcess, mask: Mask, stop: Sto
     const mailbox = new CrewMailbox(files.mailbox, store.deliveries, clock, (waitedMs) =>
       journal.write({ agent: "supervisor", event: "mailbox.locked", result: `waited ${waitedMs} ms` }),
     );
-    const services = { runId, startId: start.id, folders, store, journal, mailbox, adapters, limits, mask, stop, processes, hooks };
+    const dryRun = options.dryRun === true;
+    const services = { runId, startId: start.id, folders, store, journal, mailbox, adapters, limits, mask, stop, processes, hooks, dryRun };
     return { services, log, start, last, inCrashLoop, notifier };
   } catch (error) {
     store.close();
@@ -139,10 +145,10 @@ async function recordVortex({ adapters, journal }: CrewServices): Promise<void> 
   journal.write({ agent: "supervisor", event: "preflight.vortex", result });
 }
 
-async function work(opened: OpenedCrew, preflight: () => string[]): Promise<StopRequest> {
+async function work(opened: OpenedCrew, preflight: () => string[] | Promise<string[]>): Promise<StopRequest> {
   const { services, last, inCrashLoop } = opened;
   if (inCrashLoop) return { reason: "crash_loop", note: `${CRASH_LOOP} crashes in a row without a new checkpoint` };
-  const problems = preflight();
+  const problems = await preflight();
   if (problems.length > 0) return { reason: "preflight_failed", note: problems.join("; ") };
   await recordVortex(services);
   await resumeCrew(services, last);
@@ -284,7 +290,7 @@ export async function runCrew(options: CrewOptions): Promise<StopReason> {
   const self = ownProcess();
   let lock: InstanceLock;
   try {
-    lock = InstanceLock.acquire(stateFiles(folders.state).lock, self, linuxProcTable, adapters.clock.now().toISOString());
+    lock = InstanceLock.acquire(options.lock ?? stateFiles(folders.state).lock, self, linuxProcTable, adapters.clock.now().toISOString());
   } catch (error) {
     if (!(error instanceof LockHeldError)) throw error;
     say(error.message);

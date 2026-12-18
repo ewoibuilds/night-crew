@@ -1,0 +1,187 @@
+import assert from "node:assert/strict";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { test, type TestContext } from "node:test";
+import { CredentialError } from "../../src/adapters/ask.js";
+import { GitWorktrees, MAIN_REF } from "../../src/adapters/git-worktrees.js";
+import { checkDiff } from "../../src/domain/guards.js";
+import { createMask } from "../../src/runlog/mask.js";
+import { sha256 } from "../../src/util/hash.js";
+import { FakeGitHub, git, MAIN, REPO } from "../fakes/github-server.js";
+import { TEST_TOKEN } from "../support/fake-http.js";
+import { tempFolder } from "../support/files.js";
+import { GIT, recordingGit } from "../support/git.js";
+
+interface Setup {
+  readonly fake: FakeGitHub;
+  readonly clone: string;
+  readonly root: string;
+  readonly base: string;
+  readonly worktrees: GitWorktrees;
+}
+
+async function setUp(t: TestContext, { token = TEST_TOKEN, gitProgram = GIT } = {}): Promise<Setup> {
+  const fake = await FakeGitHub.start(t);
+  const root = tempFolder(t, "clone");
+  const clone = join(root, "arrow");
+  await git(root, "clone", "-q", fake.bare, clone);
+  await git(clone, "config", "user.name", "Clone Owner");
+  await git(clone, "config", "user.email", "owner@example.invalid");
+  const worktrees = new GitWorktrees({
+    git: gitProgram,
+    clone,
+    remote: { repo: REPO, gitOrigin: fake.origin, allowPlainHttp: true },
+    token,
+    mainBranch: MAIN,
+    mask: createMask([TEST_TOKEN]),
+  });
+  return { fake, clone, root, base: await git(clone, "rev-parse", "HEAD"), worktrees };
+}
+
+/** A commit on the fork's main that the clone does not have yet. */
+async function newOnMain(fake: FakeGitHub, name: string): Promise<string> {
+  const sha = await fake.commit(name);
+  await git(fake.work, "push", "-q", fake.bare, `${sha}:refs/heads/${MAIN}`);
+  return sha;
+}
+
+test("create fetches a base commit the clone lacks, with the token, and checks it out detached", async (t) => {
+  const { fake, root, worktrees, clone, base } = await setUp(t);
+  const next = await newOnMain(fake, "next");
+  const worktree = join(root, "worktrees", "attempt-1");
+  await worktrees.create(worktree, next);
+  assert.equal((await worktrees.inspect(worktree))?.headSha, next);
+  assert.equal(readFileSync(join(worktree, "module.py"), "utf8"), "unused = 1\n# next\n");
+  assert.ok(fake.http.requests.some(({ url, headers }) => url.includes("git-upload-pack") && headers.authorization?.startsWith("Basic ")));
+  assert.equal(await git(clone, "rev-parse", MAIN), base, "no branch of the clone moved");
+  assert.equal(await git(clone, "rev-parse", MAIN_REF), next);
+  await assert.rejects(worktrees.create(worktree, next), /never used twice/);
+  await assert.rejects(worktrees.create(join(root, "worktrees", "attempt-2"), "c".repeat(40)), /neither in the clone nor on master/);
+});
+
+test("diff stages everything, reads as the guards expect, and shows a rename as a removal and an addition", async (t) => {
+  const { root, worktrees, base } = await setUp(t);
+  const worktree = join(root, "worktrees", "attempt-1");
+  await worktrees.create(worktree, base);
+  writeFileSync(join(worktree, "module.py"), "used = 1\n");
+  const diff = await worktrees.diff(worktree, base);
+  assert.deepEqual(diff.files, ["module.py"]);
+  assert.match(diff.patch, /^diff --git a\/module\.py b\/module\.py\n.*\n--- a\/module\.py\n\+\+\+ b\/module\.py\n@@ -1 \+1 @@\n-unused = 1\n\+used = 1$/su);
+  assert.deepEqual(checkDiff(diff, { allowedFile: "module.py", maxDiffLines: 120, mask: createMask() }), []);
+
+  renameSync(join(worktree, "module.py"), join(worktree, "renamed.py"));
+  writeFileSync(join(worktree, "new.py"), "x = 1\n");
+  assert.deepEqual((await worktrees.diff(worktree, base)).files, ["module.py", "new.py", "renamed.py"]);
+});
+
+test("commit uses the clone's own identity and runs no hook of the repository", async (t) => {
+  const { root, clone, worktrees, base } = await setUp(t);
+  const marker = join(root, "hook-ran");
+  const hook = join(clone, ".git", "hooks", "pre-commit");
+  writeFileSync(hook, `#!/bin/sh\ntouch '${marker}'\n`);
+  chmodSync(hook, 0o755);
+  await git(clone, "-c", `core.hooksPath=${join(clone, ".git", "hooks")}`, "hook", "run", "pre-commit");
+  assert.ok(existsSync(marker), "the hook works when git is asked to run it");
+  rmSync(marker);
+
+  const worktree = join(root, "worktrees", "attempt-1");
+  await worktrees.create(worktree, base);
+  writeFileSync(join(worktree, "module.py"), "used = 1\n");
+  const sha = await worktrees.commit(worktree, "fix: use the value");
+  assert.equal(existsSync(marker), false, "the pre-commit hook never ran");
+  assert.equal(await git(clone, "log", "-1", "--format=%an <%ae>|%cn|%s", sha), "Clone Owner <owner@example.invalid>|Clone Owner|fix: use the value");
+  assert.equal((await worktrees.inspect(worktree))?.headSha, sha);
+  assert.equal(await worktrees.fileHash("module.py", sha), sha256("used = 1\n"));
+  assert.equal(await worktrees.fileHash("missing.py", sha), undefined);
+  assert.deepEqual((await worktrees.diff(worktree, base)).files, ["module.py"]);
+  assert.deepEqual((await worktrees.diff(worktree, sha)).files, []);
+  await assert.rejects(worktrees.fileHash("../module.py", sha), /Not a path inside the repository/);
+});
+
+test("inspect covers untracked and ignored files, and a folder that is no worktree has no state", async (t) => {
+  const { root, clone, worktrees, base } = await setUp(t);
+  const worktree = join(root, "worktrees", "attempt-1");
+  await worktrees.create(worktree, base);
+  const first = await worktrees.inspect(worktree);
+  writeFileSync(join(worktree, "untracked.txt"), "a");
+  const untracked = await worktrees.inspect(worktree);
+  appendFileSync(join(clone, ".git", "info", "exclude"), "*.log\n");
+  writeFileSync(join(worktree, "ignored.log"), "b");
+  const ignored = await worktrees.inspect(worktree);
+  chmodSync(join(worktree, "module.py"), 0o755);
+  const executable = await worktrees.inspect(worktree);
+  const hashes = new Set([first, untracked, ignored, executable].map((state) => state?.contentHash));
+  assert.equal(hashes.size, 4, "each change gives a new hash");
+  assert.deepEqual(new Set([first, untracked, ignored, executable].map((state) => state?.headSha)), new Set([base]));
+  assert.equal(await worktrees.inspect(join(root, "nothing")), undefined);
+  mkdirSync(join(root, "plain"));
+  assert.equal(await worktrees.inspect(join(root, "plain")), undefined);
+});
+
+test("cloneProblem passes a clean clone with its own identity, and names a change or a missing identity", async (t) => {
+  const { fake, clone, worktrees } = await setUp(t);
+  assert.equal(await worktrees.cloneProblem(), undefined);
+  const next = await newOnMain(fake, "next");
+  assert.equal(await worktrees.fetchMain(), next);
+
+  writeFileSync(join(clone, "stray.txt"), "left behind\n");
+  assert.match(String(await worktrees.cloneProblem()), /^the clone has changes of its own: \?\? stray\.txt$/);
+  rmSync(join(clone, "stray.txt"));
+  await git(clone, "config", "--unset", "user.email");
+  assert.equal(await worktrees.cloneProblem(), "the clone's own config has no user.email, so no commit identity");
+});
+
+test("mainFileHash reads the fork's main after a fetch", async (t) => {
+  const { fake, worktrees } = await setUp(t);
+  await newOnMain(fake, "next");
+  assert.equal(await worktrees.mainFileHash("module.py"), sha256("unused = 1\n# next\n"));
+  assert.equal(await worktrees.mainFileHash("missing.py"), undefined);
+});
+
+test("remove deletes the worktree and prunes it from the clone", async (t) => {
+  const { root, clone, worktrees, base } = await setUp(t);
+  const worktree = join(root, "worktrees", "attempt-1");
+  await worktrees.create(worktree, base);
+  writeFileSync(join(worktree, "dirty.py"), "x = 1\n");
+  await worktrees.remove(worktree);
+  assert.equal(existsSync(worktree), false);
+  assert.equal((await git(clone, "worktree", "list", "--porcelain")).includes(worktree), false);
+  await worktrees.remove(worktree);
+});
+
+test("exportTree writes a commit's files without touching the clone's index", async (t) => {
+  const { fake, clone, worktrees, base } = await setUp(t);
+  const next = await newOnMain(fake, "next");
+  await worktrees.mainFileHash("module.py");
+  const folder = join(tempFolder(t, "export"), "base");
+  mkdirSync(folder);
+  await worktrees.exportTree(base, folder);
+  assert.equal(readFileSync(join(folder, "module.py"), "utf8"), "unused = 1\n");
+  const later = join(tempFolder(t, "export"), "base");
+  mkdirSync(later);
+  await worktrees.exportTree(next, later);
+  assert.equal(readFileSync(join(later, "module.py"), "utf8"), "unused = 1\n# next\n");
+  assert.equal(await git(clone, "status", "--porcelain"), "");
+});
+
+test("every git run has no hook, and the token never appears in an argument", async (t) => {
+  const recording = recordingGit(t);
+  const { fake, root, worktrees } = await setUp(t, { gitProgram: recording.path });
+  const next = await newOnMain(fake, "next");
+  const worktree = join(root, "worktrees", "attempt-1");
+  await worktrees.create(worktree, next);
+  await worktrees.diff(worktree, next);
+  const calls = recording.calls();
+  assert.ok(calls.some((call) => / fetch /u.test(call)));
+  for (const call of calls) {
+    assert.ok(call.startsWith(`${recording.path} -c core.hooksPath=/dev/null`), call);
+    assert.equal(call.includes(TEST_TOKEN), false, call);
+  }
+  assert.throws(() => new GitWorktrees({ git: "git", clone: root, remote: { repo: REPO }, token: TEST_TOKEN, mainBranch: MAIN, mask: createMask() }), /absolute path/);
+});
+
+test("a fetch the fork refuses is a credential error", async (t) => {
+  const { fake, root, worktrees } = await setUp(t, { token: "not-the-token-the-fake-knows" });
+  const next = await newOnMain(fake, "next");
+  await assert.rejects(worktrees.create(join(root, "worktrees", "attempt-1"), next), CredentialError);
+});

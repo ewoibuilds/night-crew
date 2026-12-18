@@ -71,6 +71,7 @@ function saveInTransaction(services: CrewServices, update: JobUpdate, to: JobSta
       store.findings.add(id, { source, text: limitText(mask(text), MAX_FINDING_BYTES) });
     }
   }
+  if (result.hold !== undefined) store.holds.add(services.runId, { ...result.hold, at, note: mask(result.hold.note) });
   const spent = result.spend === undefined ? {} : saveSpend(services, job, result.spend, at);
   if (checkpoint !== undefined) {
     journal.save({

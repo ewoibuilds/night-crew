@@ -1,3 +1,4 @@
+import { once } from "node:events";
 import { isFlag, isText, orMissing } from "../adapters/ask.js";
 import { createAttemptId } from "../domain/attempt-id.js";
 import { parked, passed, skipped, type StepResult } from "../domain/step-result.js";
@@ -5,7 +6,7 @@ import { settleAttempt } from "../omega/attempt-commands.js";
 import type { JobRun } from "../omega/job-run.js";
 import { askAdapter, timeOf, type CrewServices } from "../omega/services.js";
 import { settle, sideEffect } from "../omega/side-effects.js";
-import { MAX_ATTEMPTS, type Attempt } from "../store/attempts.js";
+import { MAX_ATTEMPTS, usesAnAttempt, type Attempt } from "../store/attempts.js";
 import type { Job } from "../store/jobs.js";
 import { safePath } from "../util/safe-path.js";
 
@@ -68,7 +69,7 @@ export async function beginAttempt(run: JobRun): Promise<StepResult> {
     attempt = await newAttempt(run);
   }
   return passed(`attempt ${attempt.number} begins`, {
-    details: { attemptId: attempt.id, baseSha: attempt.baseSha, candidateSha: null, fingerprint: null },
+    details: { attemptId: attempt.id, baseSha: attempt.baseSha, candidateSha: null, fingerprint: null, behaviour: null },
     attempt: { id: attempt.id, status: "running", detail: "" },
   });
 }
@@ -76,14 +77,31 @@ export async function beginAttempt(run: JobRun): Promise<StepResult> {
 export async function decide(run: JobRun): Promise<StepResult> {
   const { attempt, job, services } = run;
   if (!run.attemptIsOver) return passed("every check passed");
-  const used = services.store.attempts.ofJob(job.key).filter(({ status }) => status !== "ready").length;
+  const used = services.store.attempts.ofJob(job.key).filter(({ status }) => usesAnAttempt(status)).length;
   if (used >= MAX_ATTEMPTS) return parked("attempts_exhausted", `all ${used} attempts failed, the last one because ${attempt.detail}`);
   return { ...passed(`attempt ${attempt.number} ended because ${attempt.detail}`), again: true };
+}
+
+export const DRY_RUN_NOTE = "dry run: stopped before the push";
+
+/**
+ * A dry run ends here: the crew stops at once, as when a stop's grace time is over, so the step decides nothing and
+ * the job keeps its checkpoint before the push. No intent is written, and nothing is sent.
+ */
+async function stopDryRun(run: JobRun): Promise<never> {
+  const { journal, stop } = run.services;
+  journal.write({ jobId: run.job.key, agent: "supervisor", event: "dry_run.stopped", result: DRY_RUN_NOTE, data: { sha: run.candidateSha } });
+  journal.flush();
+  stop.ask({ reason: "operator_stop", note: DRY_RUN_NOTE }, 0);
+  if (!stop.cancel.aborted) await once(stop.cancel, "abort");
+  stop.cancel.throwIfAborted();
+  throw new Error("The dry run was not stopped.");
 }
 
 /** Pushes the candidate to its attempt branch. The push starts the analysis in the fork's CI. */
 export async function push(run: JobRun): Promise<StepResult> {
   if (run.attemptIsOver) return skipped(run.attempt.detail);
+  if (run.services.dryRun) return stopDryRun(run);
   const settled = await settle(run, sideEffect(run, "push"));
   if ("refused" in settled) return parked(settled.refused.reason, settled.refused.note);
   return passed("the branch holds the candidate");

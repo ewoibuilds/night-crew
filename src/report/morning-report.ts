@@ -1,3 +1,5 @@
+import { BEHAVIOUR_VERDICTS } from "../adapters/types.js";
+import { behaviourWords } from "../domain/behaviour.js";
 import type { LogLine } from "../runlog/chain.js";
 import { readEvents } from "../runlog/log-files.js";
 import type { Mask } from "../runlog/mask.js";
@@ -79,12 +81,24 @@ class Report {
     return list(lines, "None.");
   }
 
+  /** The last behaviour verdict of each job, from its `break` steps. */
+  private behaviours(): Map<string, string> {
+    const found = new Map<string, string>();
+    for (const { job_id: job, data } of this.named("step.done")) {
+      if (job !== null && data?.["step"] === "break" && typeof data["behaviour"] === "string") found.set(job, data["behaviour"]);
+    }
+    return found;
+  }
+
   private done(): string[] {
+    const behaviours = this.behaviours();
     const merged = this.named("job.state").filter(({ data }) => data?.["state"] === "MERGED");
-    return list(
-      merged.map(({ time, data }) => `${plain(data?.["rule"])} in ${plain(data?.["file"])}, merged in pull request ${plain(data?.["pr"])} at ${this.time(time)}`),
-      "Nothing was merged.",
-    );
+    const lines = merged.map(({ time, data, job_id: job }) => {
+      const check = behaviourWords(job === null ? undefined : behaviours.get(job));
+      return `${plain(data?.["rule"])} in ${plain(data?.["file"])}, merged in pull request ${plain(data?.["pr"])} at ${this.time(time)}; behaviour check: ${check}`;
+    });
+    const counts = BEHAVIOUR_VERDICTS.map((verdict) => `${[...behaviours.values()].filter((found) => found === verdict).length} ${behaviourWords(verdict)}`);
+    return [...list(lines, "Nothing was merged."), "", `Behaviour check: ${counts.join(", ")}.`];
   }
 
   private parked(): string[] {
@@ -157,7 +171,12 @@ class Report {
       if (!seen.has(limit)) seen.set(limit, line);
     }
     if (seen.size === 0) return "Limits used up: none.";
-    const named = [...seen].map(([limit, { data }]) => `all ${plain(data?.["max"])} ${plain(LIMIT_NAMES[limit] ?? limit)} at ${this.time(data?.["at"])}`);
+    const named = [...seen].map(([limit, { data }]) => {
+      const name = plain(LIMIT_NAMES[limit] ?? limit);
+      const heldBy = data?.["held_by"];
+      if (heldBy !== undefined) return `${name} at ${this.time(data?.["at"])} (${plain(heldBy)})`;
+      return `all ${plain(data?.["max"])} ${name} at ${this.time(data?.["at"])}`;
+    });
     return `Limits used up: ${named.join(", ")}.`;
   }
 
