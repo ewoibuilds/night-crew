@@ -32,11 +32,21 @@ async function crashInAWait(night: TestNight, limits: CrewLimits): Promise<void>
   night.adapters = { ...night.adapters, clock };
 }
 
-/** How long after the start of the night each job was leased, in order. */
-function leasedAfter(night: TestNight): number[] {
+/**
+ * When the night started: its first run's `started_at`, the time its window is counted from. The first log line is
+ * written later, after the run row is committed, so it is not the start of the window.
+ */
+function nightStart(night: TestNight): number {
   return night.withStore((store) => {
     const [run] = store.db.prepare("SELECT started_at FROM runs ORDER BY started_at LIMIT 1").all();
-    const start = Date.parse(String(run?.["started_at"]));
+    return Date.parse(String(run?.["started_at"]));
+  });
+}
+
+/** How long after the start of the night each job was leased, in order. */
+function leasedAfter(night: TestNight): number[] {
+  const start = nightStart(night);
+  return night.withStore((store) => {
     const rows = store.db
       .prepare("SELECT MIN(at) AS at FROM transitions WHERE from_state = 'PLANNED' AND to_state = 'LEASED' GROUP BY job_key ORDER BY 1")
       .all();
@@ -93,7 +103,8 @@ for (const [limit, name] of Object.entries(NAMES) as [NightLimit, string][]) {
     assert.match(note, new RegExp(`used up: all 1 ${name} at \\d{4}-\\d\\d-\\d\\dT`));
     const [reached] = night.events("limit.reached");
     assert.equal(reached?.data?.["limit"], limit);
-    assert.ok(Date.parse(String(night.events("crew.stop").at(-1)?.time)) - Date.parse(String(night.events()[0]?.time)) >= WINDOW);
+    const stoppedAfter = Date.parse(String(night.events("crew.stop").at(-1)?.time)) - nightStart(night);
+    assert.ok(stoppedAfter >= WINDOW, `the night stopped ${stoppedAfter} ms after its start, before its window of ${WINDOW} ms`);
   });
 
   test(`a used-up limit of ${name} still holds after a restart`, async (t) => {
