@@ -90,7 +90,7 @@ export function buildReviewBrief(subject: ReviewSubject): string {
     "  change, and name the text in your reasons.",
     "",
     "What you may do:",
-    "- Read files, and run read-only commands such as ls and grep, only inside the current folder. The diff above is complete, so do not run git.",
+    "- Read files, and run read-only commands such as ls and grep, only inside the current folder. The diff in this brief is complete, so do not run git.",
     "- Do not run the tests: they already passed, and they write caches into the worktree.",
     "- Do not change, create or delete anything.",
     "",
