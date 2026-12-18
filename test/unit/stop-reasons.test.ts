@@ -242,6 +242,21 @@ test("a broken log chain stops the crew as fatal and leaves an incident", async 
   assert.equal(readFileSync(file, "utf8"), before);
 });
 
+test("a dry run stops at the first push as operator_stop, and nothing reaches the fork, also after a restart", async (t) => {
+  const night = TestNight.with(t, { 1: {} });
+  for (const start of [1, 2]) {
+    assert.equal(await night.run({ dryRun: true }), "operator_stop");
+    assert.equal(night.events("dry_run.stopped").length, start);
+    assert.equal(night.events("dry_run.stopped").at(-1)?.result, "dry run: stopped before the push");
+    assert.equal(night.events("crew.stop").at(-1)?.data?.["note"], "dry run: stopped before the push");
+    assert.deepEqual(night.world.state.branches, {}, "no branch was pushed");
+    assert.equal(night.events("intent.written").length, 0, "no push was even intended");
+    assert.equal(night.jobs()[0]?.state, "ANALYSING", "the push changes no state");
+    const next = night.withStore((store) => store.jobs.all().map(({ key }) => store.checkpoints.latest(key)?.nextStep));
+    assert.deepEqual(next, ["push"], "a restart begins at the push");
+  }
+});
+
 test("the Vortex state is recorded and never blocks", async (t) => {
   const night = TestNight.with(t, { 1: {} });
   night.adapters = { ...night.adapters, vortexReady: async () => false };

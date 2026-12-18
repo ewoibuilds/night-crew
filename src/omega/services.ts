@@ -34,6 +34,8 @@ export interface CrewServices {
   readonly stop: StopControl;
   readonly processes: ProcessLayer;
   readonly hooks: CrewHooks;
+  /** A dry run does every step up to the first push, then stops the crew there. Nothing reaches the fork. */
+  readonly dryRun: boolean;
 }
 
 export const timeOf = ({ adapters }: Pick<CrewServices, "adapters">): string => adapters.clock.now().toISOString();

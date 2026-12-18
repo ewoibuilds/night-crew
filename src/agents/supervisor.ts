@@ -1,3 +1,4 @@
+import { once } from "node:events";
 import { isFlag, isText, orMissing } from "../adapters/ask.js";
 import { createAttemptId } from "../domain/attempt-id.js";
 import { parked, passed, skipped, type StepResult } from "../domain/step-result.js";
@@ -81,9 +82,26 @@ export async function decide(run: JobRun): Promise<StepResult> {
   return { ...passed(`attempt ${attempt.number} ended because ${attempt.detail}`), again: true };
 }
 
+export const DRY_RUN_NOTE = "dry run: stopped before the push";
+
+/**
+ * A dry run ends here: the crew stops at once, as when a stop's grace time is over, so the step decides nothing and
+ * the job keeps its checkpoint before the push. No intent is written, and nothing is sent.
+ */
+async function stopDryRun(run: JobRun): Promise<never> {
+  const { journal, stop } = run.services;
+  journal.write({ jobId: run.job.key, agent: "supervisor", event: "dry_run.stopped", result: DRY_RUN_NOTE, data: { sha: run.candidateSha } });
+  journal.flush();
+  stop.ask({ reason: "operator_stop", note: DRY_RUN_NOTE }, 0);
+  if (!stop.cancel.aborted) await once(stop.cancel, "abort");
+  stop.cancel.throwIfAborted();
+  throw new Error("The dry run was not stopped.");
+}
+
 /** Pushes the candidate to its attempt branch. The push starts the analysis in the fork's CI. */
 export async function push(run: JobRun): Promise<StepResult> {
   if (run.attemptIsOver) return skipped(run.attempt.detail);
+  if (run.services.dryRun) return stopDryRun(run);
   const settled = await settle(run, sideEffect(run, "push"));
   if ("refused" in settled) return parked(settled.refused.reason, settled.refused.note);
   return passed("the branch holds the candidate");

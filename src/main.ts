@@ -1,10 +1,24 @@
 #!/usr/bin/env -S node --disable-warning=ExperimentalWarning
-import { resolve } from "node:path";
+import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { GitHub } from "./adapters/github.js";
+import { GitWorktrees } from "./adapters/git-worktrees.js";
+import { NotRunBehaviour } from "./adapters/not-run-behaviour.js";
+import { SandboxedChecks } from "./adapters/sandboxed-checks.js";
+import { SonarQube } from "./adapters/sonarqube.js";
+import { TirionBuilder } from "./adapters/tirion-builder.js";
+import { TirionReviewer } from "./adapters/tirion-reviewer.js";
+import type { CrewAdapters } from "./adapters/types.js";
 import { runWatchdog } from "./agents/watchdog.js";
 import { checkConfig, slackWebhooks } from "./config/env.js";
+import { HostPathError, hostPaths, type HostPaths } from "./config/host.js";
 import { DEFAULT_LIMITS } from "./config/limits.js";
+import { FIXER_MODEL, REVIEWER_MODEL } from "./config/models.js";
 import { disableTelemetry } from "./config/telemetry.js";
-import { stateFiles } from "./crew.js";
+import { runCrew, stateFiles } from "./crew.js";
+import type { CrewFolders } from "./omega/services.js";
+import { preflightChecks, runPreflight, slackProblem } from "./preflight/preflight.js";
+import { StopControl } from "./process/stop-control.js";
 import { examine } from "./doctor/doctor.js";
 import { STOP_EXIT_CODES } from "./domain/stop-reasons.js";
 import { ownProcess, readBootId } from "./process/identity.js";
@@ -18,23 +32,105 @@ import { safePath } from "./util/safe-path.js";
 
 const STATE_FOLDER = resolve("state");
 const RUNS_FOLDER = resolve("runs");
+const WORKTREES_FOLDER = resolve("worktrees");
+const DRY_RUN = "dry-run";
 const PROBLEM_FOUND = 1;
+/** The crew's own scripts, beside `dist`: `sandbox.sh` and `verify/`. */
+const SCRIPTS = fileURLToPath(new URL("../../scripts/", import.meta.url));
+/** The library's top-level package, whose public API must not change. */
+const API_PACKAGE = "arrow";
 
 function print(lines: readonly string[]): void {
   process.stdout.write(`${lines.join("\n")}\n`);
 }
 
-function run(): number {
-  const { problems } = checkConfig(process.env);
+/** A dry run keeps its state, log and worktrees in folders of its own, and shares only the lock. */
+const foldersFor = (dryRun: boolean): CrewFolders =>
+  dryRun
+    ? { state: join(STATE_FOLDER, DRY_RUN), runs: join(RUNS_FOLDER, DRY_RUN), worktrees: join(WORKTREES_FOLDER, DRY_RUN) }
+    : { state: STATE_FOLDER, runs: RUNS_FOLDER, worktrees: WORKTREES_FOLDER };
+
+/** `run` starts the night with the real services. `run --dry-run` stops it at the first push. */
+async function run(): Promise<number> {
+  const options = process.argv.slice(3);
+  const dryRun = options.length === 1 && options[0] === `--${DRY_RUN}`;
+  if (options.length > 0 && !dryRun) {
+    print([`Usage: night-crew run [--${DRY_RUN}]. Nothing started.`]);
+    return STOP_EXIT_CODES.preflight_failed;
+  }
+  const { config, secrets, problems } = checkConfig(process.env);
   if (problems.length > 0) {
     print(["Night Crew does not start. Fix these environment variables first:", ...problems.map((problem) => `  ${problem}`)]);
     return STOP_EXIT_CODES.preflight_failed;
   }
-  print([
-    "The configuration is valid, but Night Crew does not start.",
-    "The adapters for SonarQube, GitHub and Tirion are not part of this version yet.",
-  ]);
-  return STOP_EXIT_CODES.preflight_failed;
+  let host: HostPaths;
+  try {
+    host = hostPaths(process.env);
+  } catch (error) {
+    if (!(error instanceof HostPathError)) throw error;
+    print(["Night Crew does not start.", `  ${error.message}`]);
+    return STOP_EXIT_CODES.preflight_failed;
+  }
+  const setting = (name: string): string => config[name] ?? "";
+  const mask = createMask(secrets);
+  const stop = new StopControl();
+  const folders = foldersFor(dryRun);
+  const clock = systemClock;
+  const [repo, token, mainBranch, git] = ["NIGHTCREW_GITHUB_REPO", "NIGHTCREW_GITHUB_TOKEN", "NIGHTCREW_MAIN_BRANCH", "NIGHTCREW_GIT"].map(setting) as [string, string, string, string];
+  const sonar = new SonarQube({
+    settings: { url: setting("NIGHTCREW_SONAR_URL"), project: setting("NIGHTCREW_SONAR_PROJECT"), token: setting("NIGHTCREW_SONAR_TOKEN") },
+    clock,
+    signal: stop.cancel,
+    mask,
+  });
+  const github = new GitHub({ settings: { repo, token, mainBranch, git }, clock, signal: stop.cancel, mask });
+  const worktrees = new GitWorktrees({ git, clone: host.arrow, remote: { repo }, token, mainBranch, mask });
+  const tirionResults = join(folders.state, "tirion");
+  const sandbox = join(SCRIPTS, "sandbox.sh");
+  const scratch = join(folders.state, "scratch");
+  const adapters: CrewAdapters = {
+    issues: sonar,
+    gate: sonar,
+    codeHost: github,
+    builder: new TirionBuilder({ host, resultFolder: tirionResults }),
+    tests: new SandboxedChecks({ host, sandbox, verifyScripts: join(SCRIPTS, "verify"), scratch, apiPackage: API_PACKAGE, source: worktrees, mask }),
+    behaviour: new NotRunBehaviour(),
+    reviewer: new TirionReviewer({ host, resultFolder: tirionResults, schemaFile: join(folders.state, "review.schema.json"), worktrees }),
+    worktrees,
+    clock,
+  };
+  const webhooks = slackWebhooks(process.env);
+  const preflight = async (): Promise<string[]> => {
+    const checks = preflightChecks({
+      host,
+      git,
+      folders,
+      limits: DEFAULT_LIMITS,
+      sandbox,
+      scratch,
+      providerProfiles: [FIXER_MODEL.providerProfile, REVIEWER_MODEL.providerProfile],
+      clone: worktrees,
+      codeHost: github,
+      gate: sonar,
+      slack: () => slackProblem(webhooks),
+    });
+    const { problems: failed, warnings } = await runPreflight(checks, mask);
+    for (const warning of warnings) process.stderr.write(`Preflight warning: ${warning}\n`);
+    if (failed.length > 0) print(["Night Crew does not start. The preflight failed:", ...failed.map((problem) => `  ${problem}`)]);
+    return [...failed];
+  };
+  const reason = await runCrew({
+    folders,
+    adapters,
+    secrets,
+    stop,
+    preflight,
+    dryRun,
+    lock: stateFiles(STATE_FOLDER).lock,
+    // A dry run sends nothing to Slack, so the team never reads one as a night.
+    ...(dryRun ? {} : { slack: { webhooks } }),
+  });
+  return STOP_EXIT_CODES[reason];
 }
 
 function doctor(): number {

@@ -117,10 +117,17 @@ test("run refuses to start without its configuration", (t) => {
   for (const name of REQUIRED_VARIABLES) assert.ok(stdout.includes(name), name);
 });
 
-test("run with a valid configuration says that the real adapters do not exist yet", (t) => {
-  const { status, stdout } = main(t, ["run"], VALID);
-  assert.equal(status, 2);
-  assert.match(stdout, /not part of this version yet/);
+test("run with a valid configuration but no usable HOME or host path does not start", (t) => {
+  assert.deepEqual(main(t, ["run"], VALID), { status: 2, stdout: "Night Crew does not start.\n  HOME must be set to an absolute path.\n" });
+  const relative = main(t, ["run", "--dry-run"], { ...VALID, HOME: "/home/crew", NIGHTCREW_ARROW_DIR: "arrow" });
+  assert.equal(relative.status, 2);
+  assert.match(relative.stdout, /NIGHTCREW_ARROW_DIR must be an absolute path/);
+});
+
+test("run refuses any option but --dry-run, so a mistyped dry run never starts a real night", (t) => {
+  for (const options of [["--dryrun"], ["--dry-run", "--dry-run"], ["now"]]) {
+    assert.deepEqual(main(t, ["run", ...options], VALID), { status: 2, stdout: "Usage: night-crew run [--dry-run]. Nothing started.\n" }, options.join(" "));
+  }
 });
 
 test("doctor names missing variables and never prints a value", (t) => {
