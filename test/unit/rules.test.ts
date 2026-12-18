@@ -16,6 +16,7 @@ import type { Job } from "../../src/store/jobs.js";
 import { limitText } from "../../src/util/limit-text.js";
 import { tempFolder } from "../support/files.js";
 import { AT, FACTS, JOB_KEY, storeWithJob } from "../support/store.js";
+import { SESSION_RESULT } from "../support/stub-tirion.js";
 
 const JOB: Job = {
   key: "key",
@@ -147,27 +148,6 @@ test("a result without a whole token count has no count, never 0", () => {
   assert.equal(tokensOf({ total_tokens: 12, input_tokens: 2, output_tokens: 3 }), 12);
 });
 
-/** A result file in Tirion 0.5.0's shape, with made-up numbers. */
-const SESSION_RESULT = {
-  exit_code: 0,
-  exit_classification: "success",
-  session_id: "s",
-  final_text: "ok",
-  usage: {
-    pricing_status: [{ provider: "anthropic", status: "known" }],
-    session: {
-      input_tokens: 9_000,
-      output_tokens: 700,
-      reasoning_output_tokens: 300,
-      cached_input_tokens: 2_000,
-      cache_write_input_tokens: 6_000,
-      estimated_usd_micros: 42_000,
-      subscription_covered_usd_micros: 42_000,
-    },
-    provider_requests: [{ input_tokens: 9_000, output_tokens: 700 }],
-  },
-};
-
 test("a result in Tirion's session shape counts input plus output once, with the cost estimate", (t) => {
   const file = join(tempFolder(t, "result"), "result.json");
   writeFileSync(file, JSON.stringify(SESSION_RESULT, null, 2));
@@ -207,9 +187,10 @@ test("the Tirion calls keep the session in the process and restrict it", () => {
   assert.match(fixer, /--prompt - --format result-json --result-file \/r\/id\.json --timeout 60 --max-model-requests 7 --no-subagents --prompt-permission-mode fail-on-ask/);
   assert.match(fixer, /--shell-sandbox required --cd \/w\/id --ephemeral .*--access workspace/);
   assert.match(fixer, /--build-provider-profile p --build-base-model m --reasoning-effort high$/);
-  const reviewer = reviewerArgs({ ...call, schemaFile: "/s.json", model: { providerProfile: "p", model: "m" } }).join(" ");
-  assert.match(reviewer, /--max-model-requests 7 --no-subagents/);
-  assert.match(reviewer, /--in-process --mode ask --access manual --output-schema @\/s\.json --build-provider-profile p --build-base-model m$/);
+  const reviewer = reviewerArgs({ ...call, model: { providerProfile: "p", model: "m" } }).join(" ");
+  assert.match(reviewer, /--max-model-requests 7 --no-subagents --prompt-permission-mode fail-on-ask --shell-sandbox required/);
+  assert.match(reviewer, /--in-process --mode ask --access manual --build-provider-profile p --build-base-model m$/);
+  assert.doesNotMatch(reviewer, /--output-schema/, "the Claude plan has no structured output");
 });
 
 test("only exactly OK for the same commit is a pass", () => {
