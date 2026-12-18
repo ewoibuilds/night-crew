@@ -64,9 +64,9 @@ function saveJobList({ store, journal, ...services }: CrewServices, { issues, op
 async function planRound(services: CrewServices): Promise<StepCounts> {
   const { decisions, waitingForFile, waitingForRoom, secondCandidates } = await plan(services);
   const round = services.store.rounds.latest(services.runId)?.number ?? null;
-  for (const { job, to, rank, note } of decisions) {
+  for (const { job, to, rank, note, kind, mode } of decisions) {
     const planned = to === "PLANNED" ? { plannedRun: services.runId, plannedRound: round } : {};
-    const result = passed(note, { details: { rank, planNote: note, ...planned } });
+    const result = passed(note, { details: { rank, planNote: note, changeKind: kind, autonomyMode: mode, ...planned } });
     await saveUpdate(services, { job, actor: "planner", result, to });
   }
   const planned = decisions.filter(({ to }) => to === "PLANNED").length;

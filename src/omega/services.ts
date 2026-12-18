@@ -1,5 +1,6 @@
 import type { CrewAdapters } from "../adapters/types.js";
 import { ask, type Question } from "../adapters/ask.js";
+import type { AutonomyTable } from "../config/autonomy.js";
 import type { CrewLimits } from "../config/limits.js";
 import type { ProcessLayer } from "../process/stop-processes.js";
 import type { StopControl } from "../process/stop-control.js";
@@ -36,6 +37,8 @@ export interface CrewServices {
   readonly hooks: CrewHooks;
   /** A dry run does every step up to the first push, then stops the crew there. Nothing reaches the fork. */
   readonly dryRun: boolean;
+  /** The autonomy table of this start. Production always passes `AUTONOMY`. */
+  readonly autonomy: AutonomyTable;
 }
 
 export const timeOf = ({ adapters }: Pick<CrewServices, "adapters">): string => adapters.clock.now().toISOString();

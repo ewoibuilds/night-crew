@@ -27,6 +27,7 @@ import { CONTINUED_RUN, reportFacts, writeMorningReport } from "./report/morning
 import { resumeCrew, type LastStop } from "./resume/resume.js";
 import { Journal } from "./runlog/journal.js";
 import { readEvents } from "./runlog/log-files.js";
+import { AUTONOMY, type AutonomyTable } from "./config/autonomy.js";
 import { createMask, type Mask } from "./runlog/mask.js";
 import { LogDamagedError, RunLog } from "./runlog/writer.js";
 import { DatabaseDamagedError, SchemaVersionError } from "./store/database.js";
@@ -52,6 +53,8 @@ export interface CrewOptions {
   readonly dryRun?: boolean;
   /** The instance lock. By default the state folder's; a dry run takes the real crew's, so only one of them runs. */
   readonly lock?: string;
+  /** The autonomy table. Only tests pass their own; production always uses `AUTONOMY`. */
+  readonly autonomy?: AutonomyTable;
 }
 
 export const stateFiles = (folder: string) => ({
@@ -131,7 +134,8 @@ function openCrew(options: CrewOptions, self: HostProcess, mask: Mask, stop: Sto
       journal.write({ agent: "supervisor", event: "mailbox.locked", result: `waited ${waitedMs} ms` }),
     );
     const dryRun = options.dryRun === true;
-    const services = { runId, startId: start.id, folders, store, journal, mailbox, adapters, limits, mask, stop, processes, hooks, dryRun };
+    const autonomy = options.autonomy ?? AUTONOMY;
+    const services = { runId, startId: start.id, folders, store, journal, mailbox, adapters, limits, mask, stop, processes, hooks, dryRun, autonomy };
     return { services, log, start, last, inCrashLoop, notifier };
   } catch (error) {
     store.close();
