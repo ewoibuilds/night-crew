@@ -1,0 +1,14 @@
+# One heartbeat check. A stale heartbeat gets one restart per silent spell: the Watchdog kills the crew process it can
+# prove to be the heartbeat's own, and Restart= in night-crew.service brings it back. Still silent 10 minutes later, it
+# writes the crew-down record and never kills again.
+[Unit]
+Description=Night Crew Watchdog check
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/night-crew
+EnvironmentFile=-%h/.config/night-crew/env
+ExecStart=%h/.local/bin/node --disable-warning=ExperimentalWarning dist/src/main.js watchdog
+MemoryMax=256M
+TimeoutStartSec=60s
+NoNewPrivileges=yes

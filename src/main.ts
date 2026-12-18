@@ -1,14 +1,19 @@
 #!/usr/bin/env -S node --disable-warning=ExperimentalWarning
 import { resolve } from "node:path";
-import { watchHeartbeat } from "./agents/watchdog.js";
+import { runWatchdog } from "./agents/watchdog.js";
 import { checkConfig } from "./config/env.js";
 import { DEFAULT_LIMITS } from "./config/limits.js";
 import { disableTelemetry } from "./config/telemetry.js";
 import { stateFiles } from "./crew.js";
 import { examine } from "./doctor/doctor.js";
 import { STOP_EXIT_CODES } from "./domain/stop-reasons.js";
+import { ownProcess, readBootId } from "./process/identity.js";
+import { nightToResume } from "./process/night-open.js";
+import { linuxProcTable } from "./process/proc-table.js";
+import { createMask } from "./runlog/mask.js";
 import { verifyLog } from "./runlog/verify.js";
 import { systemClock } from "./util/clock.js";
+import { safePath } from "./util/safe-path.js";
 
 const STATE_FOLDER = resolve("state");
 const RUNS_FOLDER = resolve("runs");
@@ -43,13 +48,41 @@ function checkLog(): number {
   return problems.length === 0 ? 0 : PROBLEM_FOUND;
 }
 
+/** `watchdog` checks the heartbeat from a timer. `watchdog --down` runs once when the crew unit failed for good. */
 async function watchdog(): Promise<number> {
-  const health = await watchHeartbeat(stateFiles(STATE_FOLDER).heartbeat, DEFAULT_LIMITS.heartbeatMs, systemClock);
-  print([`Heartbeat: ${health}`]);
-  return health === "alive" ? 0 : PROBLEM_FOUND;
+  const files = stateFiles(STATE_FOLDER);
+  const outcome = await runWatchdog(
+    {
+      files: { heartbeat: files.heartbeat, lock: files.lock, spell: safePath(STATE_FOLDER, "watchdog.json"), runsFolder: RUNS_FOLDER },
+      clock: systemClock,
+      bootId: readBootId(),
+      table: linuxProcTable,
+      self: ownProcess(),
+      kill: (pid) => process.kill(pid, "SIGKILL"),
+      mask: createMask(checkConfig(process.env).secrets),
+      heartbeatMs: DEFAULT_LIMITS.heartbeatMs,
+      journal: (line) => process.stderr.write(`${line}\n`),
+    },
+    process.argv[3] === "--down" ? "down" : "timer",
+  );
+  print(outcome.lines);
+  return outcome.exitCode;
 }
 
-const COMMANDS: Readonly<Record<string, () => number | Promise<number>>> = { run, doctor, "verify-log": checkLog, watchdog };
+/** Exits 0 only when a reboot should start the crew again. */
+function nightOpen(): number {
+  const { resume, why } = nightToResume(stateFiles(STATE_FOLDER).database);
+  print([why]);
+  return resume ? 0 : PROBLEM_FOUND;
+}
+
+const COMMANDS: Readonly<Record<string, () => number | Promise<number>>> = {
+  run,
+  doctor,
+  "verify-log": checkLog,
+  watchdog,
+  "night-open": nightOpen,
+};
 
 disableTelemetry();
 const name = process.argv[2] ?? "";

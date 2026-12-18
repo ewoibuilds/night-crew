@@ -1,0 +1,15 @@
+# Run by OnFailure= of night-crew.service, once the crew has failed for good. It never kills. It writes the crew-down
+# record unless the crew closed the night itself (crash_loop, circuit_open and fatal write their own report).
+[Unit]
+Description=Night Crew: crew-down record
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/night-crew
+EnvironmentFile=-%h/.config/night-crew/env
+ExecStart=%h/.local/bin/node --disable-warning=ExperimentalWarning dist/src/main.js watchdog --down
+# When even this cannot run (for example no Node at ~/.local/bin/node), the journal still gets a critical line.
+ExecStopPost=/bin/sh -c 'test "$$SERVICE_RESULT" = success || echo "CRITICAL Night Crew is down and its crew-down record could not be written ($$SERVICE_RESULT $$EXIT_CODE $$EXIT_STATUS). Check %h/.local/bin/node." >&2'
+MemoryMax=256M
+TimeoutStartSec=120s
+NoNewPrivileges=yes

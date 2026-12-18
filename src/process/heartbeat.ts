@@ -35,9 +35,13 @@ export class Heartbeat {
   }
 }
 
+export function readBeat(file: string): Beat | undefined {
+  return existsSync(file) ? (JSON.parse(readFileSync(file, "utf8")) as Beat) : undefined;
+}
+
 /** The monotonic clock counts from boot and is shared by all processes, so ages compare within one boot. */
 export function checkHeartbeat(file: string, bootId: string, monoMs: number, maxAgeMs: number): HeartbeatHealth {
-  if (!existsSync(file)) return "missing";
-  const beat = JSON.parse(readFileSync(file, "utf8")) as Beat;
+  const beat = readBeat(file);
+  if (beat === undefined) return "missing";
   return beat.bootId === bootId && monoMs - beat.monoMs <= maxAgeMs ? "alive" : "stale";
 }
