@@ -6,6 +6,7 @@ import type { TestContext } from "node:test";
 import { promisify } from "node:util";
 import { FakeHttp, sendJson, TEST_TOKEN, type Recorded } from "../support/fake-http.js";
 import { tempFolder } from "../support/files.js";
+import { GIT } from "../support/git.js";
 
 const run = promisify(execFile);
 
@@ -32,7 +33,7 @@ export const gitEnv = (): Record<string, string> => ({
 });
 
 export async function git(cwd: string, ...args: string[]): Promise<string> {
-  const { stdout } = await run("git", ["-c", "core.hooksPath=/dev/null", ...args], { cwd, env: gitEnv() });
+  const { stdout } = await run(GIT, ["-c", "core.hooksPath=/dev/null", ...args], { cwd, env: gitEnv() });
   return stdout.trim();
 }
 
@@ -230,7 +231,7 @@ export class FakeGitHub {
       response.end(`Permission to ${REPO}.git denied.\n`);
       return;
     }
-    const child = spawn("git", ["http-backend"], {
+    const child = spawn(GIT, ["http-backend"], {
       env: {
         ...gitEnv(),
         GIT_PROJECT_ROOT: this.root,

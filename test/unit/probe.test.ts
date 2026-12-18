@@ -7,8 +7,9 @@ import { FakeSlack } from "../fakes/slack-server.js";
 import { FakeSonar, PROJECT } from "../fakes/sonar-server.js";
 import { ManualClock } from "../support/clock.js";
 import { TEST_TOKEN } from "../support/fake-http.js";
+import { GIT, recordingGit } from "../support/git.js";
 
-async function setUp(t: TestContext, githubToken = TEST_TOKEN) {
+async function setUp(t: TestContext, githubToken = TEST_TOKEN, gitProgram = GIT) {
   const sonar = await FakeSonar.start(t);
   const github = await FakeGitHub.start(t);
   const slack = await FakeSlack.start(t);
@@ -16,7 +17,7 @@ async function setUp(t: TestContext, githubToken = TEST_TOKEN) {
     new Probe({
       settings: {
         sonar: { url: sonar.origin, project: PROJECT, token: TEST_TOKEN },
-        github: { repo: REPO, token: githubToken, mainBranch: MAIN, apiOrigin: github.origin, gitOrigin: github.origin, allowPlainHttp: true },
+        github: { repo: REPO, token: githubToken, mainBranch: MAIN, git: gitProgram, apiOrigin: github.origin, gitOrigin: github.origin, allowPlainHttp: true },
         slack: { webhooks: slack.webhooks(), allowPlainHttp: true, timeoutMs: 2_000 },
       },
       clock: new ManualClock(),
@@ -73,6 +74,22 @@ for (const [name, change, check] of [
     assert.match(lines.at(-1) ?? "", new RegExp(`^FAILED: 1 of 9 checks: ${check}\\.$`, "u"));
   });
 }
+
+test("the probe runs the configured git, by the path NIGHTCREW_GIT names, for every git step", async (t) => {
+  const recording = recordingGit(t);
+  const { probe, refs } = await setUp(t, TEST_TOKEN, recording.path);
+  const before = await refs();
+  const { lines, exitCode } = await probe().run();
+  assert.equal(exitCode, 0, lines.join("\n"));
+  assert.match(line(lines, "Receive-pack"), /^OK/u);
+  const calls = recording.calls();
+  assert.equal(calls.length, 3, calls.join("\n"));
+  for (const call of calls) assert.ok(call.startsWith(`${recording.path} `), call);
+  assert.match(calls[0] ?? "", / init -q$/u);
+  assert.match(calls[1] ?? "", / commit -q --allow-empty -m probe$/u);
+  assert.match(calls[2] ?? "", / push --dry-run --porcelain /u);
+  assert.equal(await refs(), before);
+});
 
 test("a token that git may not push with fails the receive-pack check, and nothing is pushed", async (t) => {
   const { probe, refs } = await setUp(t, READ_ONLY_TOKEN);

@@ -1,5 +1,10 @@
+import { accessSync, constants, statSync, type Stats } from "node:fs";
+import { isAbsolute } from "node:path";
 import { ROUTES, type RouteName } from "../notify/routes.js";
 import type { Webhooks } from "../notify/slack.js";
+
+/** The git program the crew runs when NIGHTCREW_GIT is not set. Git is never looked up through PATH. */
+export const DEFAULT_GIT = "/usr/bin/git";
 
 interface Rule {
   readonly name: string;
@@ -9,6 +14,29 @@ interface Rule {
   readonly shape?: RegExp;
   /** Hidden in every log and report line. */
   readonly secret: boolean;
+  /** The value used when the setting is not set. It is checked like a value that is set. */
+  readonly fallback?: string;
+  /** A further check of a value of the right form. Returns a reason, never the value. */
+  readonly check?: (value: string) => string | undefined;
+}
+
+/** An absolute path to an existing regular file that this process may run. */
+function executableProblem(path: string): string | undefined {
+  if (!isAbsolute(path)) return "must be an absolute path";
+  let found: Stats | undefined;
+  try {
+    found = statSync(path, { throwIfNoEntry: false });
+  } catch {
+    return "names no file that can be reached";
+  }
+  if (found === undefined) return "names no file";
+  if (!found.isFile()) return "is not a file";
+  try {
+    accessSync(path, constants.X_OK);
+  } catch {
+    return "is not executable";
+  }
+  return undefined;
 }
 
 const plainSetting = (name: string, shape: RegExp): Rule => ({ name, required: true, minLength: 1, shape, secret: false });
@@ -30,11 +58,14 @@ const RULES: readonly Rule[] = [
   plainSetting("NIGHTCREW_GITHUB_REPO", /^[\w.-]+\/[\w.-]+$/),
   token("NIGHTCREW_GITHUB_TOKEN"),
   plainSetting("NIGHTCREW_MAIN_BRANCH", /^[\w][\w./-]*$/),
+  { name: "NIGHTCREW_GIT", required: false, minLength: 1, secret: false, fallback: DEFAULT_GIT, check: executableProblem },
   ...(Object.keys(ROUTES) as RouteName[]).map(webhook),
 ];
 
+/** Must be set, because nothing stands in for them. */
 export const REQUIRED_VARIABLES: readonly string[] = RULES.filter(({ required }) => required).map(({ name }) => name);
-export const OPTIONAL_VARIABLES: readonly string[] = RULES.filter(({ required }) => !required).map(({ name }) => name);
+/** May be left out, and then nothing is used. */
+export const OPTIONAL_VARIABLES: readonly string[] = RULES.filter(({ required, fallback }) => !required && fallback === undefined).map(({ name }) => name);
 
 const PLACEHOLDER = /changeme/i;
 
@@ -49,11 +80,13 @@ function problemWith(rule: Rule, value: string): string | undefined {
   if (value === "") return rule.required ? "is missing" : undefined;
   if (PLACEHOLDER.test(value)) return "is still the placeholder from .env.example";
   if (value.length < rule.minLength) return `is too short, ${rule.minLength} characters or more are needed`;
-  return rule.shape === undefined || rule.shape.test(value) ? undefined : "does not have the expected form";
+  if (rule.shape !== undefined && !rule.shape.test(value)) return "does not have the expected form";
+  return rule.check?.(value);
 }
 
+/** Every setting with the value the crew uses: a setting that is not set takes its fallback, if it has one. */
 export function checkConfig(env: NodeJS.ProcessEnv): ConfigCheck {
-  const values = RULES.map((rule) => ({ rule, value: env[rule.name]?.trim() ?? "" }));
+  const values = RULES.map((rule) => ({ rule, value: (env[rule.name]?.trim() ?? "") || (rule.fallback ?? "") }));
   const problems = values.flatMap(({ rule, value }) => {
     const problem = problemWith(rule, value);
     return problem === undefined ? [] : [`${rule.name} ${problem}`];

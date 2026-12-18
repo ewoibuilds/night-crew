@@ -82,7 +82,7 @@ async function probe(): Promise<number> {
   const { lines, exitCode } = await new Probe({
     settings: {
       sonar: { url: setting("NIGHTCREW_SONAR_URL"), project: setting("NIGHTCREW_SONAR_PROJECT"), token: setting("NIGHTCREW_SONAR_TOKEN") },
-      github: { repo: setting("NIGHTCREW_GITHUB_REPO"), token: setting("NIGHTCREW_GITHUB_TOKEN"), mainBranch: setting("NIGHTCREW_MAIN_BRANCH") },
+      github: { repo: setting("NIGHTCREW_GITHUB_REPO"), token: setting("NIGHTCREW_GITHUB_TOKEN"), mainBranch: setting("NIGHTCREW_MAIN_BRANCH"), git: setting("NIGHTCREW_GIT") },
       slack: { webhooks: slackWebhooks(process.env) },
     },
     clock: systemClock,

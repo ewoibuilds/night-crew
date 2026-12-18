@@ -48,9 +48,10 @@ interface GitResult {
   readonly stderr: string;
 }
 
-function runGit(args: readonly string[], cwd: string, env: Readonly<Record<string, string>>, signal: AbortSignal): Promise<GitResult> {
+/** `git` is NIGHTCREW_GIT, an absolute path. */
+function runGit(git: string, args: readonly string[], cwd: string, env: Readonly<Record<string, string>>, signal: AbortSignal): Promise<GitResult> {
   return new Promise((resolve, reject) => {
-    const child = spawn("git", [...args], { cwd, env: { ...env }, timeout: GIT_TIMEOUT_MS, signal, stdio: ["ignore", "ignore", "pipe"] });
+    const child = spawn(git, [...args], { cwd, env: { ...env }, timeout: GIT_TIMEOUT_MS, signal, stdio: ["ignore", "ignore", "pipe"] });
     let stderr = "";
     child.stderr.on("data", (chunk: Buffer) => (stderr += chunk.toString("utf8")));
     child.on("error", reject);
@@ -146,11 +147,11 @@ export class Probe {
     try {
       const { signal } = this.options;
       for (const args of [["init", "-q"], [...identity, "commit", "-q", "--allow-empty", "-m", "probe"]]) {
-        const made = await runGit(args, folder, quietEnv, signal);
+        const made = await runGit(github.git, args, folder, quietEnv, signal);
         if (made.exitCode !== 0) return this.failed(`the throwaway repository could not be made: ${this.options.mask(made.stderr.trim())}`);
       }
       const branch = `nightcrew/probe-${randomBytes(4).toString("hex")}`;
-      const pushed = await runGit([...config, "push", "--dry-run", "--porcelain", url, `HEAD:refs/heads/${branch}`], folder, env, signal);
+      const pushed = await runGit(github.git, [...config, "push", "--dry-run", "--porcelain", url, `HEAD:refs/heads/${branch}`], folder, env, signal);
       if (pushed.exitCode === 0) return `git may push to ${github.repo} (dry run to ${branch}, nothing sent)`;
       const refused = gitRefusal(github, pushed.stderr, "git push --dry-run");
       if (refused !== undefined) return this.failed(refused.message);

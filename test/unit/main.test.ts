@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
-import { checkConfig, OPTIONAL_VARIABLES, REQUIRED_VARIABLES } from "../../src/config/env.js";
+import { checkConfig, DEFAULT_GIT, OPTIONAL_VARIABLES, REQUIRED_VARIABLES } from "../../src/config/env.js";
 import { diagnose } from "../../src/doctor/doctor.js";
 import { judgeMachine, nodeIsSupported, type MachineFacts } from "../../src/doctor/machine.js";
 import { tempFolder } from "../support/files.js";
@@ -43,6 +44,7 @@ test("the required variables are the ones in .env.example, whose values are all 
   const refused = checkConfig(example).problems.map((problem) => problem.split(" ")[0]);
   assert.deepEqual(refused, REQUIRED_VARIABLES.filter((name) => !REAL_IN_EXAMPLE.has(name)));
   for (const name of OPTIONAL_VARIABLES) assert.ok(!(name in example), `${name} is left out of .env.example`);
+  assert.equal(example["NIGHTCREW_GIT"], DEFAULT_GIT);
   assert.deepEqual(REQUIRED_VARIABLES.filter((name) => name.startsWith("SLACK")), ["SLACK_WEBHOOK_CRITICAL", "SLACK_WEBHOOK_REPORT"]);
 });
 
@@ -68,6 +70,37 @@ test("missing, short, malformed and shared values are refused by name, without t
   assert.ok(!text.includes("tiny-value"));
   assert.ok(!text.includes("hooks.slack.com"));
 });
+
+test("NIGHTCREW_GIT is /usr/bin/git when left out, and only an absolute path to an executable file is taken", (t) => {
+  assert.equal(checkConfig(VALID).config["NIGHTCREW_GIT"], DEFAULT_GIT);
+  assert.equal(checkConfig({ ...VALID, NIGHTCREW_GIT: "  " }).config["NIGHTCREW_GIT"], DEFAULT_GIT);
+  assert.deepEqual(checkConfig({ ...VALID, NIGHTCREW_GIT: DEFAULT_GIT }).problems, []);
+  const folder = tempFolder(t, "git-setting");
+  const plain = join(folder, "plain-file");
+  writeFileSync(plain, "#!/bin/sh\n");
+  chmodSync(plain, 0o644);
+  const directory = join(folder, "a-directory");
+  mkdirSync(directory);
+  for (const [value, reason] of [
+    ["git", "must be an absolute path"],
+    ["usr/bin/git", "must be an absolute path"],
+    [join(folder, "no-such-git"), "names no file"],
+    [plain, "is not executable"],
+    [directory, "is not a file"],
+  ] as const) {
+    const { problems } = checkConfig({ ...VALID, NIGHTCREW_GIT: value });
+    assert.deepEqual(problems, [`NIGHTCREW_GIT ${reason}`], value);
+    assert.ok(!problems.join("\n").includes(folder), "the value is never shown");
+  }
+});
+
+for (const command of ["run", "probe"]) {
+  test(`${command} refuses to start when NIGHTCREW_GIT is not an absolute path`, (t) => {
+    const { status, stdout } = main(t, [command], { ...VALID, NIGHTCREW_GIT: "git" });
+    assert.equal(status, 2);
+    assert.match(stdout, /Fix these environment variables first:\n {2}NIGHTCREW_GIT must be an absolute path\n$/u);
+  });
+}
 
 test("run refuses to start without its configuration", (t) => {
   const { status, stdout } = main(t, ["run"]);

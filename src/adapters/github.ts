@@ -1,3 +1,4 @@
+import { isAbsolute } from "node:path";
 import type { Mask } from "../runlog/mask.js";
 import type { Clock } from "../util/clock.js";
 import { limitText } from "../util/limit-text.js";
@@ -29,6 +30,8 @@ export interface GitHubSettings extends GitRemote {
   readonly token: string;
   /** NIGHTCREW_MAIN_BRANCH. A setting, never read from GitHub. */
   readonly mainBranch: string;
+  /** NIGHTCREW_GIT: the absolute path of the git program. Git is never looked up through PATH. */
+  readonly git: string;
   readonly apiOrigin?: string;
 }
 
@@ -138,6 +141,7 @@ export class GitHub implements CodeHost {
     const local = [settings.apiOrigin, settings.gitOrigin].every((origin) => origin === undefined || /^http:\/\/127\.0\.0\.1:\d+$/u.test(origin));
     if (custom && !(settings.allowPlainHttp === true && local)) throw new Error("GitHub is only reached at api.github.com and github.com.");
     if (!/^[\w.-]+\/[\w.-]+$/u.test(settings.repo)) throw new Error("The GitHub repository must be owner/name.");
+    if (!isAbsolute(settings.git)) throw new Error("git is only run by its absolute path (NIGHTCREW_GIT).");
     this.repoPath = `/repos/${settings.repo}`;
     this.http = new HttpClient({
       origin: settings.apiOrigin ?? GITHUB_API,
@@ -178,7 +182,7 @@ export class GitHub implements CodeHost {
     const { settings } = this.options;
     const { url, config, env } = gitRemoteInvocation(settings, settings.token);
     const outcome = await context.run({
-      command: "git",
+      command: settings.git,
       args: [...config, "-c", `nightcrew.attempt=${context.attemptId}`, "push", "--porcelain", url, `${sha}:refs/heads/${branch}`],
       env,
       timeoutMs: PUSH_TIMEOUT_MS,

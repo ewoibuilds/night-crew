@@ -11,6 +11,7 @@ import { createMask } from "../../src/runlog/mask.js";
 import { FakeGitHub, git, MAIN, OWNER, READ_ONLY_TOKEN, REPO } from "../fakes/github-server.js";
 import { ManualClock } from "../support/clock.js";
 import { TEST_TOKEN } from "../support/fake-http.js";
+import { GIT, recordingGit } from "../support/git.js";
 import { CODE_HOST_RULES, type CodeHostCase } from "./code-host.js";
 
 const BRANCH = "nightcrew/key/attempt-1";
@@ -39,12 +40,12 @@ interface Setup {
   readonly clock: ManualClock;
 }
 
-async function setUp(t: TestContext, token = TEST_TOKEN): Promise<Setup> {
+async function setUp(t: TestContext, token = TEST_TOKEN, gitProgram = GIT): Promise<Setup> {
   const fake = await FakeGitHub.start(t);
   const clock = new ManualClock();
   const commands: AttemptCommand[] = [];
   const host = new GitHub({
-    settings: { repo: REPO, token, mainBranch: MAIN, apiOrigin: fake.origin, gitOrigin: fake.origin, allowPlainHttp: true },
+    settings: { repo: REPO, token, mainBranch: MAIN, git: gitProgram, apiOrigin: fake.origin, gitOrigin: fake.origin, allowPlainHttp: true },
     clock,
     signal: new AbortController().signal,
     mask: createMask(),
@@ -89,7 +90,7 @@ test("a push goes to the branch through git, with no hook, no other helper and n
 
   const [push] = commands;
   assert.equal(commands.length, 1);
-  assert.equal(push?.command, "git");
+  assert.equal(push?.command, GIT);
   const args = push?.args ?? [];
   for (const setting of ["core.hooksPath=/dev/null", "credential.helper=", "http.followRedirects=false", "protocol.allow=never"]) {
     assert.ok(args.includes(setting), setting);
@@ -105,13 +106,33 @@ test("a push goes to the branch through git, with no hook, no other helper and n
   assert.ok(fake.http.requests.some(({ url, headers }) => url.endsWith("/git-receive-pack") && headers.authorization?.startsWith("Basic ")));
 });
 
+test("a push runs the configured git, by the path NIGHTCREW_GIT names", async (t) => {
+  const recording = recordingGit(t);
+  const { fake, host, context, commands } = await setUp(t, TEST_TOKEN, recording.path);
+  const sha = await fake.commit("the candidate");
+  await host.push({ context, branch: BRANCH, sha });
+  assert.deepEqual(commands.map(({ command }) => command), [recording.path], "the command runner was given the configured path");
+  const calls = recording.calls();
+  assert.equal(calls.length, 1);
+  assert.ok(calls[0]?.startsWith(`${recording.path} `), calls[0]);
+  assert.match(calls[0] ?? "", / push --porcelain /u);
+  assert.equal(await fake.head(BRANCH), sha);
+});
+
+test("a git that is not named by an absolute path is refused before anything runs", () => {
+  const options = { clock: new ManualClock(), signal: new AbortController().signal, mask: createMask() };
+  for (const git of ["git", "./git", "bin/git", ""]) {
+    assert.throws(() => new GitHub({ ...options, settings: { repo: REPO, token: TEST_TOKEN, mainBranch: MAIN, git } }), /absolute path \(NIGHTCREW_GIT\)/u, git);
+  }
+});
+
 test("the credential helper gives a username and the token only for get, and only from the environment", async () => {
   const { config, env } = gitRemoteInvocation({ repo: REPO }, TEST_TOKEN);
   const helper = config.find((setting) => setting.startsWith("credential.helper=!"))?.slice("credential.helper=!".length) ?? "";
   assert.ok(!helper.includes(TEST_TOKEN));
   const runHelper = (action: string): Promise<string> =>
     new Promise((resolve) => {
-      const child = spawn("sh", ["-c", `${helper} "$@"`, "helper", action], { env: { ...env } });
+      const child = spawn("/bin/sh", ["-c", `${helper} "$@"`, "helper", action], { env: { ...env } });
       let out = "";
       child.stdout.on("data", (chunk: Buffer) => (out += chunk.toString("utf8")));
       child.stdin.end("protocol=https\nhost=github.com\n\n");
@@ -131,7 +152,7 @@ for (const [name, token] of [
     const sha = await fake.commit("the candidate");
     // The REST read of the branch head works with the right token; git is given the other one.
     const pushing = new GitHub({
-      settings: { repo: REPO, token, mainBranch: MAIN, apiOrigin: fake.origin, gitOrigin: fake.origin, allowPlainHttp: true },
+      settings: { repo: REPO, token, mainBranch: MAIN, git: GIT, apiOrigin: fake.origin, gitOrigin: fake.origin, allowPlainHttp: true },
       clock: new ManualClock(),
       signal: new AbortController().signal,
       mask: createMask(),
@@ -152,7 +173,7 @@ for (const [status, token] of [
   test(`a REST ${status} is a credential error after one request`, async (t) => {
     const { fake } = await setUp(t);
     const host = new GitHub({
-      settings: { repo: REPO, token, mainBranch: MAIN, apiOrigin: fake.origin, gitOrigin: fake.origin, allowPlainHttp: true },
+      settings: { repo: REPO, token, mainBranch: MAIN, git: GIT, apiOrigin: fake.origin, gitOrigin: fake.origin, allowPlainHttp: true },
       clock: new ManualClock(),
       signal: new AbortController().signal,
       mask: createMask(),
@@ -225,7 +246,7 @@ test("opening a pull request that already exists finds the existing one", async 
 
 test("GitHub is reached only at its own hosts", () => {
   const options = { clock: new ManualClock(), signal: new AbortController().signal, mask: createMask() };
-  const settings = { repo: REPO, token: TEST_TOKEN, mainBranch: MAIN };
+  const settings = { repo: REPO, token: TEST_TOKEN, mainBranch: MAIN, git: GIT };
   assert.throws(() => new GitHub({ ...options, settings: { ...settings, apiOrigin: "https://evil.example" } }), /only reached/);
   assert.throws(() => new GitHub({ ...options, settings: { ...settings, apiOrigin: "http://evil.example:80", allowPlainHttp: true } }), /only reached/);
   assert.equal(new GitHub({ ...options, settings }).http.origin, "https://api.github.com");
