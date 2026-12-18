@@ -23,7 +23,23 @@ export async function countOpenIssues(services: CrewServices): Promise<number | 
 }
 
 const isAnalysis = (value: AnalysedIssues): boolean =>
-  typeof value?.commit === "string" && value.commit !== "" && Array.isArray(value.issues) && value.issues.every(isIssue);
+  typeof value?.commit === "string" &&
+  value.commit !== "" &&
+  Array.isArray(value.issues) &&
+  value.issues.every(isIssue) &&
+  Number.isInteger(value.skipped) &&
+  value.skipped >= 0;
+
+/** Issues without a line cannot be given to the Fixer. They are left out, and the log says how many. */
+function recordSkipped({ journal }: CrewServices, { commit, skipped }: AnalysedIssues): void {
+  if (skipped === 0) return;
+  journal.write({
+    agent: "scout",
+    event: "scout.skipped",
+    result: `${skipped} open issue(s) without a line were left out`,
+    data: { analysed: commit, skipped },
+  });
+}
 
 function readIssues(services: CrewServices): Promise<AnalysedIssues> {
   return askAdapter(services, { what: "the open issues", call: () => services.adapters.issues.openIssues(), accept: isAnalysis });
@@ -76,7 +92,10 @@ export async function scout(services: CrewServices, startedAt: string): Promise<
     let facts: IssueFacts[] | undefined;
     if (found.commit === head) facts = await onHead(services, found.issues);
     else if (adapters.clock.now().getTime() >= deadline) facts = await unchangedSince(services, found, head);
-    if (facts !== undefined) return { issues: facts, openIssues: await countOpenIssues(services) };
+    if (facts !== undefined) {
+      recordSkipped(services, found);
+      return { issues: facts, openIssues: await countOpenIssues(services) };
+    }
     if (!waiting) {
       const data = { analysed: found.commit, head, until: new Date(deadline).toISOString() };
       journal.write({ agent: "scout", event: "scout.waiting", result: "SonarQube has not analysed main's head yet", data });

@@ -35,12 +35,11 @@ export async function verify(run: JobRun): Promise<StepResult> {
   return failedAttempt(attempt.id, "the tests failed", [{ source: "tests", text: output }]);
 }
 
+/** The push started the analysis in the fork's CI. This only waits for its result. */
 export async function analyse(run: JobRun): Promise<StepResult> {
   const { attempt, services } = run;
   if (run.attemptIsOver) return skipped(attempt.detail);
-  const { candidateSha } = run;
-  await services.adapters.gate.analyse(run.context("verifier", "analyse"), candidateSha);
-  const { verdict, reading } = await waitForGate(services, candidateSha);
+  const { verdict, reading } = await waitForGate(services, run.gateTarget);
   if (verdict === "ok") return passed("the gate is OK for the candidate");
   if (verdict === "unavailable") return parked("gate_unavailable", "there is no complete analysis of the candidate");
   const status = reading?.status ?? "unknown";
@@ -48,8 +47,8 @@ export async function analyse(run: JobRun): Promise<StepResult> {
   return failedAttempt(attempt.id, `the gate is ${status}`, texts.map((text) => ({ source: "sonarqube", text })));
 }
 
-export async function gate({ candidateSha, services }: JobRun): Promise<StepResult> {
-  const { verdict, reading } = await waitForGate(services, candidateSha);
+export async function gate({ gateTarget, services }: JobRun): Promise<StepResult> {
+  const { verdict, reading } = await waitForGate(services, gateTarget);
   if (verdict === "ok") return passed("the gate is still OK for the candidate");
   if (verdict === "unavailable") return parked("gate_unavailable", "there is no complete analysis of the candidate");
   return parked("gate_not_ok", `the gate is now ${reading?.status ?? "unknown"}`);

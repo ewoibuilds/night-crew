@@ -137,3 +137,15 @@ test("a stop asked while the scout waits for an answer ends the night as an oper
   assert.ok(Date.parse(String(stopped?.time)) - Date.parse(String(start?.time)) < 10 * MINUTE, "well before the window ends");
   assert.deepEqual(night.events("crew.stop").map(({ data }) => data?.["exit"]), [0]);
 });
+
+test("issues without a line are left out, and the log says how many", async (t) => {
+  const night = TestNight.with(t, { 1: {} });
+  const { issues } = night.adapters;
+  const openIssues: typeof issues.openIssues = async () => ({ ...(await issues.openIssues()), skipped: 3 });
+  night.adapters = { ...night.adapters, issues: { ...issues, openIssues } };
+  assert.equal(await night.run(), "window_closed");
+  const skipped = night.events("scout.skipped");
+  assert.ok(skipped.length > 0);
+  assert.ok(skipped.every(({ data }) => data?.["skipped"] === 3));
+  assert.deepEqual(night.jobs().map(({ state }) => state), ["MERGED"]);
+});

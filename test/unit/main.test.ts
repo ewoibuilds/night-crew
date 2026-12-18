@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
-import { checkConfig, REQUIRED_VARIABLES } from "../../src/config/env.js";
+import { checkConfig, DEFAULT_GIT, OPTIONAL_VARIABLES, REQUIRED_VARIABLES } from "../../src/config/env.js";
 import { diagnose } from "../../src/doctor/doctor.js";
 import { judgeMachine, nodeIsSupported, type MachineFacts } from "../../src/doctor/machine.js";
 import { tempFolder } from "../support/files.js";
@@ -11,10 +12,17 @@ import { tempFolder } from "../support/files.js";
 const MAIN = fileURLToPath(new URL("../../src/main.js", import.meta.url));
 const EXAMPLE = fileURLToPath(new URL("../../../.env.example", import.meta.url));
 
+/** Built from parts, so that no Slack webhook appears in the source. */
+const webhook = (name: string): string => ["https://hooks.", "slack.com/services/", "test-only/", name.toLowerCase()].join("");
+
+/** Plain settings whose value in .env.example is a real one. */
+const REAL_IN_EXAMPLE = new Set(["NIGHTCREW_SONAR_URL", "NIGHTCREW_MAIN_BRANCH"]);
+
 const VALID: Readonly<Record<string, string>> = Object.fromEntries(
   REQUIRED_VARIABLES.map((name) => {
-    if (name.startsWith("SLACK")) return [name, `https://example.invalid/hooks/${name.toLowerCase()}`];
+    if (name.startsWith("SLACK")) return [name, webhook(name)];
     if (name === "NIGHTCREW_SONAR_URL") return [name, "https://sonarcloud.io"];
+    if (name === "NIGHTCREW_MAIN_BRANCH") return [name, "master"];
     if (name === "NIGHTCREW_GITHUB_REPO") return [name, "owner/library"];
     return [name, `value-of-${name.toLowerCase()}`];
   }),
@@ -34,7 +42,10 @@ test("the required variables are the ones in .env.example, whose values are all 
   const example = Object.fromEntries(pairs.map(([name = "", value = ""]) => [name, value]));
   for (const name of REQUIRED_VARIABLES) assert.ok(name in example, name);
   const refused = checkConfig(example).problems.map((problem) => problem.split(" ")[0]);
-  assert.deepEqual(refused, REQUIRED_VARIABLES.filter((name) => name !== "NIGHTCREW_SONAR_URL"));
+  assert.deepEqual(refused, REQUIRED_VARIABLES.filter((name) => !REAL_IN_EXAMPLE.has(name)));
+  for (const name of OPTIONAL_VARIABLES) assert.ok(!(name in example), `${name} is left out of .env.example`);
+  assert.equal(example["NIGHTCREW_GIT"], DEFAULT_GIT);
+  assert.deepEqual(REQUIRED_VARIABLES.filter((name) => name.startsWith("SLACK")), ["SLACK_WEBHOOK_CRITICAL", "SLACK_WEBHOOK_REPORT"]);
 });
 
 test("missing, short, malformed and shared values are refused by name, without the value", () => {
@@ -44,15 +55,52 @@ test("missing, short, malformed and shared values are refused by name, without t
     NIGHTCREW_SONAR_TOKEN: "tiny-value",
     NIGHTCREW_GITHUB_REPO: "no-slash",
     NIGHTCREW_SONAR_ORG: "",
-    SLACK_WEBHOOK_COST: VALID["SLACK_WEBHOOK_ERRORS"],
+    SLACK_WEBHOOK_REPORT: VALID["SLACK_WEBHOOK_CRITICAL"],
+    SLACK_WEBHOOK_COST: "https://example.invalid/hooks/not-a-slack-webhook-at-all",
+    SLACK_WEBHOOK_SECURITY: VALID["SLACK_WEBHOOK_CRITICAL"],
   });
   const text = problems.join("\n");
   assert.match(text, /NIGHTCREW_SONAR_TOKEN is too short/);
   assert.match(text, /NIGHTCREW_GITHUB_REPO does not have the expected form/);
   assert.match(text, /NIGHTCREW_SONAR_ORG is missing/);
-  assert.match(text, /SLACK_WEBHOOK_COST has the same value as SLACK_WEBHOOK_ERRORS/);
+  assert.match(text, /SLACK_WEBHOOK_REPORT has the same value as SLACK_WEBHOOK_CRITICAL/);
+  assert.match(text, /SLACK_WEBHOOK_COST does not have the expected form/);
+  assert.match(text, /SLACK_WEBHOOK_SECURITY has the same value as SLACK_WEBHOOK_CRITICAL/);
+  assert.ok(!/SLACK_WEBHOOK_(ERRORS|ACTIVITY)/u.test(text), "an inactive route that is not set is no problem");
   assert.ok(!text.includes("tiny-value"));
+  assert.ok(!text.includes("hooks.slack.com"));
 });
+
+test("NIGHTCREW_GIT is /usr/bin/git when left out, and only an absolute path to an executable file is taken", (t) => {
+  assert.equal(checkConfig(VALID).config["NIGHTCREW_GIT"], DEFAULT_GIT);
+  assert.equal(checkConfig({ ...VALID, NIGHTCREW_GIT: "  " }).config["NIGHTCREW_GIT"], DEFAULT_GIT);
+  assert.deepEqual(checkConfig({ ...VALID, NIGHTCREW_GIT: DEFAULT_GIT }).problems, []);
+  const folder = tempFolder(t, "git-setting");
+  const plain = join(folder, "plain-file");
+  writeFileSync(plain, "#!/bin/sh\n");
+  chmodSync(plain, 0o644);
+  const directory = join(folder, "a-directory");
+  mkdirSync(directory);
+  for (const [value, reason] of [
+    ["git", "must be an absolute path"],
+    ["usr/bin/git", "must be an absolute path"],
+    [join(folder, "no-such-git"), "names no file"],
+    [plain, "is not executable"],
+    [directory, "is not a file"],
+  ] as const) {
+    const { problems } = checkConfig({ ...VALID, NIGHTCREW_GIT: value });
+    assert.deepEqual(problems, [`NIGHTCREW_GIT ${reason}`], value);
+    assert.ok(!problems.join("\n").includes(folder), "the value is never shown");
+  }
+});
+
+for (const command of ["run", "probe"]) {
+  test(`${command} refuses to start when NIGHTCREW_GIT is not an absolute path`, (t) => {
+    const { status, stdout } = main(t, [command], { ...VALID, NIGHTCREW_GIT: "git" });
+    assert.equal(status, 2);
+    assert.match(stdout, /Fix these environment variables first:\n {2}NIGHTCREW_GIT must be an absolute path\n$/u);
+  });
+}
 
 test("run refuses to start without its configuration", (t) => {
   const { status, stdout } = main(t, ["run"]);

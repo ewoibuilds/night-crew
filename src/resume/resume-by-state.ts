@@ -72,7 +72,7 @@ async function recheckGate(services: CrewServices, run: JobRun): Promise<void> {
     if (refusal !== undefined) await parkJob(services, job, refusal.reason, refusal.note);
     return;
   }
-  const { verdict, reading } = await waitForGate(services, run.candidateSha);
+  const { verdict, reading } = await waitForGate(services, run.gateTarget);
   if (verdict === "unavailable") await parkJob(services, job, "gate_unavailable", "there is no complete gate reading after the restart");
   if (verdict === "not_ok") await parkJob(services, job, "gate_not_ok", `the gate is now ${reading?.status ?? "unknown"}`);
 }

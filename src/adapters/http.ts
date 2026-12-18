@@ -1,0 +1,283 @@
+import { MASKED, type Mask } from "../runlog/mask.js";
+import type { Clock } from "../util/clock.js";
+import { limitText } from "../util/limit-text.js";
+import { CredentialError, NoAnswerError } from "./ask.js";
+
+export type Query = Readonly<Record<string, string | number | boolean | undefined>>;
+
+export interface HttpRequest {
+  readonly method?: "GET" | "POST" | "PUT";
+  /** Starts with `/`. It is always read against the client's own origin. */
+  readonly path: string;
+  readonly query?: Query;
+  readonly json?: unknown;
+  /** Statuses besides 2xx that the caller reads itself, such as 404 for something that does not exist. */
+  readonly accept?: readonly number[];
+  /** Named in error texts instead of the path, when the path is itself a secret, as a webhook's is. */
+  readonly label?: string;
+  readonly timeoutMs?: number;
+}
+
+export interface HttpAnswer {
+  readonly status: number;
+  readonly headers: Headers;
+  readonly text: string;
+}
+
+export interface Credential {
+  /** The setting that holds the token. Error texts name it, never its value. */
+  readonly variable: string;
+  readonly token: string;
+}
+
+export interface HttpClientOptions {
+  /** A scheme and a host, such as `https://api.github.com`. No request leaves it. */
+  readonly origin: string;
+  /** Names the service in error texts. */
+  readonly service: string;
+  /** Sent only as `Authorization: Bearer`. Without one, a refusal is no answer and never a credential error. */
+  readonly credential?: Credential;
+  readonly headers?: Readonly<Record<string, string>>;
+  readonly clock: Pick<Clock, "now" | "sleep">;
+  /** The crew's stop signal. */
+  readonly signal: AbortSignal;
+  readonly mask: Mask;
+  readonly timeoutMs?: number;
+  /** The longest wait for a rate limit or `Retry-After`. A longer one is no answer. */
+  readonly maxWaitMs?: number;
+  readonly maxBodyBytes?: number;
+  /** False returns a limited answer to the caller, which schedules its own retry. Slack's sender uses this. */
+  readonly waitForLimits?: boolean;
+}
+
+const SECOND = 1_000;
+export const API_TIMEOUT_MS = 30 * SECOND;
+export const MAX_WAIT_MS = 5 * 60 * SECOND;
+const MAX_BODY_BYTES = 5 * 1024 * 1024;
+const MAX_REDIRECTS = 3;
+const MAX_WAITS = 3;
+const ERROR_BODY_BYTES = 512;
+/** GitHub asks for at least a minute after a secondary rate limit that names no time. */
+const SECONDARY_LIMIT_WAIT_MS = 60 * SECOND;
+const REDIRECTS: ReadonlySet<number> = new Set([301, 302, 303, 307, 308]);
+
+export const isObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+export const isString = (value: unknown): value is string => typeof value === "string";
+
+export const isCount = (value: unknown): value is number => Number.isInteger(value) && (value as number) >= 0;
+
+export const arrayOf =
+  <T>(item: (value: unknown) => value is T) =>
+  (value: unknown): value is T[] =>
+    Array.isArray(value) && value.every(item);
+
+function describe(error: unknown): string {
+  if (!(error instanceof Error)) return String(error);
+  const cause = error.cause instanceof Error ? `: ${error.cause.message}` : "";
+  return `${error.message}${cause}`;
+}
+
+/**
+ * The one way the crew talks to an outside service. Every request has a timeout and stops with the crew, never
+ * leaves its origin, and turns anything it cannot read into `NoAnswerError`. A refused token is a `CredentialError`.
+ */
+export class HttpClient {
+  readonly origin: string;
+  private blockedUntil = 0;
+
+  constructor(private readonly options: HttpClientOptions) {
+    const url = new URL(options.origin);
+    if (url.origin !== options.origin.replace(/\/$/u, "")) throw new Error(`${options.service}: the origin must be a scheme and a host only.`);
+    this.origin = url.origin;
+  }
+
+  /** Hides the token wherever a service echoed it, and every secret the crew knows. */
+  mask(text: string): string {
+    const { credential, mask } = this.options;
+    const own = credential === undefined || credential.token === "" ? text : text.replaceAll(credential.token, MASKED);
+    return mask(own);
+  }
+
+  async request(request: HttpRequest): Promise<HttpAnswer> {
+    const method = request.method ?? "GET";
+    const label = request.label ?? request.path;
+    let url = this.urlOf(request);
+    let redirects = 0;
+    let waits = 0;
+    for (;;) {
+      await this.waitForReset(method, label);
+      const answer = await this.send(method, url, request, label);
+      if (REDIRECTS.has(answer.status)) {
+        redirects += 1;
+        url = this.redirectTarget(answer, url, method, label, redirects);
+        continue;
+      }
+      const pause = this.pauseFor(answer);
+      if (pause !== undefined) {
+        waits += 1;
+        const maxWaitMs = this.options.maxWaitMs ?? MAX_WAIT_MS;
+        if (pause > maxWaitMs) throw this.noAnswer(`${method} ${label} asked for a wait of ${Math.ceil(pause / SECOND)} s, longer than ${maxWaitMs / SECOND} s`);
+        if (waits > MAX_WAITS) throw this.noAnswer(`${method} ${label} was still limited after ${MAX_WAITS} waits`);
+        await this.options.clock.sleep(pause, this.options.signal);
+        continue;
+      }
+      this.noteRateLimit(answer.headers);
+      if ((answer.status >= 200 && answer.status < 300) || request.accept?.includes(answer.status) === true) return answer;
+      const { credential } = this.options;
+      if ((answer.status === 401 || answer.status === 403) && credential !== undefined) {
+        throw new CredentialError({ variable: credential.variable, host: new URL(this.origin).host, method, path: label, status: answer.status });
+      }
+      throw this.noAnswer(`${method} ${label} answered ${answer.status}: ${this.bodyText(answer.text)}`);
+    }
+  }
+
+  /** Parses a JSON answer and checks its shape. Anything else is no answer, never a guess. */
+  parse<T>(answer: HttpAnswer, isShape: (value: unknown) => value is T, what: string): T {
+    let value: unknown;
+    try {
+      value = JSON.parse(answer.text);
+    } catch {
+      throw this.noAnswer(`the answer about ${what} is not JSON: ${this.bodyText(answer.text)}`);
+    }
+    if (!isShape(value)) throw this.noAnswer(`the answer about ${what} does not have the expected shape: ${this.bodyText(answer.text)}`);
+    return value;
+  }
+
+  /** A GET whose answer must have the shape. A status in `accept` returns undefined. */
+  async getJson<T>(request: HttpRequest, isShape: (value: unknown) => value is T, what: string): Promise<T | undefined> {
+    const answer = await this.request(request);
+    if (answer.status < 200 || answer.status >= 300) return undefined;
+    return this.parse(answer, isShape, what);
+  }
+
+  noAnswer(text: string): NoAnswerError {
+    return new NoAnswerError(this.options.service, "unexplained", new Error(this.mask(text)));
+  }
+
+  private bodyText(text: string): string {
+    return limitText(this.mask(text).replace(/\s+/gu, " ").trim(), ERROR_BODY_BYTES);
+  }
+
+  private urlOf({ path, query }: HttpRequest): URL {
+    if (!path.startsWith("/") || path.startsWith("//")) throw new Error(`${this.options.service}: a request path must start with one /.`);
+    const url = new URL(path, this.origin);
+    if (url.origin !== this.origin) throw new Error(`${this.options.service}: a request may not leave ${this.origin}.`);
+    for (const [name, value] of Object.entries(query ?? {})) if (value !== undefined) url.searchParams.set(name, String(value));
+    return url;
+  }
+
+  private headersFor(request: HttpRequest): Record<string, string> {
+    const { credential, headers } = this.options;
+    return {
+      Accept: "application/json",
+      "User-Agent": "night-crew",
+      ...headers,
+      ...(request.json === undefined ? {} : { "Content-Type": "application/json" }),
+      ...(credential === undefined ? {} : { Authorization: `Bearer ${credential.token}` }),
+    };
+  }
+
+  private async send(method: string, url: URL, request: HttpRequest, label: string): Promise<HttpAnswer> {
+    const { signal } = this.options;
+    signal.throwIfAborted();
+    const timeoutMs = request.timeoutMs ?? this.options.timeoutMs ?? API_TIMEOUT_MS;
+    const timeout = AbortSignal.timeout(timeoutMs);
+    const both = AbortSignal.any([timeout, signal]);
+    try {
+      const response = await fetch(url, {
+        method,
+        headers: this.headersFor(request),
+        ...(request.json === undefined ? {} : { body: JSON.stringify(request.json) }),
+        redirect: "manual",
+        signal: both,
+      });
+      const text = await this.readBody(response, method, label);
+      return { status: response.status, headers: response.headers, text };
+    } catch (error) {
+      if (signal.aborted) throw signal.reason;
+      if (error instanceof NoAnswerError) throw error;
+      if (timeout.aborted) throw this.noAnswer(`${method} ${label} took longer than ${timeoutMs} ms`);
+      throw this.noAnswer(`${method} ${label} failed: ${describe(error)}`);
+    }
+  }
+
+  private async readBody(response: Response, method: string, label: string): Promise<string> {
+    if (response.body === null) return "";
+    const limit = this.options.maxBodyBytes ?? MAX_BODY_BYTES;
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let size = 0;
+    let text = "";
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) return text + decoder.decode();
+      size += value.byteLength;
+      if (size > limit) {
+        await reader.cancel().catch(() => undefined);
+        throw this.noAnswer(`${method} ${label} answered with more than ${limit} bytes`);
+      }
+      text += decoder.decode(value, { stream: true });
+    }
+  }
+
+  /** Follows a redirect only within the origin, only for a read, and only a few times. */
+  private redirectTarget(answer: HttpAnswer, from: URL, method: string, label: string, count: number): URL {
+    const location = answer.headers.get("location");
+    if (location === null) throw this.noAnswer(`${method} ${label} answered ${answer.status} without a location`);
+    let target: URL;
+    try {
+      target = new URL(location, from);
+    } catch {
+      throw this.noAnswer(`${method} ${label} answered ${answer.status} with a location that is not a URL`);
+    }
+    if (target.origin !== this.origin) throw this.noAnswer(`${method} ${label} was redirected to another host, and the redirect was refused`);
+    if (method !== "GET") throw this.noAnswer(`${method} ${label} was redirected, and only a read may follow a redirect`);
+    if (count > MAX_REDIRECTS) throw this.noAnswer(`${method} ${label} was redirected more than ${MAX_REDIRECTS} times`);
+    return target;
+  }
+
+  /** How long a limited answer asks the crew to wait, or undefined when it is not a limit. */
+  private pauseFor({ status, headers, text }: HttpAnswer): number | undefined {
+    if (this.options.waitForLimits === false) return undefined;
+    if (status !== 429 && status !== 403 && status !== 503) return undefined;
+    const retryAfter = this.retryAfterMs(headers.get("retry-after"));
+    if (retryAfter !== undefined) return retryAfter;
+    if (status === 503) return undefined;
+    const reset = this.resetMs(headers);
+    if (reset !== undefined) return reset;
+    // A secondary rate limit of GitHub can come without headers. It only ever makes the crew wait.
+    return status === 429 || /rate limit/iu.test(text) ? SECONDARY_LIMIT_WAIT_MS : undefined;
+  }
+
+  private retryAfterMs(value: string | null): number | undefined {
+    if (value === null || value.trim() === "") return undefined;
+    if (/^\d+$/u.test(value.trim())) return Number(value.trim()) * SECOND;
+    const at = Date.parse(value);
+    return Number.isNaN(at) ? undefined : Math.max(0, at - this.options.clock.now().getTime());
+  }
+
+  /** The wait until `x-ratelimit-reset`, when no request is left. */
+  private resetMs(headers: Headers): number | undefined {
+    if (headers.get("x-ratelimit-remaining") !== "0") return undefined;
+    const reset = Number(headers.get("x-ratelimit-reset"));
+    if (!Number.isFinite(reset) || reset <= 0) return undefined;
+    return Math.max(0, reset * SECOND - this.options.clock.now().getTime()) + SECOND;
+  }
+
+  private noteRateLimit(headers: Headers): void {
+    const wait = this.resetMs(headers);
+    if (wait !== undefined) this.blockedUntil = this.options.clock.now().getTime() + wait;
+  }
+
+  /** The last answer used up the rate limit, so the next request waits for its reset. */
+  private async waitForReset(method: string, label: string): Promise<void> {
+    const wait = this.blockedUntil - this.options.clock.now().getTime();
+    this.blockedUntil = 0;
+    if (wait <= 0) return;
+    const maxWaitMs = this.options.maxWaitMs ?? MAX_WAIT_MS;
+    if (wait > maxWaitMs) throw this.noAnswer(`${method} ${label} has to wait ${Math.ceil(wait / SECOND)} s for the rate limit, longer than ${maxWaitMs / SECOND} s`);
+    await this.options.clock.sleep(wait, this.options.signal);
+  }
+}

@@ -1,4 +1,7 @@
 import { existsSync, readFileSync, rmSync } from "node:fs";
+import { CLAIM_MS, enqueueMessage, newSenderId } from "../notify/notifier.js";
+import { SlackWebhook, type SlackSettings } from "../notify/slack.js";
+import { CrewStore } from "../store/store.js";
 import { runRole } from "../omega/runtime.js";
 import { writeMorningReport } from "../report/morning-report.js";
 import { readEvents } from "../runlog/log-files.js";
@@ -45,7 +48,12 @@ export interface WatchdogFiles {
   readonly lock: string;
   readonly spell: string;
   readonly runsFolder: string;
+  /** The crew's `crew.sqlite`, whose Slack outbox holds the crew-down message. */
+  readonly database?: string;
 }
+
+/** The Watchdog sends one message, so a short wait. */
+export const CREW_DOWN_TIMEOUT_MS = 5_000;
 
 export interface WatchdogOptions {
   readonly files: WatchdogFiles;
@@ -58,6 +66,8 @@ export interface WatchdogOptions {
   readonly heartbeatMs: number;
   /** Goes to stderr, which systemd keeps in the journal. */
   readonly journal: (line: string) => void;
+  /** Without it, or without a critical webhook, crew down is only saved for the next crew start to send. */
+  readonly slack?: SlackSettings;
 }
 
 export type WatchdogAction = "none" | "killed" | "waiting" | "crew_down" | "already_down" | "closed_by_crew";
@@ -115,20 +125,80 @@ function logCrewDown(options: WatchdogOptions, why: string, incident: string): s
   }
 }
 
-/** The journal line, the incident file and, when the lock is free, the `crew.down` log line and the report. */
-function writeCrewDown(options: WatchdogOptions, mode: WatchdogMode, why: string, beat: Beat | undefined, spell: SilentSpell): string[] {
+const errorText = (error: unknown): string => (error instanceof Error ? error.message : String(error));
+
+/** Sends one claimed message, and tries once more if that fails. */
+async function sendTwice(webhook: SlackWebhook, body: string): Promise<{ ok: boolean; error: string }> {
+  let error = "";
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const result = await webhook.send(body);
+    if (result.ok) return { ok: true, error: "" };
+    error = result.error;
+  }
+  return { ok: false, error };
+}
+
+/**
+ * Saves crew down in the crew's Slack outbox, then sends that one message to `critical` itself, because no crew is
+ * there to send it. A failed send gives the claim back, so the next crew start sends it once. It never throws.
+ */
+async function sendCrewDown(options: WatchdogOptions, why: string, spell: SilentSpell): Promise<string> {
+  const { files, clock, mask, slack } = options;
+  if (files.database === undefined || !existsSync(files.database)) return "Slack: not saved, there is no crew database";
+  let store: CrewStore;
+  try {
+    store = CrewStore.open(files.database);
+  } catch (error) {
+    return `Slack: not saved: ${errorText(error)}`;
+  }
+  const abort = new AbortController();
+  try {
+    const runId = readEvents(files.runsFolder).at(-1)?.run_id ?? "unknown";
+    const key = `crew_down:${spell.startedAt}`;
+    const at = clock.now();
+    enqueueMessage(store.slack, { kind: "crew_down", key, text: `Night Crew is down and needs a person: ${why}.` }, { runId, mask, at, dedupeMs: Number.POSITIVE_INFINITY });
+    const url = slack?.webhooks.critical;
+    if (url === undefined || url === "") return "Slack: saved, and no critical webhook is set, so the next crew start sends it";
+    const by = newSenderId("watchdog");
+    const message = store.slack.claimNext(by, at.toISOString(), CLAIM_MS, key);
+    if (message === undefined) return "Slack: already sent, or being sent by another process";
+    const webhook = new SlackWebhook("critical", url, {
+      mask,
+      clock: { now: () => clock.now(), sleep: async () => undefined },
+      signal: abort.signal,
+      timeoutMs: slack?.timeoutMs ?? CREW_DOWN_TIMEOUT_MS,
+      ...(slack?.allowPlainHttp === true ? { allowPlainHttp: true } : {}),
+    });
+    const sent = await sendTwice(webhook, message.body);
+    if (sent.ok) {
+      store.slack.markSent(message.id, by, clock.now().toISOString());
+      return "Slack: sent to critical";
+    }
+    store.slack.release(message.id, by);
+    return mask(`Slack: not sent (${sent.error}), so the next crew start sends it`);
+  } catch (error) {
+    return mask(`Slack: not sent: ${errorText(error)}`);
+  } finally {
+    abort.abort();
+    store.close();
+  }
+}
+
+/** The journal line, the incident file, the Slack message and, when the lock is free, the `crew.down` log line and the report. */
+async function writeCrewDown(options: WatchdogOptions, mode: WatchdogMode, why: string, beat: Beat | undefined, spell: SilentSpell): Promise<string[]> {
   const { files, clock, mask } = options;
   const time = clock.now().toISOString();
   const incident = `${time.slice(0, 10)}/incident-${time.slice(11, 19).replaceAll(":", "")}-${process.pid}.json`;
   const log = logCrewDown(options, why, incident);
-  const facts = { time, kind: "crew_down", mode, why, heartbeat: beat ?? null, spell, log };
+  const slack = await sendCrewDown(options, why, spell);
+  const facts = { time, kind: "crew_down", mode, why, heartbeat: beat ?? null, spell, log, slack };
   writeFileAtomic(safePath(files.runsFolder, incident), `${mask(JSON.stringify(facts, null, 2))}\n`);
-  const line = mask(`CRITICAL Night Crew is down: ${why}. Incident: runs/${incident}. Log line: ${log}.`);
+  const line = mask(`CRITICAL Night Crew is down: ${why}. Incident: runs/${incident}. Log line: ${log}. ${slack}.`);
   options.journal(line);
   return [line];
 }
 
-function check(options: WatchdogOptions, mode: WatchdogMode): WatchdogOutcome {
+async function check(options: WatchdogOptions, mode: WatchdogMode): Promise<WatchdogOutcome> {
   const { files, clock, bootId, table, heartbeatMs } = options;
   const health = checkHeartbeat(files.heartbeat, bootId, clock.monoMs(), heartbeatMs * MISSED_BEATS);
   const beat = readBeat(files.heartbeat);
@@ -149,7 +219,7 @@ function check(options: WatchdogOptions, mode: WatchdogMode): WatchdogOutcome {
     const started = spell ?? { beatTime, startedAt: now.toISOString(), killedPid: null, downAt: null };
     const down = { ...started, downAt: now.toISOString() };
     saveSpell(files.spell, down);
-    const lines = writeCrewDown(options, mode, "the crew unit failed and systemd will not restart it", beat, down);
+    const lines = await writeCrewDown(options, mode, "the crew unit failed and systemd will not restart it", beat, down);
     return { health, action: "crew_down", exitCode: 0, lines };
   }
 
@@ -175,10 +245,10 @@ function check(options: WatchdogOptions, mode: WatchdogMode): WatchdogOutcome {
   const down = { ...spell, downAt: now.toISOString() };
   saveSpell(files.spell, down);
   const why = `no heartbeat since ${beatTime ?? "the start"}, and ${Math.round(waited / MINUTE)} min after its one restart it is still ${health}`;
-  return { health, action: "crew_down", exitCode: 1, lines: writeCrewDown(options, mode, why, beat, down) };
+  return { health, action: "crew_down", exitCode: 1, lines: await writeCrewDown(options, mode, why, beat, down) };
 }
 
 /** Never does job work. In `down` mode it never kills. */
 export function runWatchdog(options: WatchdogOptions, mode: WatchdogMode): Promise<WatchdogOutcome> {
-  return runRole("watchdog", async () => check(options, mode));
+  return runRole("watchdog", () => check(options, mode));
 }

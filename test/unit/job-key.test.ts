@@ -30,7 +30,9 @@ test("parts that differ only in special characters do not collide", () => {
 
 test("the branch name is safe for git, and the title carries the key", () => {
   const key = jobKey({ issueKey: "../x y~^:?*[\\", rule: "r..lock", fileHash });
-  assert.match(branchName(key), /^night-crew\/[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[0-9a-f]{64}$/);
+  assert.match(branchName(key, 2), /^nightcrew\/[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[0-9a-f]{64}\/attempt-2$/);
+  assert.notEqual(branchName(key, 1), branchName(key, 2));
+  for (const number of [0, -1, 1.5]) assert.throws(() => branchName(key, number), /starts at 1/);
   assert.ok(pullRequestTitle("python:S1481", key).includes(key));
 });
 

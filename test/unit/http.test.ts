@@ -1,0 +1,216 @@
+import assert from "node:assert/strict";
+import { test, type TestContext } from "node:test";
+import { CredentialError, NoAnswerError } from "../../src/adapters/ask.js";
+import { HttpClient, isObject, type HttpClientOptions } from "../../src/adapters/http.js";
+import { createMask } from "../../src/runlog/mask.js";
+import { ManualClock } from "../support/clock.js";
+import { FakeHttp, sendJson, TEST_TOKEN, type Handler } from "../support/fake-http.js";
+
+interface Setup {
+  readonly fake: FakeHttp;
+  readonly client: HttpClient;
+  readonly clock: ManualClock;
+  readonly stop: AbortController;
+}
+
+async function setUp(t: TestContext, handler: Handler, options: Partial<HttpClientOptions> & { readonly anonymous?: boolean } = {}): Promise<Setup> {
+  const fake = await FakeHttp.start(t, handler);
+  const clock = new ManualClock();
+  const stop = new AbortController();
+  const { anonymous = false, ...rest } = options;
+  const client = new HttpClient({
+    origin: fake.origin,
+    service: "the test service",
+    ...(anonymous ? {} : { credential: { variable: "TEST_SERVICE_TOKEN", token: TEST_TOKEN } }),
+    clock,
+    signal: stop.signal,
+    mask: createMask(),
+    ...rest,
+  });
+  return { fake, client, clock, stop };
+}
+
+const neverAnswer: Handler = () => undefined;
+
+function assertNoToken(text: string): void {
+  assert.ok(!text.includes(TEST_TOKEN), `the token appears in: ${text}`);
+}
+
+test("the token goes only in the Authorization header", async (t) => {
+  const { fake, client } = await setUp(t, (_request, response) => sendJson(response, 200, { ok: true }));
+  const value = await client.getJson({ path: "/api/thing", query: { a: "b c", skip: undefined } }, isObject, "the thing");
+  assert.deepEqual(value, { ok: true });
+  const [request] = fake.requests;
+  assert.equal(request?.url, "/api/thing?a=b+c");
+  assert.equal(request?.headers.authorization, `Bearer ${TEST_TOKEN}`);
+  assertNoToken(request?.url ?? "");
+  assertNoToken(JSON.stringify({ ...request?.headers, authorization: "" }));
+});
+
+test("a redirect to another host is refused and never followed", async (t) => {
+  const other = await FakeHttp.start(t, (_request, response) => sendJson(response, 200, { ok: true }));
+  const { client, fake } = await setUp(t, (_request, response) => {
+    response.writeHead(302, { Location: `${other.origin}/api/thing` });
+    response.end();
+  });
+  const error = await client.request({ path: "/api/thing" }).catch((caught: unknown) => caught);
+  assert.ok(error instanceof NoAnswerError);
+  assert.match(error.message, /redirected to another host/);
+  assert.equal(fake.requests.length, 1);
+  assert.equal(other.requests.length, 0);
+});
+
+test("a redirect within the origin is followed for a read, a few times at most", async (t) => {
+  const { client, fake } = await setUp(t, ({ url }, response) => {
+    if (url === "/new") {
+      sendJson(response, 200, { ok: true });
+    } else {
+      response.writeHead(url === "/loop" ? 307 : 301, { Location: url === "/loop" ? "/loop" : "/new" });
+      response.end();
+    }
+  });
+  assert.equal((await client.request({ path: "/old" })).status, 200);
+  await assert.rejects(client.request({ path: "/loop" }), (error: unknown) => error instanceof NoAnswerError && /more than 3 times/.test(error.message));
+  await assert.rejects(client.request({ method: "POST", path: "/old", json: {} }), NoAnswerError);
+  assert.equal(fake.to("/loop").length, 4);
+});
+
+test("a path cannot leave the origin", async (t) => {
+  const { client, fake } = await setUp(t, (_request, response) => sendJson(response, 200, {}));
+  await assert.rejects(client.request({ path: "//evil.example/x" }), /must start with one/);
+  await assert.rejects(client.request({ path: "https://evil.example/x" }), /must start with one/);
+  assert.equal(fake.requests.length, 0);
+});
+
+test("a request that takes too long is no answer", async (t) => {
+  const { client } = await setUp(t, neverAnswer, { timeoutMs: 200 });
+  const error = await client.request({ path: "/slow" }).catch((caught: unknown) => caught);
+  assert.ok(error instanceof NoAnswerError);
+  assert.match(error.message, /took longer than 200 ms/);
+});
+
+test("the crew's stop ends a request at once, and is not taken for no answer", async (t) => {
+  const { client, stop } = await setUp(t, neverAnswer);
+  const pending = client.request({ path: "/slow" });
+  setTimeout(() => stop.abort(new Error("the crew stops")), 50);
+  const error = await pending.catch((caught: unknown) => caught);
+  assert.ok(!(error instanceof NoAnswerError));
+  assert.match(String(error), /the crew stops/);
+  await assert.rejects(client.request({ path: "/slow" }), /the crew stops/);
+});
+
+for (const status of [500, 502, 503]) {
+  test(`a ${status} is no answer, and the client does not retry it`, async (t) => {
+    const { client, fake } = await setUp(t, (_request, response) => sendJson(response, status, { error: "down" }));
+    await assert.rejects(client.request({ path: "/x" }), (error: unknown) => error instanceof NoAnswerError && error.message.includes(String(status)));
+    assert.equal(fake.requests.length, 1);
+  });
+}
+
+test("a body that is not JSON or has another shape is no answer", async (t) => {
+  const { client } = await setUp(t, ({ url }, response) => {
+    if (url === "/text") {
+      response.writeHead(200);
+      response.end("<html>");
+    } else {
+      sendJson(response, 200, ["a list"]);
+    }
+  });
+  await assert.rejects(client.getJson({ path: "/text" }, isObject, "the thing"), (error: unknown) => error instanceof NoAnswerError && /not JSON/.test(error.message));
+  await assert.rejects(client.getJson({ path: "/list" }, isObject, "the thing"), (error: unknown) => error instanceof NoAnswerError && /expected shape/.test(error.message));
+});
+
+test("a body larger than the limit is no answer", async (t) => {
+  const { client } = await setUp(t, (_request, response) => sendJson(response, 200, { text: "x".repeat(10_000) }), { maxBodyBytes: 1_000 });
+  await assert.rejects(client.request({ path: "/big" }), (error: unknown) => error instanceof NoAnswerError && /more than 1000 bytes/.test(error.message));
+});
+
+for (const [status, body] of [
+  [401, { message: "Bad credentials" }],
+  [403, { message: "Resource not accessible by integration" }],
+] as const) {
+  test(`a ${status} that is not a rate limit is a credential error, never retried`, async (t) => {
+    const { client, fake } = await setUp(t, (_request, response) => sendJson(response, status, body));
+    const error = await client.request({ path: "/repos/o/r" }).catch((caught: unknown) => caught);
+    assert.ok(error instanceof CredentialError);
+    assert.match(error.message, new RegExp(`refused TEST_SERVICE_TOKEN \\(GET /repos/o/r: ${status}\\)`));
+    assertNoToken(error.message);
+    assert.equal(fake.requests.length, 1);
+  });
+}
+
+test("without a credential, a refusal is no answer and never a credential error", async (t) => {
+  const { client } = await setUp(t, (_request, response) => sendJson(response, 403, { message: "invalid_token" }), { anonymous: true });
+  const error = await client.request({ method: "POST", path: "/services/a/b/c", json: {}, label: "the webhook" }).catch((caught: unknown) => caught);
+  assert.ok(error instanceof NoAnswerError);
+  assert.match(error.message, /POST the webhook answered 403/);
+  assert.ok(!error.message.includes("/services/"));
+});
+
+test("a 404 is returned when the caller reads it, and is no answer otherwise", async (t) => {
+  const { client } = await setUp(t, (_request, response) => sendJson(response, 404, { message: "Not Found" }));
+  assert.equal(await client.getJson({ path: "/x", accept: [404] }, isObject, "the thing"), undefined);
+  await assert.rejects(client.request({ path: "/x" }), NoAnswerError);
+});
+
+test("a rate limited 403 waits until the reset and then asks again", async (t) => {
+  let clock: ManualClock | undefined;
+  const { client, fake, clock: own } = await setUp(t, (_request, response) => {
+    if (fake.requests.length > 1) return sendJson(response, 200, { ok: true });
+    const reset = Math.floor((clock?.now().getTime() ?? 0) / 1000) + 90;
+    sendJson(response, 403, { message: "API rate limit exceeded" }, { "x-ratelimit-remaining": "0", "x-ratelimit-reset": String(reset) });
+  });
+  clock = own;
+  const before = own.monoMs();
+  assert.equal((await client.request({ path: "/x" })).status, 200);
+  const waited = own.monoMs() - before;
+  assert.ok(waited >= 90_000 && waited <= 92_000, `waited ${waited} ms`);
+  assert.equal(fake.requests.length, 2);
+});
+
+test("a secondary rate limit without headers waits a minute", async (t) => {
+  const { client, fake, clock } = await setUp(t, (_request, response) => {
+    if (fake.requests.length > 1) return sendJson(response, 200, { ok: true });
+    sendJson(response, 403, { message: "You have exceeded a secondary rate limit." });
+  });
+  assert.equal((await client.request({ path: "/x" })).status, 200);
+  assert.equal(clock.monoMs(), 60_000);
+});
+
+test("Retry-After is waited for, and a wait that is too long is no answer", async (t) => {
+  let retryAfter = "30";
+  const { client, fake, clock } = await setUp(t, (_request, response) => {
+    if (fake.requests.length % 2 === 0) return sendJson(response, 200, { ok: true });
+    sendJson(response, 429, { message: "slow down" }, { "Retry-After": retryAfter });
+  });
+  assert.equal((await client.request({ path: "/x" })).status, 200);
+  assert.equal(clock.monoMs(), 30_000);
+  retryAfter = "600";
+  await assert.rejects(client.request({ path: "/x" }), (error: unknown) => error instanceof NoAnswerError && /longer than 300 s/.test(error.message));
+  assert.equal(fake.requests.length, 3);
+  assert.equal(clock.monoMs(), 30_000);
+});
+
+test("an answer that used up the rate limit makes the next request wait for the reset", async (t) => {
+  let clock: ManualClock | undefined;
+  const { client, fake, clock: own } = await setUp(t, (_request, response) => {
+    const reset = Math.floor((clock?.now().getTime() ?? 0) / 1000) + 10;
+    const headers = fake.requests.length === 1 ? { "x-ratelimit-remaining": "0", "x-ratelimit-reset": String(reset) } : {};
+    sendJson(response, 200, { ok: true }, headers);
+  });
+  clock = own;
+  await client.request({ path: "/x" });
+  assert.equal(own.monoMs(), 0);
+  await client.request({ path: "/x" });
+  assert.ok(own.monoMs() >= 10_000, `waited ${own.monoMs()} ms`);
+});
+
+test("a token that a service echoes is masked in every error", async (t) => {
+  const { client } = await setUp(t, ({ headers }, response) => sendJson(response, 500, { echo: headers.authorization, again: TEST_TOKEN }));
+  const error = await client.request({ path: "/x" }).catch((caught: unknown) => caught);
+  assert.ok(error instanceof NoAnswerError);
+  assertNoToken(error.message);
+  assertNoToken(String(error.stack));
+  assertNoToken(String((error.cause as Error).message));
+  assert.match(error.message, /\[masked\]/);
+});

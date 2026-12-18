@@ -1,0 +1,118 @@
+import type { SQLOutputValue } from "node:sqlite";
+import { inTransaction, type Database } from "./database.js";
+
+export interface NewSlackMessage {
+  readonly runId: string;
+  readonly kind: string;
+  readonly route: string;
+  readonly key: string;
+  /** The Block Kit payload, already masked. */
+  readonly body: string;
+}
+
+export interface SlackMessage extends NewSlackMessage {
+  readonly id: number;
+  readonly createdAt: string;
+  readonly tries: number;
+}
+
+const ISO_PAST = "0000-01-01T00:00:00.000Z";
+
+/** A message can be saved from inside a change's transaction, so it joins one that is open. */
+const atomically = <T>(db: Database, work: () => T): T => (db.isTransaction ? work() : inTransaction(db, work));
+
+const before = (at: string, ms: number): string => (Number.isFinite(ms) ? new Date(Date.parse(at) - ms).toISOString() : ISO_PAST);
+
+function toMessage(row: Record<string, SQLOutputValue>): SlackMessage {
+  return {
+    id: Number(row["id"]),
+    runId: String(row["run_id"]),
+    kind: String(row["kind"]),
+    route: String(row["route"]),
+    key: String(row["message_key"]),
+    body: String(row["body"]),
+    createdAt: String(row["created_at"]),
+    tries: Number(row["tries"]),
+  };
+}
+
+/**
+ * The Slack outbox. A message is saved first and sent later, by the crew or by the Watchdog. A row is claimed before
+ * its send, so two processes never send it at the same time, and a claim that is not finished runs out.
+ */
+export class SlackMessageStore {
+  constructor(private readonly db: Database) {}
+
+  /** Saves a message unless one with the same key was saved within `dedupeMs`. Returns whether it was saved. */
+  enqueue(message: NewSlackMessage, at: string, dedupeMs: number): boolean {
+    return atomically(this.db, () => {
+      const seen = this.db.prepare("SELECT 1 FROM slack_messages WHERE message_key = ? AND created_at >= ? LIMIT 1").get(message.key, before(at, dedupeMs));
+      if (seen !== undefined) return false;
+      this.db
+        .prepare("INSERT INTO slack_messages (run_id, kind, route, message_key, body, created_at, next_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
+        .run(message.runId, message.kind, message.route, message.key, message.body, at, at);
+      return true;
+    });
+  }
+
+  /** Claims the oldest due message, critical ones first. A claim older than `claimMs` counts as released. */
+  claimNext(by: string, at: string, claimMs: number, key?: string): SlackMessage | undefined {
+    return atomically(this.db, () => {
+      const row = this.db
+        .prepare(
+          `SELECT * FROM slack_messages
+           WHERE sent_at IS NULL AND next_at <= ? AND (claimed_by IS NULL OR claimed_at < ?) AND (? IS NULL OR message_key = ?)
+           ORDER BY route = 'critical' DESC, id LIMIT 1`,
+        )
+        .get(at, before(at, claimMs), key ?? null, key ?? null);
+      if (row === undefined) return undefined;
+      this.db.prepare("UPDATE slack_messages SET claimed_at = ?, claimed_by = ? WHERE id = ?").run(at, by, Number(row["id"]));
+      this.db.prepare("INSERT INTO slack_tries (at) VALUES (?)").run(at);
+      return toMessage(row);
+    });
+  }
+
+  markSent(id: number, by: string, at: string): void {
+    this.db.prepare("UPDATE slack_messages SET sent_at = ?, tries = tries + 1, last_error = NULL WHERE id = ? AND claimed_by = ?").run(at, id, by);
+  }
+
+  /** A failed send waits until `nextAt`. The error is masked by the caller. */
+  markFailed(id: number, by: string, nextAt: string, error: string): void {
+    this.db
+      .prepare("UPDATE slack_messages SET claimed_by = NULL, tries = tries + 1, next_at = ?, last_error = ? WHERE id = ? AND claimed_by = ?")
+      .run(nextAt, error, id, by);
+  }
+
+  /** Gives a claim back without counting a try, for a send that was cut short by the stop. */
+  release(id: number, by: string): void {
+    this.db.prepare("UPDATE slack_messages SET claimed_by = NULL WHERE id = ? AND claimed_by = ?").run(id, by);
+  }
+
+  /** Sends tried since a time, by every process. */
+  triesSince(since: string): number {
+    this.db.prepare("DELETE FROM slack_tries WHERE at < ?").run(before(since, 60 * 60_000));
+    return Number(this.db.prepare("SELECT COUNT(*) AS tries FROM slack_tries WHERE at >= ?").get(since)?.["tries"]);
+  }
+
+  /** Messages that are not sent yet. */
+  backlog(): number {
+    return Number(this.db.prepare("SELECT COUNT(*) AS waiting FROM slack_messages WHERE sent_at IS NULL").get()?.["waiting"]);
+  }
+
+  /** The earliest time at which a waiting message is due, or undefined when none waits. */
+  nextDue(): string | undefined {
+    const value = this.db.prepare("SELECT MIN(next_at) AS due FROM slack_messages WHERE sent_at IS NULL").get()?.["due"];
+    return typeof value === "string" ? value : undefined;
+  }
+
+  all(): (SlackMessage & { readonly sentAt: string | null; readonly lastError: string | null })[] {
+    return this.db
+      .prepare("SELECT * FROM slack_messages ORDER BY id")
+      .all()
+      .map((row) => ({
+        ...toMessage(row),
+        sentAt: typeof row["sent_at"] === "string" ? row["sent_at"] : null,
+        lastError: typeof row["last_error"] === "string" ? row["last_error"] : null,
+      }));
+  }
+}

@@ -11,6 +11,7 @@ import { Outbox } from "./outbox.js";
 import { ReviewStore } from "./reviews.js";
 import { RoundStore } from "./rounds.js";
 import { RunStore } from "./runs.js";
+import { SlackMessageStore } from "./slack-messages.js";
 import { TokenStore } from "./tokens.js";
 
 export class CrewStore {
@@ -27,6 +28,7 @@ export class CrewStore {
   readonly rounds: RoundStore;
   readonly tokens: TokenStore;
   readonly counts: NightCounts;
+  readonly slack: SlackMessageStore;
 
   constructor(readonly db: Database) {
     this.jobs = new JobStore(db);
@@ -42,6 +44,7 @@ export class CrewStore {
     this.rounds = new RoundStore(db);
     this.tokens = new TokenStore(db);
     this.counts = new NightCounts(db);
+    this.slack = new SlackMessageStore(db);
   }
 
   static open(file: string): CrewStore {

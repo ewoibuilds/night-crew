@@ -1,4 +1,4 @@
-export const SCHEMA_VERSION = 2;
+export const SCHEMA_VERSION = 3;
 
 /** The tables of version 1. A new database gets them and then every migration, so it is the same as a migrated one. */
 export const SCHEMA = `
@@ -160,5 +160,30 @@ CREATE TABLE token_use (
 
 ALTER TABLE jobs ADD COLUMN planned_run TEXT;
 ALTER TABLE jobs ADD COLUMN planned_round INTEGER;
+`,
+  3: `
+CREATE TABLE slack_messages (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  run_id TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  route TEXT NOT NULL,
+  message_key TEXT NOT NULL,
+  body TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  claimed_at TEXT,
+  claimed_by TEXT,
+  tries INTEGER NOT NULL DEFAULT 0 CHECK (tries >= 0),
+  next_at TEXT NOT NULL,
+  sent_at TEXT,
+  last_error TEXT
+) STRICT;
+CREATE INDEX slack_messages_by_key ON slack_messages (message_key, created_at);
+CREATE INDEX slack_messages_due ON slack_messages (sent_at, next_at);
+
+CREATE TABLE slack_tries (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  at TEXT NOT NULL
+) STRICT;
+CREATE INDEX slack_tries_at ON slack_tries (at);
 `,
 };

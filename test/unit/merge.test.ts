@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { CodeHost, CrewAdapters } from "../../src/adapters/types.js";
+import type { CodeHost, CrewAdapters, GateTarget } from "../../src/adapters/types.js";
 import type { GateReading } from "../../src/domain/gate.js";
+import { branchName } from "../../src/domain/job-key.js";
 import { refuseMerge, type MergeFacts } from "../../src/domain/merge-check.js";
 import { assertParked, crash } from "../support/crash.js";
 import { TestNight } from "../support/night.js";
@@ -67,12 +68,26 @@ for (const [name, reading, reason] of GATES) {
   test(`no merge when the gate on the pull request head ${name}`, async (t) => {
     const night = TestNight.with(t, { 1: {} });
     const { read } = night.adapters.gate;
-    changeGate(night, async (sha) => (night.world.state.pullRequests.length > 0 ? reading(sha) : read(sha)));
+    changeGate(night, async (target) => (night.world.state.pullRequests.length > 0 ? reading(target.sha) : read(target)));
     await night.run();
     assertNothingMerged(night);
     assertParked(night, reason, false);
   });
 }
+
+test("the merge check reads the analysis of the attempt branch, never main's", async (t) => {
+  const night = TestNight.with(t, { 1: {} });
+  const { read } = night.adapters.gate;
+  const targets: GateTarget[] = [];
+  changeGate(night, async (target) => {
+    if (night.world.state.pullRequests.length > 0) targets.push(target);
+    return read(target);
+  });
+  await night.run();
+  const key = night.withStore((store) => store.jobs.all()[0]?.key ?? "");
+  assert.ok(targets.length > 0);
+  assert.deepEqual(new Set(targets.map(({ branch }) => branch)), new Set([branchName(key, 1)]));
+});
 
 test("no merge when the adapter refuses because the head changed after the check", async (t) => {
   const night = TestNight.with(t, { 1: {} });

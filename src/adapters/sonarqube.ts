@@ -1,0 +1,232 @@
+import type { GateReading } from "../domain/gate.js";
+import type { Mask } from "../runlog/mask.js";
+import type { Clock } from "../util/clock.js";
+import { arrayOf, HttpClient, isCount, isObject, isString, type Query } from "./http.js";
+import type { AnalysedIssues, FoundIssue, GateTarget, IssueSource, QualityGate } from "./types.js";
+
+export interface SonarSettings {
+  /** NIGHTCREW_SONAR_URL, a scheme and a host. */
+  readonly url: string;
+  /** NIGHTCREW_SONAR_PROJECT. */
+  readonly project: string;
+  /** NIGHTCREW_SONAR_TOKEN. It only reads: the analysis runs in the fork's CI. */
+  readonly token: string;
+}
+
+export interface SonarOptions {
+  readonly settings: SonarSettings;
+  readonly clock: Pick<Clock, "now" | "sleep">;
+  readonly signal: AbortSignal;
+  readonly mask: Mask;
+  readonly timeoutMs?: number;
+}
+
+const PAGE_SIZE = 500;
+/** SonarQube returns no issue past the 10,000th. A longer list cannot be read whole. */
+const MAX_ISSUES = 10_000;
+const SEVERITIES: ReadonlySet<string> = new Set(["INFO", "MINOR", "MAJOR", "CRITICAL", "BLOCKER"]);
+const OPEN_STATUSES: ReadonlySet<string> = new Set(["OPEN", "CONFIRMED"]);
+const CLOSED_STATUSES: ReadonlySet<string> = new Set(["ACCEPTED", "FALSE_POSITIVE", "FIXED", "CLOSED"]);
+
+interface SonarIssue {
+  readonly key: string;
+  readonly rule: string;
+  readonly severity: string;
+  readonly component: string;
+  readonly line?: number;
+  readonly message: string;
+  readonly hash?: string;
+  readonly issueStatus: string;
+  readonly impacts: readonly unknown[];
+}
+
+interface IssuePage {
+  readonly total: number;
+  readonly issues: readonly SonarIssue[];
+}
+
+interface Analyses {
+  readonly analyses: readonly { readonly revision?: string }[];
+}
+
+interface Condition {
+  readonly status: string;
+  readonly metricKey?: string;
+  readonly comparator?: string;
+  readonly errorThreshold?: string;
+  readonly actualValue?: string;
+}
+
+interface ProjectStatus {
+  readonly projectStatus: { readonly status: string; readonly conditions?: readonly Condition[] };
+}
+
+const isText = (value: unknown): value is string => isString(value) && value !== "";
+const optional = (value: unknown, check: (item: unknown) => boolean): boolean => value === undefined || check(value);
+
+const isImpact = (value: unknown): value is Record<string, unknown> =>
+  isObject(value) && isText(value["softwareQuality"]) && isText(value["severity"]);
+
+function isSonarIssue(value: unknown): value is SonarIssue {
+  if (!isObject(value)) return false;
+  const { key, rule, severity, component, line, message, hash, issueStatus, impacts } = value;
+  return (
+    isText(key) &&
+    isText(rule) &&
+    isString(severity) &&
+    SEVERITIES.has(severity) &&
+    isText(component) &&
+    optional(line, (item) => Number.isInteger(item) && (item as number) >= 1) &&
+    isString(message) &&
+    optional(hash, isString) &&
+    isText(issueStatus) &&
+    arrayOf(isImpact)(impacts)
+  );
+}
+
+/** `paging.total` where the answer has it, else `total`. */
+function totalOf(value: Record<string, unknown>): number | undefined {
+  const paging = value["paging"];
+  const total = isObject(paging) ? paging["total"] : value["total"];
+  return isCount(total) ? total : undefined;
+}
+
+function isIssuePage(value: unknown): value is IssuePage {
+  return isObject(value) && totalOf(value) !== undefined && arrayOf(isSonarIssue)(value["issues"]);
+}
+
+const isAnalyses = (value: unknown): value is Analyses =>
+  isObject(value) && arrayOf((item): item is { revision?: string } => isObject(item) && optional(item["revision"], isText))(value["analyses"]);
+
+const isCondition = (value: unknown): value is Condition =>
+  isObject(value) &&
+  isText(value["status"]) &&
+  ["metricKey", "comparator", "errorThreshold", "actualValue"].every((name) => optional(value[name], isString));
+
+const isProjectStatus = (value: unknown): value is ProjectStatus =>
+  isObject(value) &&
+  isObject(value["projectStatus"]) &&
+  isText(value["projectStatus"]["status"]) &&
+  optional(value["projectStatus"]["conditions"], arrayOf(isCondition));
+
+/** SonarQube Cloud as the issue source and the quality gate. It only reads; the fork's CI runs the analysis. */
+export class SonarQube implements IssueSource, QualityGate {
+  private readonly http: HttpClient;
+  private readonly project: string;
+
+  constructor({ settings, clock, signal, mask, timeoutMs }: SonarOptions) {
+    this.project = settings.project;
+    this.http = new HttpClient({
+      origin: settings.url,
+      service: "SonarQube",
+      credential: { variable: "NIGHTCREW_SONAR_TOKEN", token: settings.token },
+      clock,
+      signal,
+      mask,
+      ...(timeoutMs === undefined ? {} : { timeoutMs }),
+    });
+  }
+
+  /**
+   * The open issues of main's newest analysis, every page of them. When a new analysis lands while the pages are
+   * read, the list mixes two analyses, so it is no answer.
+   */
+  async openIssues(): Promise<AnalysedIssues> {
+    const commit = await this.revision();
+    if (commit === undefined) throw this.http.noAnswer("main has no analysis with a commit");
+    const found: FoundIssue[] = [];
+    const keys = new Set<string>();
+    let skipped = 0;
+    let total: number | undefined;
+    for (let page = 1; total === undefined || (page - 1) * PAGE_SIZE < total; page += 1) {
+      const answer = await this.issuePage({ componentKeys: this.project, resolved: false, ps: PAGE_SIZE, p: page });
+      if (answer.total > MAX_ISSUES) throw this.http.noAnswer(`main has ${answer.total} open issues, and only ${MAX_ISSUES} can be read`);
+      if (total !== undefined && answer.total !== total) throw this.http.noAnswer("the number of open issues changed while they were read");
+      total = answer.total;
+      if (answer.issues.length === 0 && keys.size + skipped < total) throw this.http.noAnswer(`page ${page} of the open issues is empty`);
+      for (const issue of answer.issues) {
+        if (keys.has(issue.key)) throw this.http.noAnswer(`the issue ${issue.key} came twice`);
+        keys.add(issue.key);
+        if (issue.line === undefined) skipped += 1;
+        else found.push(this.toFound(issue, issue.line));
+      }
+    }
+    if (keys.size !== total) throw this.http.noAnswer(`${keys.size} open issues were read, and SonarQube counts ${total}`);
+    if ((await this.revision()) !== commit) throw this.http.noAnswer("a new analysis of main landed while the issues were read");
+    return { commit, issues: found, skipped };
+  }
+
+  async isOpen(issueKey: string): Promise<boolean> {
+    const { issues } = await this.issuePage({ issues: issueKey, ps: 1 });
+    if (issues.length === 0) return false;
+    const [issue] = issues;
+    if (issues.length > 1 || issue?.key !== issueKey) throw this.http.noAnswer(`the search for ${issueKey} found another issue`);
+    if (OPEN_STATUSES.has(issue.issueStatus)) return true;
+    if (CLOSED_STATUSES.has(issue.issueStatus)) return false;
+    throw this.http.noAnswer(`the issue ${issueKey} has the unknown status ${issue.issueStatus}`);
+  }
+
+  /**
+   * The gate of the newest analysis of the branch. It is complete only when that analysis is of exactly this
+   * commit, before and after the gate is read: one commit's gate is never taken for another's.
+   */
+  async read({ sha, branch }: GateTarget): Promise<GateReading | undefined> {
+    const before = await this.revision(branch);
+    if (before === undefined) return undefined;
+    if (before !== sha) return { sha: before, status: "NONE", complete: false, problems: [`the newest analysis is of ${before}`] };
+    const status = await this.http.getJson(
+      { path: "/api/qualitygates/project_status", query: { projectKey: this.project, branch }, accept: [404] },
+      isProjectStatus,
+      "the quality gate",
+    );
+    if (status === undefined) return undefined;
+    const after = await this.revision(branch);
+    const { status: gate, conditions = [] } = status.projectStatus;
+    const problems = conditions.filter((condition) => condition.status !== "OK").map((condition) => this.describe(condition));
+    if (after !== sha) return { sha, status: gate, complete: false, problems: [`a newer analysis of ${after ?? "nothing"} landed`] };
+    return { sha, status: gate, complete: true, problems };
+  }
+
+  async countOpenIssues(): Promise<number> {
+    return (await this.issuePage({ componentKeys: this.project, resolved: false, ps: 1 })).total;
+  }
+
+  /** For the probe: the commit main's newest analysis looked at, and its gate. */
+  async mainStatus(): Promise<{ readonly revision: string | undefined; readonly status: string | undefined }> {
+    const revision = await this.revision();
+    const status = await this.http.getJson(
+      { path: "/api/qualitygates/project_status", query: { projectKey: this.project }, accept: [404] },
+      isProjectStatus,
+      "the quality gate of main",
+    );
+    return { revision, status: status?.projectStatus.status };
+  }
+
+  /** The commit of the newest analysis of a branch, or of main without one. Undefined when there is none. */
+  private async revision(branch?: string): Promise<string | undefined> {
+    const answer = await this.http.getJson(
+      { path: "/api/project_analyses/search", query: { project: this.project, branch, ps: 1 }, accept: [404] },
+      isAnalyses,
+      "the newest analysis",
+    );
+    return answer?.analyses[0]?.revision;
+  }
+
+  private async issuePage(query: Query): Promise<{ readonly total: number; readonly issues: readonly SonarIssue[] }> {
+    const answer = await this.http.getJson({ path: "/api/issues/search", query }, isIssuePage, "the open issues");
+    if (answer === undefined) throw this.http.noAnswer("the issue search answered nothing");
+    return { total: totalOf(answer as unknown as Record<string, unknown>) ?? 0, issues: answer.issues };
+  }
+
+  private toFound(issue: SonarIssue, line: number): FoundIssue {
+    const prefix = `${this.project}:`;
+    const file = issue.component.startsWith(prefix) ? issue.component.slice(prefix.length) : "";
+    if (file === "") throw this.http.noAnswer(`the issue ${issue.key} belongs to another project`);
+    return { issueKey: issue.key, rule: issue.rule, severity: issue.severity, file, line, message: issue.message };
+  }
+
+  private describe({ metricKey, comparator, errorThreshold, actualValue, status }: Condition): string {
+    const text = `SonarQube: ${metricKey ?? "a condition"} is ${actualValue ?? "unknown"} (${status}, the limit is ${comparator ?? ""} ${errorThreshold ?? ""})`;
+    return this.http.mask(text.replace(/\s+/gu, " "));
+  }
+}

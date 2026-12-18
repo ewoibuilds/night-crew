@@ -17,6 +17,10 @@ export function jobKey({ issueKey, rule, fileHash }: JobKeyParts): string {
   return `${encode(issueKey)}.${encode(rule)}.${fileHash}`;
 }
 
-export const branchName = (key: string): string => `night-crew/${key}`;
+/** One branch per attempt, so a branch name never takes another commit. The fork's workflow analyses `nightcrew/**`. */
+export function branchName(key: string, attemptNumber: number): string {
+  if (!Number.isInteger(attemptNumber) || attemptNumber < 1) throw new Error("An attempt number starts at 1.");
+  return `nightcrew/${key}/attempt-${attemptNumber}`;
+}
 
 export const pullRequestTitle = (rule: string, key: string): string => `fix(sonar): resolve ${rule} [${key}]`;

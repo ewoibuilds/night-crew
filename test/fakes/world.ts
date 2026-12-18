@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import type { FoundIssue, PullRequest } from "../../src/adapters/types.js";
+import type { FoundIssue, GateTarget, PullRequest } from "../../src/adapters/types.js";
 import type { GateReading } from "../../src/domain/gate.js";
 import { writeFileAtomic } from "../../src/util/atomic-file.js";
 import { sha256 } from "../../src/util/hash.js";
@@ -61,6 +61,9 @@ export const answer = <T>(answers: readonly T[], number: number): T => {
   return value;
 };
 
+/** Gate readings are kept per branch, as SonarQube keeps them. No branch is main. */
+export const gateKey = ({ sha, branch }: GateTarget): string => `${branch ?? "main"}@${sha}`;
+
 export const commitId = (files: Files, parent: string): string => sha256(JSON.stringify([parent, files])).slice(0, 40);
 
 export interface Call {
@@ -114,6 +117,22 @@ export class FakeWorld {
     }
     this.change(() => ({ analysis: { sha: mainSha, issues, staleReads: 0 } }));
     return { commit: mainSha, issues };
+  }
+
+  /**
+   * The fork's CI: the first push of a crew branch is analysed once, and its gate comes from the issue's script. The
+   * nth analysed attempt of an issue gets the nth gate answer. A branch of no scripted job is not analysed.
+   */
+  analysePush(branch: string, sha: string): void {
+    const prefix = "nightcrew/";
+    if (!branch.startsWith(prefix)) return;
+    const issue = branch.slice(prefix.length, branch.indexOf("."));
+    if (this.state.scripts[issue] === undefined) return;
+    this.count("analyse", `${issue} ${branch}`);
+    const number = new Set(this.calls("analyse").map(({ subject }) => subject).filter((subject) => subject.startsWith(`${issue} `))).size;
+    const status = answer(this.script(issue).gate, number);
+    const problems = status === "OK" ? [] : ["SonarQube: a new issue appeared"];
+    this.change(({ gates }) => ({ gates: { ...gates, [gateKey({ sha, branch })]: { sha, status, complete: true, problems } } }));
   }
 
   script(issueKey: string): Script {

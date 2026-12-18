@@ -1,0 +1,30 @@
+/** Every Slack route. Only the active ones are required and used; the others wait for their webhooks to come back. */
+export const ROUTES = {
+  critical: { variable: "SLACK_WEBHOOK_CRITICAL", active: true, here: true },
+  report: { variable: "SLACK_WEBHOOK_REPORT", active: true, here: false },
+  errors: { variable: "SLACK_WEBHOOK_ERRORS", active: false, here: false },
+  activity: { variable: "SLACK_WEBHOOK_ACTIVITY", active: false, here: false },
+  cost: { variable: "SLACK_WEBHOOK_COST", active: false, here: false },
+  security: { variable: "SLACK_WEBHOOK_SECURITY", active: false, here: false },
+} as const;
+
+export type RouteName = keyof typeof ROUTES;
+
+export const ACTIVE_ROUTES = (Object.keys(ROUTES) as RouteName[]).filter((name) => ROUTES[name].active);
+
+/** Each kind of message, its route and its heading. */
+export const MESSAGE_KINDS = {
+  critical_over_limits: { route: "critical", title: "A critical issue is over the limits" },
+  critical_not_fixed: { route: "critical", title: "A critical issue could not be fixed" },
+  invariant_broken: { route: "critical", title: "An invariant is broken" },
+  crew_stop: { route: "critical", title: "Night Crew stopped" },
+  safe_mode: { route: "critical", title: "Night Crew is in safe mode" },
+  crew_down: { route: "critical", title: "Night Crew is down" },
+  summary: { route: "report", title: "Hourly summary" },
+  morning_report: { route: "report", title: "Morning Report" },
+  probe: { route: "report", title: "Night Crew probe" },
+} as const satisfies Record<string, { readonly route: RouteName; readonly title: string }>;
+
+export type MessageKind = keyof typeof MESSAGE_KINDS;
+
+export const routeOf = (kind: MessageKind): RouteName => MESSAGE_KINDS[kind].route;

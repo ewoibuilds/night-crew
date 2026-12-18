@@ -1,0 +1,266 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { chmodSync, existsSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { test, type TestContext } from "node:test";
+import { CredentialError } from "../../src/adapters/ask.js";
+import { GIT_TOKEN_VARIABLE, GitHub, gitRemoteInvocation, safeText } from "../../src/adapters/github.js";
+import { HeadChangedError, type AttemptCommand, type AttemptContext, type CommandOutcome } from "../../src/adapters/types.js";
+import { createAttemptId } from "../../src/domain/attempt-id.js";
+import { createMask } from "../../src/runlog/mask.js";
+import { FakeGitHub, git, MAIN, OWNER, READ_ONLY_TOKEN, REPO } from "../fakes/github-server.js";
+import { ManualClock } from "../support/clock.js";
+import { TEST_TOKEN } from "../support/fake-http.js";
+import { GIT, recordingGit } from "../support/git.js";
+import { CODE_HOST_RULES, type CodeHostCase } from "./code-host.js";
+
+const BRANCH = "nightcrew/key/attempt-1";
+
+/** Runs a command as the crew does: in the worktree, with only the environment the command names. */
+function runIn(worktree: string, log: AttemptCommand[]): AttemptContext["run"] {
+  return (command) => {
+    log.push(command);
+    return new Promise<CommandOutcome>((resolve, reject) => {
+      const child = spawn(command.command, [...command.args], { cwd: worktree, env: { ...command.env }, timeout: command.timeoutMs });
+      let stdout = "";
+      let stderr = "";
+      child.stdout.on("data", (chunk: Buffer) => (stdout += chunk.toString("utf8")));
+      child.stderr.on("data", (chunk: Buffer) => (stderr += chunk.toString("utf8")));
+      child.on("error", reject);
+      child.on("close", (code) => resolve({ exitCode: code ?? 1, stdout, stderr }));
+    });
+  };
+}
+
+interface Setup {
+  readonly fake: FakeGitHub;
+  readonly host: GitHub;
+  readonly context: AttemptContext;
+  readonly commands: AttemptCommand[];
+  readonly clock: ManualClock;
+}
+
+async function setUp(t: TestContext, token = TEST_TOKEN, gitProgram = GIT): Promise<Setup> {
+  const fake = await FakeGitHub.start(t);
+  const clock = new ManualClock();
+  const commands: AttemptCommand[] = [];
+  const host = new GitHub({
+    settings: { repo: REPO, token, mainBranch: MAIN, git: gitProgram, apiOrigin: fake.origin, gitOrigin: fake.origin, allowPlainHttp: true },
+    clock,
+    signal: new AbortController().signal,
+    mask: createMask(),
+    timeoutMs: 10_000,
+  });
+  const context: AttemptContext = {
+    jobKey: "key",
+    attemptId: createAttemptId(),
+    worktree: fake.work,
+    signal: new AbortController().signal,
+    run: runIn(fake.work, commands),
+  };
+  return { fake, host, context, commands, clock };
+}
+
+interface GitHubCase {
+  readonly fake: FakeGitHub;
+  readonly commands: AttemptCommand[];
+  readonly given: CodeHostCase;
+}
+
+async function createCase(t: TestContext): Promise<GitHubCase> {
+  const { fake, host, context, commands } = await setUp(t);
+  const sha = await fake.commit("the candidate");
+  const otherSha = await fake.commit("another candidate");
+  return { fake, commands, given: { host, context, branch: BRANCH, sha, otherSha } };
+}
+
+for (const { name, check } of CODE_HOST_RULES) {
+  test(`the GitHub code host: ${name}`, async (t) => {
+    const { fake, commands, given } = await createCase(t);
+    await check(given);
+    // What the rule leaves on the fork: the candidate on the branch, or no branch at all, and never the other commit.
+    assert.ok([undefined, given.sha].includes(await fake.head(given.branch)), "the branch holds the candidate or nothing");
+    assert.deepEqual(commands.filter(({ command }) => command !== GIT), [], "only the configured git ran");
+  });
+}
+
+test("a push goes to the branch through git, with no hook, no other helper and no token on the command line", async (t) => {
+  const { fake, host, context, commands } = await setUp(t);
+  const sha = await fake.commit("the candidate");
+  const marker = join(fake.work, "hook-ran");
+  const hook = join(fake.work, ".git", "hooks", "pre-push");
+  writeFileSync(hook, `#!/bin/sh\ntouch '${marker}'\n`);
+  chmodSync(hook, 0o755);
+  // The hook works: git runs it when it is asked to.
+  await git(fake.work, "-c", "core.hooksPath=.git/hooks", "hook", "run", "pre-push");
+  assert.ok(existsSync(marker));
+  rmSync(marker);
+
+  await host.push({ context, branch: BRANCH, sha });
+  assert.equal(await fake.head(BRANCH), sha);
+  assert.ok(!existsSync(marker), "the repository's pre-push hook never runs");
+
+  const [push] = commands;
+  assert.equal(commands.length, 1);
+  assert.equal(push?.command, GIT);
+  const args = push?.args ?? [];
+  for (const setting of ["core.hooksPath=/dev/null", "credential.helper=", "http.followRedirects=false", "protocol.allow=never"]) {
+    assert.ok(args.includes(setting), setting);
+  }
+  assert.ok(args.includes(`nightcrew.attempt=${context.attemptId}`));
+  assert.deepEqual(args.slice(-2), [`${fake.origin}/${REPO}.git`, `${sha}:refs/heads/${BRANCH}`]);
+  for (const forbidden of ["--force", "--force-with-lease", "--no-verify", "-f"]) assert.ok(!args.includes(forbidden), forbidden);
+  assert.ok(!args.some((arg) => arg.startsWith("+")));
+  assert.ok(!args.some((arg) => arg.includes(TEST_TOKEN)), "the token is never on the command line");
+  assert.equal(push?.env?.[GIT_TOKEN_VARIABLE], TEST_TOKEN, "only the git process's environment holds the token");
+  assert.equal(push?.env?.["GIT_TERMINAL_PROMPT"], "0");
+  assert.ok(fake.http.requests.every(({ url }) => !url.includes(TEST_TOKEN)), "no URL holds the token");
+  assert.ok(fake.http.requests.some(({ url, headers }) => url.endsWith("/git-receive-pack") && headers.authorization?.startsWith("Basic ")));
+});
+
+test("a push runs the configured git, by the path NIGHTCREW_GIT names", async (t) => {
+  const recording = recordingGit(t);
+  const { fake, host, context, commands } = await setUp(t, TEST_TOKEN, recording.path);
+  const sha = await fake.commit("the candidate");
+  await host.push({ context, branch: BRANCH, sha });
+  assert.deepEqual(commands.map(({ command }) => command), [recording.path], "the command runner was given the configured path");
+  const calls = recording.calls();
+  assert.equal(calls.length, 1);
+  assert.ok(calls[0]?.startsWith(`${recording.path} `), calls[0]);
+  assert.match(calls[0] ?? "", / push --porcelain /u);
+  assert.equal(await fake.head(BRANCH), sha);
+});
+
+test("a git that is not named by an absolute path is refused before anything runs", () => {
+  const options = { clock: new ManualClock(), signal: new AbortController().signal, mask: createMask() };
+  for (const git of ["git", "./git", "bin/git", ""]) {
+    assert.throws(() => new GitHub({ ...options, settings: { repo: REPO, token: TEST_TOKEN, mainBranch: MAIN, git } }), /absolute path \(NIGHTCREW_GIT\)/u, git);
+  }
+});
+
+test("the credential helper gives a username and the token only for get, and only from the environment", async () => {
+  const { config, env } = gitRemoteInvocation({ repo: REPO }, TEST_TOKEN);
+  const helper = config.find((setting) => setting.startsWith("credential.helper=!"))?.slice("credential.helper=!".length) ?? "";
+  assert.ok(!helper.includes(TEST_TOKEN));
+  const runHelper = (action: string): Promise<string> =>
+    new Promise((resolve) => {
+      const child = spawn("/bin/sh", ["-c", `${helper} "$@"`, "helper", action], { env: { ...env } });
+      let out = "";
+      child.stdout.on("data", (chunk: Buffer) => (out += chunk.toString("utf8")));
+      child.stdin.end("protocol=https\nhost=github.com\n\n");
+      child.on("close", () => resolve(out));
+    });
+  assert.equal(await runHelper("get"), `username=x-access-token\npassword=${TEST_TOKEN}\n`);
+  assert.equal(await runHelper("store"), "");
+  assert.equal(await runHelper("erase"), "");
+});
+
+for (const [name, token] of [
+  ["a wrong token", "not-the-right-token-for-tests"],
+  ["a read-only token", READ_ONLY_TOKEN],
+] as const) {
+  test(`a push with ${name} is a credential error, and the branch does not change`, async (t) => {
+    const { fake, host, context } = await setUp(t);
+    const sha = await fake.commit("the candidate");
+    // The REST read of the branch head works with the right token; git is given the other one.
+    const pushing = new GitHub({
+      settings: { repo: REPO, token, mainBranch: MAIN, git: GIT, apiOrigin: fake.origin, gitOrigin: fake.origin, allowPlainHttp: true },
+      clock: new ManualClock(),
+      signal: new AbortController().signal,
+      mask: createMask(),
+    });
+    Object.defineProperty(pushing, "branchHead", { value: (branch: string) => host.branchHead(branch) });
+    const error = await pushing.push({ context, branch: BRANCH, sha }).catch((caught: unknown) => caught);
+    assert.ok(error instanceof CredentialError, String(error));
+    assert.match(error.message, /refused NIGHTCREW_GITHUB_TOKEN \(git push/);
+    assert.ok(!error.message.includes(token));
+    assert.equal(await fake.head(BRANCH), undefined);
+  });
+}
+
+for (const [status, token] of [
+  [401, "not-the-right-token-for-tests"],
+  [403, READ_ONLY_TOKEN],
+] as const) {
+  test(`a REST ${status} is a credential error after one request`, async (t) => {
+    const { fake } = await setUp(t);
+    const host = new GitHub({
+      settings: { repo: REPO, token, mainBranch: MAIN, git: GIT, apiOrigin: fake.origin, gitOrigin: fake.origin, allowPlainHttp: true },
+      clock: new ManualClock(),
+      signal: new AbortController().signal,
+      mask: createMask(),
+    });
+    const call = status === 401 ? host.mainHead() : host.openPullRequest({ branch: MAIN, title: "t", body: "b" });
+    const error = await call.catch((caught: unknown) => caught);
+    assert.ok(error instanceof CredentialError, String(error));
+    assert.match(error.message, new RegExp(`: ${status}\\)`));
+    assert.equal(fake.http.requests.length, 1);
+  });
+}
+
+test("a merge makes a merge commit, and main is read from GitHub afterwards", async (t) => {
+  const { fake, host, context } = await setUp(t);
+  const before = await host.mainHead();
+  const sha = await fake.commit("the candidate");
+  await host.push({ context, branch: BRANCH, sha });
+  const pull = await host.openPullRequest({ branch: BRANCH, title: "fix [key]", body: "" });
+  await host.merge({ number: pull.number, expectedHeadSha: sha });
+  const after = await host.mainHead();
+  assert.notEqual(after, sha, "main is the merge commit, not the pull request head");
+  assert.deepEqual(await fake.parents(after), [before, sha]);
+  const merge = fake.http.to(`/repos/${REPO}/pulls/${pull.number}/merge`)[0];
+  assert.deepEqual(JSON.parse(merge?.body ?? "{}"), { sha, merge_method: "merge" });
+  assert.equal(fake.pulls[0]?.base, MAIN);
+});
+
+test("a merge that GitHub refuses with 409 is a head change, and merges nothing", async (t) => {
+  const { fake, host, context } = await setUp(t);
+  const sha = await fake.commit("the candidate");
+  await host.push({ context, branch: BRANCH, sha });
+  const pull = await host.openPullRequest({ branch: BRANCH, title: "fix [key]", body: "" });
+  const main = await host.mainHead();
+  await assert.rejects(host.merge({ number: pull.number, expectedHeadSha: "e".repeat(40) }), HeadChangedError);
+  assert.equal(await host.mainHead(), main);
+});
+
+test("a rate limit makes the host wait for the reset, then ask again", async (t) => {
+  const { fake, host, clock } = await setUp(t);
+  const reset = Math.floor(clock.now().getTime() / 1000) + 120;
+  fake.options.queued.push({ status: 403, body: { message: "API rate limit exceeded" }, headers: { "x-ratelimit-remaining": "0", "x-ratelimit-reset": String(reset) } });
+  assert.equal(await host.mainHead(), await fake.head(MAIN));
+  assert.ok(clock.monoMs() >= 120_000, `waited ${clock.monoMs()} ms`);
+  assert.equal(fake.http.requests.length, 2);
+});
+
+test("titles and bodies mention nobody, link nothing, stay short and are masked", async (t) => {
+  const { fake, host, context } = await setUp(t);
+  const sha = await fake.commit("the candidate");
+  await host.push({ context, branch: BRANCH, sha });
+  const secret = ["gh", "p_", "A1b2".repeat(9)].join("");
+  const body = `ping @${OWNER} about #12 in \`x\` with ${secret} ${"long ".repeat(2_000)}`;
+  await host.openPullRequest({ branch: BRANCH, title: "fix @here #1 [key]", body });
+  const [pull] = fake.pulls;
+  assert.equal(pull?.title, "fix \uFF20here \uFF031 [key]");
+  assert.ok(!/[@#`]/u.test(pull?.body ?? "@"));
+  assert.ok(!(pull?.body ?? secret).includes(secret));
+  assert.ok([...(pull?.body ?? "")].length < 4_000);
+  assert.equal(safeText("plain", createMask()), "plain");
+});
+
+test("opening a pull request that already exists finds the existing one", async (t) => {
+  const { fake, host, context } = await setUp(t);
+  const sha = await fake.commit("the candidate");
+  await host.push({ context, branch: BRANCH, sha });
+  const first = await host.openPullRequest({ branch: BRANCH, title: "fix [key]", body: "" });
+  assert.deepEqual(await host.openPullRequest({ branch: BRANCH, title: "fix [key]", body: "" }), first);
+  assert.equal(fake.pulls.length, 1);
+});
+
+test("GitHub is reached only at its own hosts", () => {
+  const options = { clock: new ManualClock(), signal: new AbortController().signal, mask: createMask() };
+  const settings = { repo: REPO, token: TEST_TOKEN, mainBranch: MAIN, git: GIT };
+  assert.throws(() => new GitHub({ ...options, settings: { ...settings, apiOrigin: "https://evil.example" } }), /only reached/);
+  assert.throws(() => new GitHub({ ...options, settings: { ...settings, apiOrigin: "http://evil.example:80", allowPlainHttp: true } }), /only reached/);
+  assert.equal(new GitHub({ ...options, settings }).http.origin, "https://api.github.com");
+  assert.equal(gitRemoteInvocation({ repo: REPO }, TEST_TOKEN).url, `https://github.com/${REPO}.git`);
+});
