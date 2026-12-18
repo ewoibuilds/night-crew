@@ -141,6 +141,12 @@ test("a wrong call exits 125 with a message before bubblewrap starts", async (t)
   const { work, tmp } = place;
   const missing = join(place.outside, "missing");
   const env = { HOME: place.home, PATH: "/usr/bin:/bin" };
+  const config = join(place.home, ".config");
+  const settings = join(config, "night-crew");
+  mkdirSync(settings, { recursive: true });
+  writeFileSync(join(settings, "env"), "NIGHTCREW_PROBE_NAME=not a secret\n");
+  const homeLink = join(place.outside, "home-link");
+  symlinkSync(place.home, homeLink);
   const cases: [string, string[], NodeJS.ProcessEnv][] = [
     ["a relative worktree", ["--work", "worktree", "--tmp", tmp, "--", "/bin/true"], env],
     ["a missing temp folder", ["--work", work, "--tmp", missing, "--", "/bin/true"], env],
@@ -156,6 +162,14 @@ test("a wrong call exits 125 with a message before bubblewrap starts", async (t)
     ["an --env that sets PATH", ["--work", work, "--tmp", tmp, "--env", "PATH=/tmp", "--", "/bin/true"], env],
     ["a relative HOME", ["--work", work, "--tmp", tmp, "--", "/bin/true"], { ...env, HOME: "home" }],
     ["no HOME", ["--work", work, "--tmp", tmp, "--", "/bin/true"], { PATH: env.PATH }],
+    ["the home folder as the worktree", ["--work", place.home, "--tmp", tmp, "--", "/bin/true"], env],
+    ["the home folder as the temp folder", ["--work", work, "--tmp", place.home, "--", "/bin/true"], env],
+    ["the home folder read-only", ["--work", work, "--tmp", tmp, "--ro", place.home, "--", "/bin/true"], env],
+    ["a folder that holds the home folder", ["--work", work, "--tmp", tmp, "--ro", join(place.home, ".."), "--", "/bin/true"], env],
+    ["a link to the home folder", ["--work", work, "--tmp", tmp, "--ro", homeLink, "--", "/bin/true"], env],
+    ["a folder that holds the settings", ["--work", work, "--tmp", tmp, "--ro", config, "--", "/bin/true"], env],
+    ["the settings folder", ["--work", work, "--tmp", tmp, "--ro", settings, "--", "/bin/true"], env],
+    ["a file in the settings folder", ["--work", work, "--tmp", tmp, "--ro", join(settings, "env"), "--", "/bin/true"], env],
   ];
   for (const [name, args, callEnv] of cases) {
     const ran = await run(SANDBOX, args, callEnv);
