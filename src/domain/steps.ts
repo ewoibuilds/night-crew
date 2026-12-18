@@ -14,6 +14,8 @@ export const JOB_STEPS = [
   "decide",
   "gate",
   "open_pr",
+  "update",
+  "retest",
   "merge_check",
   "merge",
 ] as const;
@@ -55,6 +57,8 @@ export const STEP_ROLES: Readonly<Record<CrewStep, CrewRole>> = {
   gate: "verifier",
   push: "supervisor",
   open_pr: "supervisor",
+  update: "supervisor",
+  retest: "verifier",
   merge_check: "verifier",
   merge: "supervisor",
 };
@@ -88,7 +92,8 @@ export const NEXT_STEPS: Readonly<Partial<Record<JobState, readonly JobStep[]>>>
   ANALYSING: ["push", "analyse"],
   REVIEWING: ["review", "decide", "gate"],
   GATE_OK: ["open_pr"],
-  PR_OPEN: ["merge_check", "merge"],
+  // A merge that finds main moved goes back to `update`, so the job is still PR_OPEN there.
+  PR_OPEN: ["update", "retest", "merge_check", "merge"],
 };
 
 const CHECKS: readonly JobStep[] = ["fix", "fingerprint", "verify", "break", "push", "analyse", "review", "decide", "begin_attempt"];

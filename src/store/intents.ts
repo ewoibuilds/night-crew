@@ -1,7 +1,7 @@
 import type { SQLOutputValue } from "node:sqlite";
 import { inTransaction, type Database } from "./database.js";
 
-export type IntentKind = "push" | "open_pr" | "merge";
+export type IntentKind = "push" | "open_pr" | "merge" | "update_branch";
 
 export interface Intent {
   readonly id: number;
@@ -30,6 +30,10 @@ export class IntentStore {
   find(jobKey: string, kind: IntentKind, sha: string): Intent | undefined {
     const row = this.db.prepare("SELECT * FROM intents WHERE job_key = ? AND kind = ? AND sha = ?").get(jobKey, kind, sha);
     return row === undefined ? undefined : toIntent(row);
+  }
+
+  ofJob(jobKey: string, kind: IntentKind): Intent[] {
+    return this.db.prepare("SELECT * FROM intents WHERE job_key = ? AND kind = ? ORDER BY id").all(jobKey, kind).map(toIntent);
   }
 
   open(): Intent[] {

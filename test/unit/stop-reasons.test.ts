@@ -83,7 +83,7 @@ test("the kill switch finishes the current step, and the night goes on when it i
   rmSync(file);
   assert.equal(await night.run(), "window_closed");
   assert.equal(night.jobs()[0]?.state, "MERGED");
-  assert.match(reportOf(night), /stopped at \d\d:\d\d \S+, picked up at \d\d:\d\d \S+ from step 5 of 15 \(fingerprint\)/);
+  assert.match(reportOf(night), /stopped at \d\d:\d\d \S+, picked up at \d\d:\d\d \S+ from step 5 of 17 \(fingerprint\)/);
 });
 
 test("a failed preflight starts no work", async (t) => {

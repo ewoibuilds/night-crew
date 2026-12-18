@@ -4,7 +4,7 @@ import { JOB_STEPS, STATE_AFTER, stepNumber, type CrewRole, type JobStep } from 
 import { UnknownTransitionError } from "../domain/transitions.js";
 import type { Job } from "../store/jobs.js";
 import { sumOf, type TokenSpend } from "../store/tokens.js";
-import { limitText, MAX_FINDING_BYTES } from "../util/limit-text.js";
+import { limitText, MAX_EVIDENCE_BYTES, MAX_FINDING_BYTES } from "../util/limit-text.js";
 import { timeOf, type CrewServices } from "./services.js";
 
 export interface StepCheckpoint {
@@ -74,6 +74,7 @@ function saveInTransaction(services: CrewServices, update: JobUpdate, to: JobSta
       store.findings.add(findingsOf, { source, text: limitText(mask(text), MAX_FINDING_BYTES) });
     }
   }
+  if (result.diff !== undefined) store.attempts.keepDiff(result.diff.attemptId, limitText(mask(result.diff.patch), MAX_EVIDENCE_BYTES));
   if (result.hold !== undefined) store.holds.add(services.runId, { ...result.hold, at, note: mask(result.hold.note) });
   const spent = result.spend === undefined ? {} : saveSpend(services, job, result.spend, at);
   if (checkpoint !== undefined) {
@@ -131,5 +132,6 @@ export async function saveUpdate(services: CrewServices, update: JobUpdate): Pro
   }
   journal.publish();
   if (to !== undefined) await hooks.reached(`state:${to}`);
+  if (update.checkpoint !== undefined) await hooks.reached(`step:${update.checkpoint.step}`);
   return saved;
 }

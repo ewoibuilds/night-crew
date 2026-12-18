@@ -12,10 +12,9 @@ import { parkJob, saveUpdate } from "../omega/save-step.js";
 import type { CrewServices } from "../omega/services.js";
 import { checkMerge } from "../omega/side-effects.js";
 import type { Job } from "../store/jobs.js";
-import { limitText } from "../util/limit-text.js";
+import { limitText, MAX_EVIDENCE_BYTES } from "../util/limit-text.js";
 
 const MAX_CRASHES = 2;
-const MAX_EVIDENCE_BYTES = 64 * 1024;
 
 const mergeIsDone = ({ store }: CrewServices, job: Job): boolean =>
   job.candidateSha !== null && store.intents.find(job.key, "merge", job.candidateSha)?.result === job.candidateSha;
@@ -72,8 +71,11 @@ async function recheckGate(services: CrewServices, run: JobRun): Promise<void> {
   const { job } = run;
   if (mergeIsDone(services, job)) return;
   if (job.state === "PR_OPEN") {
+    // After an update the head is new and not tested yet. The retest step checks it.
+    if (job.candidateSha !== null && services.store.intents.find(job.key, "update_branch", job.candidateSha) !== undefined) return;
     const refusal = await checkMerge(run);
-    if (refusal !== undefined) await parkJob(services, job, refusal.reason, refusal.note);
+    // When only main moved, the job updates its branch and tests it again.
+    if (refusal !== undefined && refusal.reason !== "main_moved") await parkJob(services, job, refusal.reason, refusal.note);
     return;
   }
   const { verdict, reading } = await waitForGate(services, run.gateTarget);

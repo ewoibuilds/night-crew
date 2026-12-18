@@ -6,7 +6,7 @@ import { CredentialError } from "../../src/adapters/ask.js";
 import type { Builder, CodeHost } from "../../src/adapters/types.js";
 import { StopControl } from "../../src/process/stop-control.js";
 import { branchName } from "../../src/domain/job-key.js";
-import { judgeBranch, judgeFoundPullRequest, judgeMerged } from "../../src/omega/side-effects.js";
+import { judgeBranch, judgeFoundPullRequest, judgeMerged, judgeUpdated } from "../../src/omega/side-effects.js";
 import { REVIEWER_MODEL } from "../fakes/adapters.js";
 import { gateKey } from "../fakes/world.js";
 import { assertNothingRepeated, assertOneOfEverything } from "../harness/assertions.js";
@@ -16,6 +16,8 @@ import { waitUntil } from "../support/wait.js";
 
 const OTHER = "f".repeat(40);
 const MERGED = ["MERGED", null];
+
+const OPENED = "2026-12-18T10:00:00Z";
 
 const firstEnd = (night: TestNight): unknown[] => [night.jobs()[0]?.state, night.jobs()[0]?.park];
 
@@ -28,19 +30,43 @@ test("a push intent is judged by the remote branch", () => {
 
 test("a pull request intent adopts what exists, but not a closed one", () => {
   assert.deepEqual(judgeFoundPullRequest(undefined), { kind: "not_done" });
-  assert.deepEqual(judgeFoundPullRequest({ number: 7, status: "open", headSha: "a" }), { kind: "done", result: "7" });
-  const closed = judgeFoundPullRequest({ number: 7, status: "closed", headSha: "a" });
+  assert.deepEqual(judgeFoundPullRequest({ number: 7, status: "open", headSha: "a", createdAt: OPENED }), { kind: "done", result: "7" });
+  const closed = judgeFoundPullRequest({ number: 7, status: "closed", headSha: "a", createdAt: OPENED });
   assert.equal(closed.kind === "refused" && closed.reason, "unexplained");
 });
 
 test("a merge intent is done only when our commit was merged", () => {
-  assert.deepEqual(judgeMerged({ number: 7, status: "merged", headSha: "a" }, "a"), { kind: "done", result: "a" });
-  assert.deepEqual(judgeMerged({ number: 7, status: "open", headSha: "a" }, "a"), { kind: "not_done" });
+  assert.deepEqual(judgeMerged({ number: 7, status: "merged", headSha: "a", createdAt: OPENED }, "a"), { kind: "done", result: "a" });
+  assert.deepEqual(judgeMerged({ number: 7, status: "open", headSha: "a", createdAt: OPENED }, "a"), { kind: "not_done" });
   for (const pullRequest of [{ status: "merged", headSha: "b" }, { status: "closed", headSha: "a" }] as const) {
-    const seen = judgeMerged({ number: 7, ...pullRequest }, "a");
+    const seen = judgeMerged({ number: 7, createdAt: OPENED, ...pullRequest }, "a");
     assert.equal(seen.kind === "refused" && seen.reason, "unexplained");
   }
 });
+
+test("an update intent is done once the pull request has another head", () => {
+  assert.deepEqual(judgeUpdated({ number: 7, status: "open", headSha: "b", createdAt: OPENED }, "a"), { kind: "done", result: "b" });
+  assert.deepEqual(judgeUpdated({ number: 7, status: "open", headSha: "a", createdAt: OPENED }, "a"), { kind: "not_done" });
+  for (const status of ["merged", "closed"] as const) {
+    const seen = judgeUpdated({ number: 7, status, headSha: "b", createdAt: OPENED }, "a");
+    assert.equal(seen.kind === "refused" && seen.reason, "unexplained");
+  }
+});
+
+for (const point of ["intent:update_branch", "effect:update_branch"]) {
+  test(`a crash at ${point} updates the branch once, retests it and merges the new head`, async (t) => {
+    const night = TestNight.with(t, { 1: { mainMovesWhenOpened: true } });
+    await crash(night, point);
+    const tested = candidateOf(night);
+    assert.equal(await night.run(), "window_closed");
+    assert.deepEqual(firstEnd(night), MERGED);
+    const merged = candidateOf(night);
+    assert.deepEqual(night.world.calls("update_branch").map(({ subject }) => subject), [`1 ${tested}`], "updated once");
+    assert.deepEqual(night.world.parentsOf(merged)[0], tested);
+    assert.deepEqual(night.world.calls("merge").map(({ subject }) => subject), [`1 ${merged}`]);
+    assertOneOfEverything(night);
+  });
+}
 
 test("another commit on the remote branch parks the job as a conflict", async (t) => {
   const night = TestNight.with(t, { 1: {} });
@@ -135,7 +161,7 @@ test("a Fixer run that a crash interrupted is a used attempt", async (t) => {
   const night = TestNight.with(t, { 1: { exitCodes: [1, 1, 0] } });
   await crash(night, "state:FIXING");
   assert.equal(await night.run(), "window_closed");
-  assert.deepEqual(attemptStatuses(night), ["killed", "failed", "failed"]);
+  assert.deepEqual(attemptStatuses(night), ["killed", "failed"], "the interrupted run is candidate 1 of 2");
   assert.deepEqual(firstEnd(night), ["PARKED", "attempts_exhausted"]);
 });
 

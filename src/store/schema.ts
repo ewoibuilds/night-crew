@@ -1,4 +1,4 @@
-export const SCHEMA_VERSION = 5;
+export const SCHEMA_VERSION = 7;
 
 /** The tables of version 1. A new database gets them and then every migration, so it is the same as a migrated one. */
 export const SCHEMA = `
@@ -199,5 +199,26 @@ ALTER TABLE jobs ADD COLUMN behaviour TEXT CHECK (behaviour IS NULL OR behaviour
 `,
   5: `
 ALTER TABLE token_use ADD COLUMN usd_micros INTEGER CHECK (usd_micros IS NULL OR usd_micros >= 0);
+`,
+  // SQLite cannot change a CHECK, so the table is copied whole into one that also allows an update of a branch.
+  6: `
+CREATE TABLE intents_6 (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  job_key TEXT NOT NULL REFERENCES jobs (job_key),
+  kind TEXT NOT NULL CHECK (kind IN ('push', 'open_pr', 'merge', 'update_branch')),
+  sha TEXT NOT NULL,
+  main_sha TEXT,
+  created_at TEXT NOT NULL,
+  result TEXT,
+  resolved_at TEXT,
+  UNIQUE (job_key, kind, sha)
+) STRICT;
+INSERT INTO intents_6 (id, job_key, kind, sha, main_sha, created_at, result, resolved_at)
+  SELECT id, job_key, kind, sha, main_sha, created_at, result, resolved_at FROM intents;
+DROP TABLE intents;
+ALTER TABLE intents_6 RENAME TO intents;
+`,
+  7: `
+ALTER TABLE jobs ADD COLUMN checks_since TEXT;
 `,
 };

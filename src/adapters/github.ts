@@ -4,7 +4,15 @@ import type { Clock } from "../util/clock.js";
 import { limitText } from "../util/limit-text.js";
 import { CredentialError } from "./ask.js";
 import { arrayOf, HttpClient, isCount, isObject, isString } from "./http.js";
-import { HeadChangedError, type AttemptContext, type CodeHost, type PullRequest } from "./types.js";
+import {
+  HeadChangedError,
+  MainMovedError,
+  UpdateConflictError,
+  type AttemptContext,
+  type CheckRun,
+  type CodeHost,
+  type PullRequest,
+} from "./types.js";
 
 export const GITHUB_API = "https://api.github.com";
 export const GITHUB_GIT = "https://github.com";
@@ -12,6 +20,9 @@ export const GITHUB_GIT = "https://github.com";
 export const GIT_TOKEN_VARIABLE = "NIGHTCREW_GIT_TOKEN";
 const TOKEN_SETTING = "NIGHTCREW_GITHUB_TOKEN";
 const PUSH_TIMEOUT_MS = 5 * 60_000;
+const CHECK_RUNS_PAGE = 100;
+/** More check runs than this on one commit is no answer. */
+const MAX_CHECK_RUN_PAGES = 10;
 const MAX_TEXT_CHARACTERS = 3_990;
 const SHA = /^[0-9a-f]{40}$/u;
 /** git's own client messages for a 401 or 403, read with LC_ALL=C. */
@@ -104,7 +115,21 @@ interface GitHubPull {
   readonly state: string;
   readonly merged_at: string | null;
   readonly head: { readonly sha: string; readonly ref: string };
+  readonly merge_commit_sha?: string | null;
+  readonly created_at: string;
 }
+
+/** A check run as GitHub lists it. A run may carry `created_at`; every run has `started_at`. */
+interface GitHubCheckRun {
+  readonly name: string;
+  readonly status: string;
+  readonly conclusion: string | null;
+  readonly app: { readonly slug: string };
+  readonly started_at?: string | null;
+  readonly created_at?: string | null;
+}
+
+const isTime = (value: unknown): value is string => isString(value) && !Number.isNaN(Date.parse(value));
 
 const isSha = (value: unknown): value is string => isString(value) && SHA.test(value);
 
@@ -118,14 +143,38 @@ const isPull = (value: unknown): value is GitHubPull =>
   (value["merged_at"] === null || isString(value["merged_at"])) &&
   isObject(value["head"]) &&
   isSha(value["head"]["sha"]) &&
-  isString(value["head"]["ref"]);
+  isString(value["head"]["ref"]) &&
+  isTime(value["created_at"]);
 
 const isMerged = (value: unknown): value is { merged: boolean } => isObject(value) && typeof value["merged"] === "boolean";
 
-const toPullRequest = ({ number, state, merged_at: mergedAt, head }: GitHubPull): PullRequest => ({
+const isCheckRun = (value: unknown): value is GitHubCheckRun =>
+  isObject(value) &&
+  isString(value["name"]) &&
+  isString(value["status"]) &&
+  (value["conclusion"] === null || isString(value["conclusion"])) &&
+  isObject(value["app"]) &&
+  isString(value["app"]["slug"]) &&
+  value["app"]["slug"] !== "" &&
+  (isTime(value["created_at"]) || ((value["created_at"] === undefined || value["created_at"] === null) && isTime(value["started_at"])));
+
+const isCheckRunPage = (value: unknown): value is { total_count: number; check_runs: GitHubCheckRun[] } =>
+  isObject(value) && isCount(value["total_count"]) && arrayOf(isCheckRun)(value["check_runs"]);
+
+/** `created_at` when the run has one, else `started_at`. The page guard made sure one of them is a time. */
+const toCheckRun = ({ name, status, conclusion, app, started_at: startedAt, created_at: createdAt }: GitHubCheckRun): CheckRun => ({
+  name,
+  status,
+  conclusion,
+  app: app.slug,
+  createdAt: createdAt ?? startedAt ?? "",
+});
+
+const toPullRequest = ({ number, state, merged_at: mergedAt, head, created_at: createdAt }: GitHubPull): PullRequest => ({
   number,
   status: mergedAt !== null ? "merged" : state === "open" ? "open" : "closed",
   headSha: head.sha,
+  createdAt,
 });
 
 const refPath = (branch: string): string => branch.split("/").map(encodeURIComponent).join("/");
@@ -238,7 +287,52 @@ export class GitHub implements CodeHost {
     if (answer.status === 409 || (answer.status === 422 && /head|sha/iu.test(answer.text))) {
       throw new HeadChangedError(`GitHub refused to merge pull request ${number}, because its head is not ${expectedHeadSha}`);
     }
+    if (answer.status === 405 && /up.to.date|out.of.date/iu.test(answer.text)) {
+      throw new MainMovedError(`GitHub refused to merge pull request ${number}, because its branch is not up to date with main`);
+    }
     if (answer.status !== 200) throw new Error(`GitHub did not merge pull request ${number} (${answer.status}).`);
     if (!this.http.parse(answer, isMerged, "the merge").merged) throw new Error(`GitHub did not merge pull request ${number}.`);
+  }
+
+  /** Read only once GitHub says the pull request is merged: before that, the field names a test merge. */
+  async mergeCommit(number: number): Promise<string | undefined> {
+    const found = await this.http.getJson({ path: `${this.repoPath}/pulls/${number}` }, isPull, "a pull request");
+    if (found === undefined) throw this.http.noAnswer(`pull request ${number} was not found`);
+    if (found.merged_at === null) return undefined;
+    if (!isSha(found.merge_commit_sha)) throw this.http.noAnswer(`merged pull request ${number} names no merge commit`);
+    return found.merge_commit_sha;
+  }
+
+  async checkRuns(sha: string): Promise<readonly CheckRun[]> {
+    if (!isSha(sha)) throw new Error("Only a full commit sha has check runs.");
+    const runs: CheckRun[] = [];
+    for (let page = 1; page <= MAX_CHECK_RUN_PAGES; page += 1) {
+      const found = await this.http.getJson(
+        { path: `${this.repoPath}/commits/${sha}/check-runs`, query: { per_page: CHECK_RUNS_PAGE, page } },
+        isCheckRunPage,
+        "the check runs of a commit",
+      );
+      if (found === undefined) throw this.http.noAnswer(`the commit ${sha} was not found`);
+      runs.push(...found.check_runs.map(toCheckRun));
+      if (found.check_runs.length < CHECK_RUNS_PAGE || runs.length >= found.total_count) return runs;
+    }
+    throw this.http.noAnswer(`the commit ${sha} has more than ${MAX_CHECK_RUN_PAGES * CHECK_RUNS_PAGE} check runs`);
+  }
+
+  /** GitHub's "update a pull request branch": a merge of main into the branch, never a rebase and never a force. */
+  async updateBranch({ number, expectedHeadSha }: { readonly number: number; readonly expectedHeadSha: string }): Promise<void> {
+    if (!isSha(expectedHeadSha)) throw new Error("Only a full commit sha is expected.");
+    const answer = await this.http.request({
+      method: "PUT",
+      path: `${this.repoPath}/pulls/${number}/update-branch`,
+      json: { expected_head_sha: expectedHeadSha },
+      accept: [202, 409, 422],
+    });
+    if (answer.status === 202) return;
+    if (/conflict/iu.test(answer.text)) throw new UpdateConflictError(`main cannot be merged into pull request ${number} without a conflict`);
+    if (answer.status === 409 || (answer.status === 422 && /head|sha/iu.test(answer.text))) {
+      throw new HeadChangedError(`GitHub refused to update pull request ${number}, because its head is not ${expectedHeadSha}`);
+    }
+    throw new Error(`GitHub did not update pull request ${number} (${answer.status}).`);
   }
 }

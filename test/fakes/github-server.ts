@@ -46,7 +46,23 @@ export interface FakePull {
   headSha: string;
   state: "open" | "closed";
   mergedAt: string | null;
+  mergeCommit: string | null;
+  /** GitHub's time, to the second. */
+  readonly createdAt: string;
 }
+
+/** A check run in GitHub's own fields. Without `app` it is a GitHub Actions run; without `started_at`, it started before the night. */
+export interface FakeCheckRun {
+  readonly name: string;
+  readonly status: string;
+  readonly conclusion: string | null;
+  readonly app?: { readonly slug: string } | null;
+  readonly started_at?: string | null;
+  readonly created_at?: string;
+}
+
+/** GitHub writes times to the second. */
+const gitHubTime = (date: Date): string => date.toISOString().replace(/\.\d{3}Z$/u, "Z");
 
 export interface FakeGitHubOptions {
   /** The `x-oauth-scopes` header of every answer. */
@@ -61,6 +77,10 @@ export interface FakeGitHubOptions {
   actionsSecretsBody: unknown;
   /** The next answers to GET requests, before the fake answers itself. */
   queued: { status: number; body: unknown; headers?: Record<string, string> }[];
+  /** The check runs of each commit. */
+  checkRuns: Record<string, FakeCheckRun[]>;
+  /** The ruleset "require branches to be up to date before merging". */
+  requireUpToDate: boolean;
 }
 
 type Access = "write" | "read" | undefined;
@@ -79,6 +99,8 @@ export class FakeGitHub {
     actionsSecrets: [],
     actionsSecretsBody: undefined,
     queued: [],
+    checkRuns: {},
+    requireUpToDate: false,
   };
 
   private constructor(
@@ -125,6 +147,20 @@ export class FakeGitHub {
 
   async head(branch: string): Promise<string | undefined> {
     return git(this.bare, "rev-parse", "--verify", "-q", `refs/heads/${branch}`).catch(() => undefined);
+  }
+
+  /** A new commit on main that changes another file than the candidates do, pushed to GitHub. */
+  async advanceMain(name: string): Promise<string> {
+    const main = await this.head(MAIN);
+    if (main === undefined) throw new Error("main is missing");
+    await git(this.work, "fetch", "-q", this.bare, `+refs/heads/${MAIN}:refs/remotes/fake/${MAIN}`);
+    await git(this.work, "checkout", "-q", "--detach", main);
+    writeFileSync(join(this.work, "other.py"), `# ${name}\n`);
+    await git(this.work, "add", "other.py");
+    await git(this.work, "commit", "-q", "-m", name);
+    const sha = await git(this.work, "rev-parse", "HEAD");
+    await git(this.work, "push", "-q", this.bare, `${sha}:refs/heads/${MAIN}`);
+    return sha;
   }
 
   async parents(sha: string): Promise<string[]> {
@@ -187,16 +223,55 @@ export class FakeGitHub {
       return { status: 200, body: list };
     }
     if (path === `${repo}/pulls` && request.method === "POST") return this.open(JSON.parse(request.body) as Record<string, unknown>);
-    const pull = /^\/repos\/[^/]+\/[^/]+\/pulls\/(\d+)(\/merge)?$/u.exec(path);
+    const checks = /^\/repos\/[^/]+\/[^/]+\/commits\/([0-9a-f]{40})\/check-runs$/u.exec(path);
+    if (checks !== null) return this.checks(checks[1] ?? "", url);
+    const pull = /^\/repos\/[^/]+\/[^/]+\/pulls\/(\d+)(\/merge|\/update-branch)?$/u.exec(path);
     const found = this.pulls.find(({ number }) => number === Number(pull?.[1]));
     if (pull === null || found === undefined) return notFound;
     if (pull[2] === undefined) return { status: 200, body: await this.view(found) };
-    return this.merge(found, JSON.parse(request.body) as Record<string, unknown>);
+    if (request.method !== "PUT") return { status: 404, body: { message: "Not Found" } };
+    const body = JSON.parse(request.body) as Record<string, unknown>;
+    return pull[2] === "/merge" ? this.merge(found, body) : this.updateBranch(found, body);
+  }
+  private async checks(sha: string, url: URL): Promise<{ status: number; body: unknown }> {
+    const exists = await git(this.bare, "cat-file", "-e", `${sha}^{commit}`).then(() => true, () => false);
+    if (!exists) return { status: 422, body: { message: "No commit found for SHA" } };
+    const all = this.options.checkRuns[sha] ?? [];
+    const size = Number(url.searchParams.get("per_page") ?? "30");
+    const page = Number(url.searchParams.get("page") ?? "1");
+    const shown = all.slice((page - 1) * size, page * size);
+    return { status: 200, body: { total_count: all.length, check_runs: shown.map((run, index) => ({ id: index + 1, head_sha: sha, app: { slug: "github-actions" }, started_at: "2026-12-01T00:00:00Z", ...run })) } };
+  }
+  private async isAncestor(ancestor: string, sha: string): Promise<boolean> {
+    return git(this.bare, "merge-base", "--is-ancestor", ancestor, sha).then(() => true, () => false);
+  }
+  /** GitHub's "update a pull request branch": main merged into the branch, only from the expected head. */
+  private async updateBranch(pull: FakePull, body: Record<string, unknown>): Promise<{ status: number; body: unknown }> {
+    await this.view(pull);
+    if (pull.state !== "open") return { status: 422, body: { message: "Pull request is not open" } };
+    if (body["expected_head_sha"] !== pull.headSha) return { status: 422, body: { message: "expected head sha didn't match current head ref." } };
+    const main = await this.head(pull.base);
+    if (main === undefined) return { status: 422, body: { message: "Base does not exist" } };
+    if (await this.isAncestor(main, pull.headSha)) return { status: 422, body: { message: "There are no new commits on the base branch." } };
+    const tree = await git(this.bare, "merge-tree", "--write-tree", pull.headSha, main).catch(() => undefined);
+    if (tree === undefined) return { status: 422, body: { message: "merge conflict between base and head" } };
+    const merged = await git(this.bare, "commit-tree", tree.split("\n", 1)[0] ?? "", "-p", pull.headSha, "-p", main, "-m", `Merge branch '${pull.base}' into ${pull.branch}`);
+    await git(this.bare, "update-ref", `refs/heads/${pull.branch}`, merged, pull.headSha);
+    return { status: 202, body: { message: "Updating pull request branch.", url: `https://github.com/${REPO}/pull/${pull.number}` } };
   }
 
   private async view(pull: FakePull): Promise<unknown> {
     if (pull.state === "open") pull.headSha = (await this.head(pull.branch)) ?? pull.headSha;
-    return { number: pull.number, state: pull.state, merged_at: pull.mergedAt, head: { sha: pull.headSha, ref: pull.branch }, title: pull.title };
+    return {
+      number: pull.number,
+      state: pull.state,
+      merged_at: pull.mergedAt,
+      // GitHub names a test merge here while the pull request is open. Only a merged one names its merge commit.
+      merge_commit_sha: pull.mergeCommit ?? "0".repeat(40),
+      head: { sha: pull.headSha, ref: pull.branch },
+      created_at: pull.createdAt,
+      title: pull.title,
+    };
   }
 
   private async open(body: Record<string, unknown>): Promise<{ status: number; body: unknown }> {
@@ -215,6 +290,8 @@ export class FakeGitHub {
       headSha: sha,
       state: "open",
       mergedAt: null,
+      mergeCommit: null,
+      createdAt: gitHubTime(new Date()),
     };
     this.pulls.push(pull);
     return { status: 201, body: await this.view(pull) };
@@ -228,11 +305,15 @@ export class FakeGitHub {
     if (body["merge_method"] !== "merge") return { status: 422, body: { message: "Invalid merge method" } };
     const main = await this.head(pull.base);
     if (main === undefined) return { status: 422, body: { message: "Base does not exist" } };
+    if (this.options.requireUpToDate && !(await this.isAncestor(main, pull.headSha))) {
+      return { status: 405, body: { message: "Repository rule violations found\n\nThis branch must be up to date with the base branch before it can be merged." } };
+    }
     const tree = (await git(this.bare, "merge-tree", "--write-tree", main, pull.headSha)).split("\n", 1)[0] ?? "";
     const merged = await git(this.bare, "commit-tree", tree, "-p", main, "-p", pull.headSha, "-m", `Merge pull request #${pull.number}`);
     await git(this.bare, "update-ref", `refs/heads/${pull.base}`, merged, main);
     pull.state = "closed";
     pull.mergedAt = new Date().toISOString();
+    pull.mergeCommit = merged;
     return { status: 200, body: { sha: merged, merged: true, message: "Pull Request successfully merged" } };
   }
 

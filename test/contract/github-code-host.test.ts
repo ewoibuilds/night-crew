@@ -12,7 +12,7 @@ import { FakeGitHub, git, MAIN, OWNER, READ_ONLY_TOKEN, REPO } from "../fakes/gi
 import { ManualClock } from "../support/clock.js";
 import { TEST_TOKEN } from "../support/fake-http.js";
 import { GIT, recordingGit } from "../support/git.js";
-import { CODE_HOST_RULES, type CodeHostCase } from "./code-host.js";
+import { CODE_HOST_RULES, CODE_HOST_UPDATE_RULES, type CodeHostCase, type UpdateCase } from "./code-host.js";
 
 const BRANCH = "nightcrew/key/attempt-1";
 
@@ -81,6 +81,31 @@ for (const { name, check } of CODE_HOST_RULES) {
     // What the rule leaves on the fork: the candidate on the branch, or no branch at all, and never the other commit.
     assert.ok([undefined, given.sha].includes(await fake.head(given.branch)), "the branch holds the candidate or nothing");
     assert.deepEqual(commands.filter(({ command }) => command !== GIT), [], "only the configured git ran");
+  });
+}
+
+for (const { name, check } of CODE_HOST_UPDATE_RULES) {
+  test(`the GitHub code host: ${name}`, async (t) => {
+    const { fake, commands, given } = await createCase(t);
+    const update: UpdateCase = {
+      ...given,
+      moveMain: () => fake.advanceMain("somebody else's change"),
+      addCheckRun: (sha, { name, status, conclusion, app, createdAt }) => {
+        const served = { name, status, conclusion, app: { slug: app }, started_at: createdAt };
+        fake.options.checkRuns[sha] = [...(fake.options.checkRuns[sha] ?? []), served];
+      },
+      requireUpToDate: () => {
+        fake.options.requireUpToDate = true;
+      },
+      parentsOf: (sha) => fake.parents(sha),
+    };
+    await check(update);
+    // The branch holds the candidate, an update of it with main, or nothing; never the other commit.
+    const head = await fake.head(given.branch);
+    assert.ok(head === undefined || head === given.sha || (await fake.parents(head))[0] === given.sha, "the branch holds the candidate or its update");
+    assert.deepEqual(commands.filter(({ command }) => command !== GIT), [], "only the configured git ran");
+    const writes = fake.http.requests.filter(({ method }) => method !== "GET").map(({ method, url }) => `${method} ${new URL(url, fake.origin).pathname}`);
+    assert.ok(writes.every((write) => /^(POST \/repos\/[^/]+\/[^/]+\/pulls|PUT \/repos\/[^/]+\/[^/]+\/pulls\/\d+\/(merge|update-branch)|POST \/[^/]+\/[^/]+\.git\/git-receive-pack)$/u.test(write)), writes.join(", "));
   });
 }
 
@@ -222,6 +247,40 @@ test("a merge that GitHub refuses with 409 is a head change, and merges nothing"
   await assert.rejects(host.merge({ number: pull.number, expectedHeadSha: "e".repeat(40) }), HeadChangedError);
   assert.equal(await host.mainHead(), main);
 });
+
+test("a check run names its app's slug, and its created_at wins over its started_at", async (t) => {
+  const { fake, host, context } = await setUp(t);
+  const sha = await fake.commit("the candidate");
+  await host.push({ context, branch: BRANCH, sha });
+  fake.options.checkRuns[sha] = [
+    { name: "SonarQube", status: "queued", conclusion: null, app: { slug: "github-actions" }, started_at: null, created_at: "2026-12-18T10:00:09Z" },
+    { name: "tests", status: "completed", conclusion: "success", app: { slug: "github-actions" }, started_at: "2026-12-18T10:00:03Z", created_at: "2026-12-18T10:00:02Z" },
+    { name: "SonarCloud Code Analysis", status: "completed", conclusion: "success", app: { slug: "sonarqubecloud" }, started_at: "2026-12-18T10:00:04Z" },
+  ];
+  assert.deepEqual(
+    (await host.checkRuns(sha)).map(({ name, app, createdAt }) => [name, app, createdAt]),
+    [
+      ["SonarQube", "github-actions", "2026-12-18T10:00:09Z"],
+      ["tests", "github-actions", "2026-12-18T10:00:02Z"],
+      ["SonarCloud Code Analysis", "sonarqubecloud", "2026-12-18T10:00:04Z"],
+    ],
+  );
+});
+
+for (const [name, run] of [
+  ["no app", { app: null }],
+  ["an app with no slug", { app: {} }],
+  ["no start time", { started_at: null }],
+  ["a start time that is not a time", { started_at: "soon" }],
+] as const) {
+  test(`a page of check runs with ${name} is no answer`, async (t) => {
+    const { fake, host, context } = await setUp(t);
+    const sha = await fake.commit("the candidate");
+    await host.push({ context, branch: BRANCH, sha });
+    fake.options.checkRuns[sha] = [{ name: "tests", status: "completed", conclusion: "success", ...run } as never];
+    await assert.rejects(host.checkRuns(sha), /the check runs of a commit does not have the expected shape/u);
+  });
+}
 
 test("a rate limit makes the host wait for the reset, then ask again", async (t) => {
   const { fake, host, clock } = await setUp(t);

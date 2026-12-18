@@ -1,7 +1,8 @@
 import type { SQLOutputValue } from "node:sqlite";
 import type { Database } from "./database.js";
 
-export const MAX_ATTEMPTS = 3;
+/** At most two candidates per job: the second starts from the first one's base, after the first one failed. */
+export const MAX_ATTEMPTS = 2;
 
 /**
  * `ready` has a worktree and no Fixer yet. `stopped` only marks an attempt whose job was parked because Tirion's budget

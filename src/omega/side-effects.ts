@@ -1,5 +1,5 @@
 import { CredentialError, isPullRequest, isText, NoAnswerError, orMissing } from "../adapters/ask.js";
-import { HeadChangedError, type PullRequest } from "../adapters/types.js";
+import { HeadChangedError, MainMovedError, UpdateConflictError, type PullRequest } from "../adapters/types.js";
 import { pullRequestBody } from "../domain/behaviour.js";
 import { pullRequestTitle } from "../domain/job-key.js";
 import { refuseMerge, type MergeRefusal } from "../domain/merge-check.js";
@@ -19,6 +19,8 @@ export interface SideEffect {
   readonly look: () => Promise<Evidence>;
   readonly check: () => Promise<MergeRefusal | undefined>;
   readonly act: () => Promise<unknown>;
+  /** The head of main the intent is saved with. Without it, the base the candidate was tested on. */
+  readonly mainSha?: string;
 }
 
 const NO_CHECK = async (): Promise<undefined> => undefined;
@@ -42,6 +44,40 @@ export function judgeMerged({ number, status, headSha }: PullRequest, sha: strin
   return { kind: "refused", reason: "unexplained", note: `pull request ${number} ${what}` };
 }
 
+/** GitHub updates a branch with a new commit on top of the tested head, so any other head means the update is done. */
+export function judgeUpdated({ number, status, headSha }: PullRequest, sha: string): Evidence {
+  if (status !== "open") return { kind: "refused", reason: "unexplained", note: `pull request ${number} was ${status} during the update of its branch` };
+  if (headSha !== sha) return { kind: "done", result: headSha };
+  return { kind: "not_done" };
+}
+
+/** GitHub answers an update at once and makes the new head a moment later. Waits for it, at most as long as for a gate. */
+async function waitForNewHead(run: JobRun, sha: string): Promise<void> {
+  const { services } = run;
+  const { adapters, limits, stop } = services;
+  const startedAt = adapters.clock.monoMs();
+  for (;;) {
+    const { headSha } = await askAdapter(services, {
+      what: "the pull request",
+      call: () => adapters.codeHost.pullRequest(run.prNumber),
+      accept: isPullRequest,
+    });
+    if (headSha !== sha || adapters.clock.monoMs() - startedAt >= limits.gateTimeoutMs) return;
+    await adapters.clock.sleep(limits.gatePollMs, stop.cancel);
+  }
+}
+
+/** The update starts only while the pull request still has the tested head. */
+async function checkUpdate(run: JobRun): Promise<MergeRefusal | undefined> {
+  const { headSha } = await askAdapter(run.services, {
+    what: "the pull request",
+    call: () => run.services.adapters.codeHost.pullRequest(run.prNumber),
+    accept: isPullRequest,
+  });
+  if (headSha === run.candidateSha) return undefined;
+  return { reason: "head_changed", note: `the pull request head is ${headSha}, not the tested ${run.candidateSha}` };
+}
+
 /** Reads the three facts a merge depends on, and returns why it must not happen. */
 export async function checkMerge(run: JobRun): Promise<MergeRefusal | undefined> {
   const { services } = run;
@@ -57,7 +93,8 @@ export async function checkMerge(run: JobRun): Promise<MergeRefusal | undefined>
   return refuseMerge({ verifiedSha: run.candidateSha, verifiedMainSha: run.baseSha, headSha: head.headSha, mainSha, gate });
 }
 
-export function sideEffect(run: JobRun, kind: IntentKind): SideEffect {
+/** `mainSha` is the head of main an update of the branch was asked for at. */
+export function sideEffect(run: JobRun, kind: IntentKind, mainSha?: string): SideEffect {
   const { services, job, candidateSha: sha } = run;
   const { codeHost } = services.adapters;
   const { branch } = run;
@@ -93,6 +130,27 @@ export function sideEffect(run: JobRun, kind: IntentKind): SideEffect {
         }),
     };
   }
+  if (kind === "update_branch") {
+    return {
+      kind,
+      look: async () =>
+        judgeUpdated(
+          await askAdapter(services, {
+            what: "the pull request",
+            call: () => codeHost.pullRequest(run.prNumber),
+            accept: isPullRequest,
+          }),
+          sha,
+        ),
+      check: () => checkUpdate(run),
+      // GitHub merges main into the branch. The crew never rebases and never forces.
+      act: async () => {
+        await codeHost.updateBranch({ number: run.prNumber, expectedHeadSha: sha });
+        await waitForNewHead(run, sha);
+      },
+      ...(mainSha === undefined ? {} : { mainSha }),
+    };
+  }
   return {
     kind,
     look: async () =>
@@ -111,10 +169,18 @@ export function sideEffect(run: JobRun, kind: IntentKind): SideEffect {
 
 export type Settled = { readonly done: string } | { readonly refused: MergeRefusal };
 
-function writeIntent(run: JobRun, kind: IntentKind): Intent {
+/** The answers of GitHub that mean the call changed nothing and must not be tried again as it is. */
+function refusalOf(error: unknown): MergeRefusal | undefined {
+  if (error instanceof HeadChangedError) return { reason: "head_changed", note: error.message };
+  if (error instanceof MainMovedError) return { reason: "main_moved", note: error.message };
+  if (error instanceof UpdateConflictError) return { reason: "conflict", note: error.message };
+  return undefined;
+}
+
+function writeIntent(run: JobRun, { kind, mainSha }: SideEffect): Intent {
   const { store, journal } = run.services;
   const { job, candidateSha: sha } = run;
-  return store.intents.write({ jobKey: job.key, kind, sha, mainSha: run.baseSha }, timeOf(run.services), () =>
+  return store.intents.write({ jobKey: job.key, kind, sha, mainSha: mainSha ?? run.baseSha }, timeOf(run.services), () =>
     journal.save({ jobId: job.key, agent: "supervisor", event: "intent.written", result: kind, data: { kind, sha } }),
   );
 }
@@ -146,7 +212,7 @@ export async function settle(run: JobRun, effect: SideEffect): Promise<Settled> 
   if (intent === undefined) {
     const refused = await effect.check();
     if (refused !== undefined) return { refused };
-    intent = writeIntent(run, effect.kind);
+    intent = writeIntent(run, effect);
     journal.publish();
     await hooks.reached(`intent:${effect.kind}`);
   }
@@ -171,9 +237,10 @@ export async function settle(run: JobRun, effect: SideEffect): Promise<Settled> 
     } catch (error) {
       stop.cancel.throwIfAborted();
       if (error instanceof CredentialError) throw error;
-      if (error instanceof HeadChangedError) {
-        resolveIntent(run, intent, "refused: head_changed");
-        return { refused: { reason: "head_changed", note: error.message } };
+      const refused = refusalOf(error);
+      if (refused !== undefined) {
+        resolveIntent(run, intent, `refused: ${refused.reason}`);
+        return { refused };
       }
       problem = error;
     }

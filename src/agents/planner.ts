@@ -19,6 +19,8 @@ export interface RoundPlan {
   readonly waitingForFile: number;
   /** Eligible jobs that stay DISCOVERED because the night has no room for more jobs now. */
   readonly waitingForRoom: number;
+  /** Per rule of the jobs found, how often a second candidate merged, as `rule won/ran`, or `none`. */
+  readonly secondCandidates: string;
 }
 
 /** A file is taken while a job for it is planned or running. */
@@ -34,10 +36,12 @@ export async function plan(services: CrewServices): Promise<RoundPlan> {
   const { store, limits, folders, runId } = services;
   const all = store.jobs.all();
   const memory = new OutcomesMemory(safePath(folders.state, "outcomes.json"));
-  await memory.remember(all);
+  await memory.remember(all, (jobKey) => store.attempts.ofJob(jobKey));
 
   const discovered = all.filter(({ state }) => state === "DISCOVERED");
   const failures = await memory.failuresByRule(discovered.map(({ rule }) => rule));
+  const second = await memory.secondCandidateByRule(discovered.map(({ rule }) => rule));
+  const secondCandidates = [...second].filter(([, { ran }]) => ran > 0).map(([rule, { ran, won }]) => `${rule} ${won}/${ran}`);
   const ranked = planJobs(discovered, (rule) => failures.get(rule) ?? 0, { maxRisk: limits.maxRisk });
   const byKey = new Map(discovered.map((job) => [job.key, job]));
   const taken = takenFiles(all);
@@ -64,5 +68,5 @@ export async function plan(services: CrewServices): Promise<RoundPlan> {
       decisions.push(obsolete === undefined ? { job, to: "PLANNED", rank, note } : { job, to: "SUPERSEDED", rank, note: obsolete });
     }
   }
-  return { decisions, waitingForFile, waitingForRoom };
+  return { decisions, waitingForFile, waitingForRoom, secondCandidates: secondCandidates.length === 0 ? "none" : secondCandidates.join(", ") };
 }

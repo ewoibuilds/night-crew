@@ -28,7 +28,7 @@ test("every message is acknowledged once its step is committed", async (t) => {
   const mailbox = JSON.parse(readFileSync(join(night.folders.state, "mailbox.json"), "utf8")) as { deliveries: { status: string }[] };
   const rounds = night.events("round.start").length;
   assert.ok(rounds >= 2, "the night goes on after its first round");
-  assert.equal(mailbox.deliveries.length, 2 * rounds + 15, "a scout and a plan in each round, and 15 job steps");
+  assert.equal(mailbox.deliveries.length, 2 * rounds + 17, "a scout and a plan in each round, and 17 job steps");
   assert.ok(mailbox.deliveries.every(({ status }) => status === "acknowledged"));
 });
 
@@ -109,11 +109,11 @@ test("every Fixer and Reviewer run is saved with its own token count, and a miss
   assert.deepEqual([end?.data?.["usd_micros"], end?.data?.["runs_without_usd"]], [70, 2]);
 });
 
-test("a job that fails three times is parked, and the next job still runs", async (t) => {
+test("a job whose two candidates fail is parked, and the next job still runs", async (t) => {
   const night = TestNight.with(t, { 1: { gate: ["ERROR"] }, 2: {} });
   assert.equal(await night.run(), "window_closed");
   assert.deepEqual(night.jobs(), [
-    { issue: "AZ-1", state: "PARKED", park: "attempts_exhausted", attempts: 3 },
+    { issue: "AZ-1", state: "PARKED", park: "attempts_exhausted", attempts: 2 },
     { issue: "AZ-2", state: "MERGED", park: null, attempts: 1 },
   ]);
 });

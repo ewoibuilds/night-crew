@@ -18,8 +18,12 @@ is not built yet: it reports that it did not run, and never claims a proof.
 3. The **Verifier** runs the guards and the tests, and the **Breaker** compares behaviour. The candidate is then pushed
    to a branch of its own, the fork's workflow analyses it, the Verifier reads the quality gate for that exact commit,
    and the **Reviewer** can veto.
-4. A failed check sends its findings to the next attempt. After three attempts the job is parked.
-5. Just before a merge, the pull request head, its gate and main are checked once more.
+4. When candidate 1 fails a check or the Reviewer refuses it, and the night's Fixer runs allow one more, candidate 2
+   starts from the same base in a new worktree. Its brief says why candidate 1 failed, with candidate 1's diff as data,
+   and asks for a different approach. At most two candidates run per job per night; after both fail the job is parked.
+5. Before a merge the crew reads main's head. When the branch is not based on it, GitHub's "update a pull request
+   branch" merges main into it, only from the tested head. The new head is tested again in a fresh worktree, and the
+   crew waits for the gate on that exact commit and for every check run. It merges only that commit.
 6. The **Reporter** writes the Morning Report on every stop. The **Sentinel** checks invariants while the crew works,
    and the **Watchdog** checks the heartbeat from a process of its own.
 
@@ -129,9 +133,32 @@ limit headers make the crew wait. Tokens go only in an `Authorization` header, a
 logged.
 
 **Step order.** A job runs lease, worktree, begin_attempt, fix, fingerprint, verify, break, push, analyse, review,
-decide, gate, open_pr, merge_check and merge. Each attempt is pushed to its own branch, `nightcrew/<job key>/attempt-<n>`,
-which never takes another commit. The pull request uses the branch of the attempt that passed, and merges with a merge
-commit. After the merge the crew reads main's head from GitHub.
+decide, gate, open_pr, update, retest, merge_check and merge. `decide` goes back to begin_attempt for candidate 2, and
+only while the night's Fixer runs allow it; otherwise the job parks as `fixer_runs_used`. Each attempt is pushed to its
+own branch, `nightcrew/<job key>/attempt-<n>`, which the crew pushes once and never forces. The pull request uses the
+branch of the attempt that passed, and merges with a merge commit. After the merge the crew reads main's head from
+GitHub.
+
+**Merge only the tested head.** `update` reads main's head. When main moved since the candidate was tested, it calls
+GitHub's update of the pull request branch with `expected_head_sha` set to the tested head; GitHub merges main into the
+branch. The crew never rebases and never force-pushes. `retest` fetches the new head, requires it to be exactly a merge
+of main into the tested head, and runs the guards and the Verifier's checks on it in a fresh worktree. A failure parks
+the job as `retest_failed`, and a conflict with main as `conflict`. `merge_check` waits for the gate on that exact
+commit, then for the check runs: the checks to wait for are the (app, name) pairs of the check runs on main's head, read
+from GitHub, so a run with the same name from another app never counts. Each must have a completed run on the tested
+head that started at or after the pull request opened, or, after an update, at or after the committer date of the head
+GitHub made. Both times are GitHub's, never the crew's clock. Every run on the tested head, expected or not, must end
+with success, neutral or skipped. When all of that holds, the crew waits `checksSettleMs` (30 seconds, at most until
+the deadline) and reads the list again; a run that appeared or changed meanwhile is waited for. GitHub creates a pull
+request's own runs a few seconds after it opens, so an earlier push run of the same check never lets a merge through on
+its own. All of this happens within `gateTimeoutMs`. A failed, cancelled or timed-out check, one that never appears,
+has no run started after the pull request opened or the branch was updated, or never finishes, or a main head without
+check runs parks the job as `checks_not_ok`, naming the check. `merge` sends `sha` set to the
+tested head. When GitHub answers that the head moved, or that the branch is not up to date, nothing is merged and the
+job goes back to `update`, at most three times. This works with "require branches to be up to date" on or off. Jobs
+merge one at a time, so the next job sees the new main. The run log records `tested_sha`, `merged_sha`, `updated`, the
+`checks` waited for as `app/name`, `checks_since` and `checks_wait_ms`, and the Morning Report says "updated to the latest main and retested" and
+which candidate was used.
 
 **Analysis runs on GitHub.** The SonarQube scanner is third-party code, so it never runs on this machine. The owner adds
 a GitHub Actions workflow to the fork that analyses pushes to `master` and to `nightcrew/**`, and pull requests. It uses
@@ -264,6 +291,8 @@ the same place.
 ## Run it under systemd
 
 The units in `deploy/` are systemd user units of the dedicated `nightcrew` user. Nothing installs them for you.
+
+Deploy a new build only between nights: a checkpoint saved by an older build parks as workflow_changed.
 
 | Unit | What it does |
 |---|---|
@@ -398,8 +427,8 @@ The target is the fork of the Python library that the crew works on. Set it up l
   the worktree cannot be found.
 - A process that uses a worktree without carrying the id, such as your editor, is left alone. The job is then parked as
   `orphan_alive`, so close editors and terminals in `worktrees/` while the crew works.
-- Main can still move in the moment between the last check and the merge. Set the fork to require branches to be up to
-  date before merging.
+- A check that starts only after every expected check finished, and whose name main's head does not have, is not
+  waited for. A check that main's head has always is.
 - A push never forces, so it cannot say "create only" atomically. If someone else created a crew branch name between the
   read and the push, a fast-forward is possible. The names are the crew's own.
 - A Slack message can repeat once, when the process dies between Slack's answer and saving the send. A webhook gives no
