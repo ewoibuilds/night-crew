@@ -167,7 +167,7 @@ const runKey = ({ app, name, status, conclusion, createdAt }: CheckRun): string 
 
 function expectedChecks(runs: readonly CheckRun[]): ExpectedCheck[] {
   const pairs = new Map(runs.map(({ app, name }) => [pairOf({ app, name }), { app, name }]));
-  return [...pairs.keys()].sort().map((key) => pairs.get(key) as ExpectedCheck);
+  return [...pairs.keys()].sort((a, b) => a.localeCompare(b)).map((key) => pairs.get(key) as ExpectedCheck);
 }
 
 /** The note for a list that does not pass yet, or undefined when it passes. A failed run is found before this. */
@@ -188,7 +188,7 @@ function changedRun(before: readonly CheckRun[], after: readonly CheckRun[]): st
 }
 
 const sameRuns = (before: readonly CheckRun[], after: readonly CheckRun[]): boolean =>
-  JSON.stringify(before.map(runKey).sort()) === JSON.stringify(after.map(runKey).sort());
+  JSON.stringify(before.map(runKey).sort((a, b) => a.localeCompare(b))) === JSON.stringify(after.map(runKey).sort((a, b) => a.localeCompare(b)));
 
 /**
  * The checks to wait for are the (app, name) pairs main's head has, read from GitHub. Each needs a completed run on the
