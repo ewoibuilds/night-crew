@@ -16,10 +16,16 @@ export interface ReportTarget {
   readonly timeZone?: string;
 }
 
+/** The result of a `crew.start` line that begins a new run. */
+export const NEW_RUN = "new run";
+
 /** The result of a `crew.start` line that goes on with an interrupted run. */
 export const CONTINUED_RUN = "continued run";
 
 const NOT_FINISHED = new Set(["PARKED", "QUARANTINED", "SUPERSEDED", "SKIPPED"]);
+
+/** A job held for a person is neither a failure nor a warning: its pull request waits for a decision. */
+const HELD = "HELD_FOR_PERSON";
 
 const LIMIT_NAMES: Readonly<Record<string, string>> = {
   jobs: "jobs",
@@ -55,6 +61,7 @@ class Report {
     const sections: [string, string[]][] = [
       ["Critical items", this.critical()],
       ["Done", this.done()],
+      ["Held for a person", this.held()],
       ["Parked and why", this.parked()],
       ["Night health", this.health()],
       ["Tokens and value", new TokensAndValue(this.events, this.v).lines()],
@@ -118,6 +125,38 @@ class Report {
     });
   }
 
+  /**
+   * Held jobs grouped by why they are held: one line per kind of change held by policy, and one for the switch, each
+   * with the numbers of their pull requests.
+   */
+  private heldGroups(): string[] {
+    const groups = new Map<string, string[]>();
+    for (const { data } of this.named("job.state").filter(({ data: facts }) => facts?.["state"] === HELD)) {
+      const reason = data?.["held"] === "switch" ? "merges were switched off (state/HOLD_MERGES)" : `by policy, ${this.v(data?.["kind"])} changes are pr-only`;
+      const pr = data?.["pr"];
+      const prs = groups.get(reason) ?? [];
+      if (pr !== undefined && pr !== null) prs.push(this.v(pr));
+      groups.set(reason, prs);
+    }
+    return [...groups].map(([reason, prs]) => `${reason}: pull ${prs.length === 1 ? "request" : "requests"} ${prs.length === 0 ? "not recorded" : prs.join(", ")}`);
+  }
+
+  /** Jobs the merge switch held. */
+  private mergesHeld(): number {
+    const held = this.named("job.state").filter(({ data }) => data?.["state"] === HELD && data["held"] === "switch");
+    return new Set(held.map(({ job_id: job }) => job)).size;
+  }
+
+  private heldCount(): number {
+    return [...this.lastStates().values()].filter((state) => state === HELD).length;
+  }
+
+  /** The grouped lines, then how many merges the switch held, when it held any. */
+  private held(): string[] {
+    const switched = this.mergesHeld();
+    return [...list(this.heldGroups(), "Nothing was held."), ...(switched === 0 ? [] : ["", `Merges held: ${switched} (switch on)`])];
+  }
+
   /** The last state of each job. */
   private lastStates(): Map<string, string> {
     const states = new Map<string, string>();
@@ -144,6 +183,7 @@ class Report {
       runId: oneLine(this.events[0]?.run_id),
       ...(stop === undefined ? {} : { stop: { reason: oneLine(stop.result), time: stop.time } }),
       fixed,
+      held: this.heldCount(),
       parked,
       critical: critical.length,
       glance: [
@@ -151,6 +191,7 @@ class Report {
         { label: "SonarQube open after", value: open("after") },
         { label: "Issues fixed", value: String(fixed) },
         { label: "Pull requests merged", value: String(prs.size) },
+        { label: "Held for a person", value: String(this.heldCount()) },
         { label: "Jobs parked", value: String(parked) },
         { label: "Critical items", value: String(critical.length) },
         { label: "Run time", value: first === undefined || last === undefined ? "not known" : duration(last - first) },
@@ -159,6 +200,7 @@ class Report {
       sections: [
         { id: "critical", title: "Critical items", lines: critical.length > 0 ? critical.map((item) => `• ${item}`) : ["None."] },
         { id: "done", title: "Done", lines: forSlack(this.done()) },
+        { id: "held", title: "Held for a person", lines: forSlack(this.held()) },
         { id: "parked", title: "Parked and why", lines: forSlack(list(this.parkedGroups(), "Nothing was parked.")) },
         { id: "health", title: "Night health", lines: forSlack(this.health()) },
         { id: "tokens", title: "Tokens and value", lines: forSlack(tokens.lines()) },
@@ -336,7 +378,7 @@ class Report {
 export const buildReport = (events: readonly LogLine[], timeZone?: string): string => new Report(events, timeZone).build();
 
 /** The report's sections for Slack, in the report's order. The ids let Slack decide what may be cut. */
-export type ReportSectionId = "critical" | "done" | "parked" | "health" | "tokens" | "sonar";
+export type ReportSectionId = "critical" | "done" | "held" | "parked" | "health" | "tokens" | "sonar";
 
 export interface ReportSection {
   readonly id: ReportSectionId;
@@ -350,6 +392,8 @@ export interface ReportFacts {
   readonly runId: string;
   readonly stop?: { readonly reason: string; readonly time: string };
   readonly fixed: number;
+  /** Jobs held for a person, by policy or by the merge switch. Info, never a warning. */
+  readonly held: number;
   readonly parked: number;
   readonly critical: number;
   /** Label and value. More figures can be added here without changing the message. */

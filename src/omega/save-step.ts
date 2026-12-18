@@ -27,11 +27,13 @@ function targetState({ result, to, checkpoint }: JobUpdate): JobState | undefine
   if (to !== undefined) return to;
   if (result.result === "parked") return "PARKED";
   if (result.result === "superseded") return "SUPERSEDED";
+  if (result.result === "held") return "HELD_FOR_PERSON";
   return result.result === "passed" && checkpoint !== undefined ? STATE_AFTER[checkpoint.step] : undefined;
 }
 
 function stateLabel(services: CrewServices, job: Job): string {
   if (job.state === "PARKED") return `PARKED(${job.parkReason ?? ""})`;
+  if (job.state === "HELD_FOR_PERSON") return `HELD_FOR_PERSON(${job.heldBy ?? ""})`;
   if (job.state === "CANDIDATE") return `CANDIDATE(${job.candidateSha?.slice(0, 12) ?? ""})`;
   if (job.state !== "FIXING" || job.attemptId === null) return job.state;
   return `FIXING(${services.store.attempts.get(job.attemptId)?.number ?? 0})`;
@@ -53,7 +55,11 @@ function saveInTransaction(services: CrewServices, update: JobUpdate, to: JobSta
   const { store, journal, mask } = services;
   const { job, actor, result, checkpoint } = update;
   const at = timeOf(services);
-  const details = { ...result.details, ...(result.park === undefined ? {} : { parkReason: result.park }) };
+  const details = {
+    ...result.details,
+    ...(result.park === undefined ? {} : { parkReason: result.park }),
+    ...(result.heldBy === undefined ? {} : { heldBy: result.heldBy }),
+  };
   const note = mask(result.note);
   const saved = store.jobs.apply({
     jobKey: job.key,
@@ -94,7 +100,19 @@ function saveInTransaction(services: CrewServices, update: JobUpdate, to: JobSta
       event: "job.state",
       result: stateLabel(services, saved),
       ...(isCriticalState(saved) ? { critical: true } : {}),
-      data: { state: to, from: job.state, note, file: job.file, rule: job.rule, issue: job.issueKey, pr: saved.prNumber, park: saved.parkReason },
+      data: {
+        state: to,
+        from: job.state,
+        note,
+        file: job.file,
+        rule: job.rule,
+        issue: job.issueKey,
+        pr: saved.prNumber,
+        park: saved.parkReason,
+        held: saved.heldBy,
+        kind: saved.changeKind,
+        mode: saved.autonomyMode,
+      },
     });
   }
   if (isTerminal(saved.state)) {

@@ -26,7 +26,7 @@ test("an error that nothing catches leaves an incident and a report, and changes
   assert.ok(readdirSync(folder).some((file) => file.startsWith("incident-")));
   const report = readFileSync(join(folder, "morning-report.md"), "utf8");
   assert.match(report, /crew\.incident unexpected error: Error: nothing catches this/);
-  assert.match(report, /## 5\. Tokens and value\n\n- Verdict: Not worth it yet: no fix merged\.\n- Fixer: 1000 tokens in 1 run\n/);
+  assert.match(report, /## 6\. Tokens and value\n\n- Verdict: Not worth it yet: no fix merged\.\n- Fixer: 1000 tokens in 1 run\n/);
 
   await runToTheEnd(t, night);
   check.assertEnds(night, [{ issue: "AZ-1", state: "MERGED", park: null, attempts: 1 }]);

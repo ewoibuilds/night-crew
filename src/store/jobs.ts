@@ -1,4 +1,5 @@
 import type { SQLOutputValue } from "node:sqlite";
+import type { AutonomyMode, ChangeKind } from "../config/autonomy.js";
 import type { CrewRole } from "../domain/steps.js";
 import type { JobState, ParkReason } from "../domain/states.js";
 import { assertTransition } from "../domain/transitions.js";
@@ -35,7 +36,14 @@ export interface JobDetails {
    * check runs that started at or after it count. Null until the branch is updated.
    */
   readonly checksSince: string | null;
+  /** The kind of change and its autonomy mode, saved by the Planner. Null for a job planned before they were kept. */
+  readonly changeKind: ChangeKind | null;
+  readonly autonomyMode: AutonomyMode | null;
+  /** Why a job is held for a person: its autonomy mode, or the merge switch. Null for a job that is not held. */
+  readonly heldBy: HeldBy | null;
 }
+
+export type HeldBy = "policy" | "switch";
 
 export interface Job extends IssueFacts, JobDetails {
   readonly key: string;
@@ -90,6 +98,9 @@ function toJob(row: Record<string, SQLOutputValue>): Job {
     plannedRound: whole(row["planned_round"]),
     behaviour: text(row["behaviour"]) as BehaviourVerdict | null,
     checksSince: text(row["checks_since"]),
+    changeKind: text(row["change_kind"]) as ChangeKind | null,
+    autonomyMode: text(row["autonomy_mode"]) as AutonomyMode | null,
+    heldBy: text(row["held_by"]) as HeldBy | null,
   };
 }
 
@@ -133,7 +144,8 @@ export class JobStore {
     this.db
       .prepare(
         `UPDATE jobs SET state = ?, generation = ?, rank = ?, plan_note = ?, park_reason = ?, attempt_id = ?, base_sha = ?,
-           candidate_sha = ?, fingerprint = ?, pr_number = ?, crashes = ?, planned_run = ?, planned_round = ?, behaviour = ?, checks_since = ?, updated_at = ?
+           candidate_sha = ?, fingerprint = ?, pr_number = ?, crashes = ?, planned_run = ?, planned_round = ?, behaviour = ?, checks_since = ?,
+           change_kind = ?, autonomy_mode = ?, held_by = ?, updated_at = ?
          WHERE job_key = ? AND generation = ?`,
       )
       .run(
@@ -152,6 +164,9 @@ export class JobStore {
         next.plannedRound,
         next.behaviour,
         next.checksSince,
+        next.changeKind,
+        next.autonomyMode,
+        next.heldBy,
         change.at,
         change.jobKey,
         change.generation,

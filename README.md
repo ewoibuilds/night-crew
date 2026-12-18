@@ -117,6 +117,22 @@ Secrets come only from environment variables. `.env.example` lists every name wi
 Create the file `state/STOP` to stop a running crew after its current step. Ctrl+C and closing the terminal do the same,
 with a limit of 60 seconds for the step.
 
+### Switches
+
+| Control | What it stops | On and off | Restart? |
+|---|---|---|---|
+| `state/STOP` | The whole night, after the current step | `touch state/STOP`; delete it before the next start | No: read during the night. The crew exits, and starts again only when you start it |
+| `state/HOLD_MERGES` | Merging only. Fixes, checks, reviews and pull requests go on. A job that reaches a merge ends held for a person, its pull request open | `touch state/HOLD_MERGES` for "merges held"; delete it for "merges allowed" | No: read again at each branch update and just before each merge |
+| `run --dry-run` | Everything after the first push | Start with the flag; start without it | Yes: it is chosen when the night starts |
+| Autonomy table (`src/config/autonomy.ts`) | By kind of change: `pr-only` stops after the pull request opens, `skip` stops at the plan | Change the table by pull request | Yes: build and start again; a night keeps the table it started with |
+
+The kind of a change comes from the path of its one file: `tests` (a `tests/` folder or `test_*.py`), `docs` (a `docs/`
+folder, `*.md` or `*.rst`), `library` (any other `.py` file) and `other` (everything else). By default tests, docs and
+library changes merge on their own and other changes are `pr-only`. A denied path is skipped whatever the table says.
+A pr-only job uses a pull request from the night's limit and no merge. The crew never closes a held pull request.
+The start line in the run log and the first Slack message of a new night say "merges allowed" or "merges held", and
+list the table.
+
 | Exit code | Stop reasons |
 |---|---|
 | 0 | `window_closed`, `operator_stop` |
@@ -196,8 +212,10 @@ Each message has three layers: a one-line fallback for phone notifications, a he
 title, and a body in an attachment whose bar has the colour of its severity: red `#E01E5A` for critical, amber
 `#ECB22E` for a warning (jobs parked, a limit used up, a failed probe check that is not about credentials), green
 `#2EB67D` for ok, blue `#36C5F0` for information. The report message is built from the log's facts, never from the
-Markdown file: an "At a glance" set of figures, then Critical items (one per cause), Done, Parked and why (jobs that
-ended the same way for the same reason on one line), Night health, Tokens and value, and SonarQube before and after.
+Markdown file: an "At a glance" set of figures, then Critical items (one per cause), Done, Held for a person (one line
+per reason with its pull request numbers, and "Merges held: N (switch on)" when the switch held any), Parked and why
+(jobs that ended the same way for the same reason on one line), Night health, Tokens and value, and SonarQube before
+and after. A held job is neither a failure nor a warning: when it is the most a night holds, the colour is blue.
 Slack's limits are enforced: when a report is too long, whole lines are cut, the oldest Parked lines first, then
 Tokens and value, then SonarQube; Critical items, Done and Night health are never cut, and the message says that the
 full report is in `runs/`.
@@ -279,8 +297,17 @@ worktree. The script refuses a wrong call with exit 125 before anything starts, 
 resolved, is the home folder or holds it, holds `~/.config/night-crew`, or lies inside it. A refused check stops the
 night as `fatal`.
 
-**The Breaker.** Until it is built, it says that it did not run. A pull request without a behaviour proof says
-"No behaviour proof" in its body.
+**The Breaker.** Until it is built, it says that it did not run. A pull request without a behaviour proof shows it as a
+warning row in its decision card.
+
+**The decision card.** Each pull request body is a card built only from facts the crew recorded for the attempt: the
+issue, rule and file on the first line, then one table row per floor in the order the crew checked them (guards, each
+check with its time, the behaviour proof, the SonarQube gate with the commit it was read on, the Reviewer's verdict
+with its model and prompt version, the autonomy policy and the merge switch), a closing line on what the merge still
+waits for or why it is held, and the attempt and job key. No model or service text goes into it. The verify and gate
+facts are read from every run log file of the attempt, so a card built after a restart has them too; a fact that
+cannot be found reads "not recorded", and building the card never stops the pull request from opening. The card is
+never sent to Slack.
 
 **Dry run.** `run --dry-run` keeps its state, log and worktrees in `state/dry-run`, `runs/dry-run` and
 `worktrees/dry-run`, and takes the real crew's lock, so the two never run together. It fixes, checks and reviews like a

@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { isFlag, isPullRequest, isText, isTime } from "../adapters/ask.js";
 import type { CheckRun } from "../adapters/types.js";
-import { checkDiff } from "../domain/guards.js";
+import { changedLineCount, checkDiff } from "../domain/guards.js";
 import { failedAttempt, parked, passed, skipped, type StepResult } from "../domain/step-result.js";
 import { attemptContext } from "../omega/attempt-commands.js";
 import type { JobRun } from "../omega/job-run.js";
@@ -39,8 +39,9 @@ export async function verify(run: JobRun): Promise<StepResult> {
   }
   const change = { baseSha: attempt.baseSha, files: diff.files };
   const { passed: green, check, output, checks, checkMs } = await tests.run(run.context("verifier", "verify"), change);
-  // The checks that ran, in order, and how long each took, so the log shows what the verdict rests on.
-  const data = { checks: checks.join(","), check_ms: checkMs.join(",") };
+  // The checks that ran, in order, and how long each took, so the log shows what the verdict rests on. The decision
+  // card reads them back by the attempt id, also after a restart.
+  const data = { attempt_id: attempt.id, diff_lines: changedLineCount(diff.patch), checks: checks.join(","), check_ms: checkMs.join(",") };
   if (green === true) return passed("the guards and the tests passed", { data });
   return failedAttempt(attempt.id, `the ${check} check failed`, [{ source: "tests", text: `${check}: ${output}` }], { data });
 }
@@ -57,9 +58,12 @@ export async function analyse(run: JobRun): Promise<StepResult> {
   return failedAttempt(attempt.id, `the gate is ${status}`, texts.map((text) => ({ source: "sonarqube", text })));
 }
 
-export async function gate({ gateTarget, services }: JobRun): Promise<StepResult> {
+export async function gate(run: JobRun): Promise<StepResult> {
+  const { gateTarget, services } = run;
   const { verdict, reading } = await waitForGate(services, gateTarget);
-  if (verdict === "ok") return passed("the gate is still OK for the candidate");
+  // The decision card names the gate status and the commit it was read on.
+  const data = { attempt_id: run.attempt.id, gate_status: reading?.status ?? "unknown", sha: gateTarget.sha };
+  if (verdict === "ok") return passed("the gate is still OK for the candidate", { data });
   if (verdict === "unavailable") return parked("gate_unavailable", "there is no complete analysis of the candidate");
   return parked("gate_not_ok", `the gate is now ${reading?.status ?? "unknown"}`);
 }

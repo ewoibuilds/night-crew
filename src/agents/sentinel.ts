@@ -6,12 +6,12 @@ import { MAX_ATTEMPTS } from "../store/attempts.js";
 import type { Job } from "../store/jobs.js";
 import type { CrewStore } from "../store/store.js";
 
-const NEEDS_CANDIDATE: ReadonlySet<JobState> = new Set<JobState>(["CANDIDATE", "VERIFYING", "BREAKING", "ANALYSING", "REVIEWING", "GATE_OK", "PR_OPEN", "MERGED"]);
+const NEEDS_CANDIDATE: ReadonlySet<JobState> = new Set<JobState>(["CANDIDATE", "VERIFYING", "BREAKING", "ANALYSING", "REVIEWING", "GATE_OK", "PR_OPEN", "MERGED", "HELD_FOR_PERSON"]);
 
 function problemsOf(store: CrewStore, job: Job): string[] {
   const problems: string[] = [];
   if (NEEDS_CANDIDATE.has(job.state) && job.candidateSha === null) problems.push(`${job.key} is ${job.state} without a candidate`);
-  if ((job.state === "PR_OPEN" || job.state === "MERGED") && job.prNumber === null) problems.push(`${job.key} is ${job.state} without a pull request`);
+  if ((job.state === "PR_OPEN" || job.state === "MERGED" || job.state === "HELD_FOR_PERSON") && job.prNumber === null) problems.push(`${job.key} is ${job.state} without a pull request`);
   const merged = job.candidateSha === null ? undefined : store.intents.find(job.key, "merge", job.candidateSha)?.result;
   if (job.state === "MERGED" && merged !== job.candidateSha) problems.push(`${job.key} is MERGED without a confirmed merge`);
   // A finished job can make no new attempt, and one finished under an earlier, higher limit is no problem.

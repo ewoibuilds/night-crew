@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { buildBlocks } from "../../src/notify/blocks.js";
+import { buildBlocks, PALETTE } from "../../src/notify/blocks.js";
 import { reportContent } from "../../src/notify/messages.js";
 import { reportFacts } from "../../src/report/morning-report.js";
 import type { LogLine } from "../../src/runlog/chain.js";
@@ -60,7 +60,7 @@ test("the report message is built from the log's facts: no Markdown heading and 
   assert.ok(!json.includes("\\\\_") && !json.includes("\\\\["), "no Markdown backslash");
   assert.ok(json.includes("tests/test_util.py") && json.includes("permission_fail"));
   const headings = linesOf(body).filter((text) => /^\*[^*]+\*$/u.test(text));
-  assert.deepEqual(headings, ["*At a glance*", "*Critical items*", "*Done*", "*Parked and why*", "*Night health*", "*Tokens and value*", "*SonarQube before and after*"]);
+  assert.deepEqual(headings, ["*At a glance*", "*Critical items*", "*Done*", "*Held for a person*", "*Parked and why*", "*Night health*", "*Tokens and value*", "*SonarQube before and after*"]);
 });
 
 test("a Done line in Slack names the candidate and the update with retest", () => {
@@ -90,6 +90,7 @@ test("the At a glance fields come first, with figures from the log", () => {
       "*SonarQube open after*\nnot read",
       "*Issues fixed*\n0",
       "*Pull requests merged*\n0",
+      "*Held for a person*\n0",
       "*Jobs parked*\n1",
       "*Critical items*\n2",
       "*Run time*\n50 min",
@@ -129,6 +130,32 @@ test("an incident and the stop it caused are one critical item naming both event
     "• 19:40 EAT python:S1481 in tests/test_util.py job.state PARKED(permission_denied): the Fixer asked twice",
     "• 20:20 EAT crew.incident unexpected error, crew.stop fatal: GitHub refused NIGHTCREW_GITHUB_TOKEN (permission_fail in tests/test_util.py)",
   ]);
+});
+
+test("held jobs are a Held for a person part between Done and Parked, grouped by reason, in the info colour", () => {
+  const held = (job: string, by: string, kind: string, pr: number): LogLine =>
+    line("16:40", "job.state", `HELD_FOR_PERSON(${by})`, { state: "HELD_FOR_PERSON", file: `x/${job}`, rule: "python:S1", held: by, kind, pr }, false, job);
+  const events = [
+    line("16:30", "crew.start", "new run", { max_jobs: 5, max_fixer_runs: 12 }),
+    held("A", "policy", "other", 4),
+    held("B", "policy", "other", 5),
+    held("C", "switch", "library", 6),
+    line("17:00", "crew.stop", "window_closed"),
+  ];
+  const body = message(events, "window_closed");
+  const lines = linesOf(body);
+  const from = lines.indexOf("*Held for a person*");
+  assert.ok(from > lines.indexOf("*Done*") && from < lines.indexOf("*Parked and why*"), lines.join("\n"));
+  assert.deepEqual(lines.slice(from + 1, lines.indexOf("*Parked and why*")).filter((text) => text !== ""), [
+    "• by policy, other changes are pr-only: pull requests 4, 5",
+    "• merges were switched off (state/HOLD_MERGES): pull request 6",
+    "Merges held: 1 (switch on)",
+  ]);
+  assert.equal(body.attachments?.[0]?.color, PALETTE.info.color);
+  assert.equal(body.text, `${PALETTE.info.emoji} Morning Report: 0 fixed, 3 held for a person, 0 parked, 0 critical items`);
+  // A parked job still makes the night a warning.
+  const parked = line("16:50", "job.state", "PARKED(conflict)", { state: "PARKED", file: "library/a.py", rule: "python:S1", note: "conflict" }, false, "P");
+  assert.equal(message([...events, parked], "window_closed").attachments?.[0]?.color, "#ECB22E");
 });
 
 test("the 18 Dec replay keeps Night health whole when Parked is long", () => {

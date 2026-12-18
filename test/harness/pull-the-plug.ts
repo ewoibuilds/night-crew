@@ -14,14 +14,19 @@ const CREW = new URL("./crew-child.js", import.meta.url);
 export const startCrew = (t: Cleanup, night: TestNight, options: ChildOptions = {}): ChildHandle =>
   startChild(t, CREW, [night.root, JSON.stringify(options)]);
 
+/** A file whose kind of change is `other`, which the autonomy table holds for a person after its pull request opens. */
+export const PR_ONLY_FILE = "library/settings_10.txt";
+
 /**
- * One job that merges after its branch is updated with main, one too risky, one that always fails the gate and one
- * whose issue is gone.
+ * One job that merges after its branch is updated with main, one too risky, one that always fails the gate, one whose
+ * issue is gone, and one held for a person by policy. The held job's key sorts between the first and the gate failure,
+ * so the first job still reaches every kill point first, and the gate failure is still the last job of the round.
  */
 export function plugNight(root: string): TestNight {
   const night = new TestNight(root);
   night.world.create([
     { issue: issue(1), script: { ...GOOD, mainMovesWhenOpened: true } },
+    { issue: { ...issue(10), file: PR_ONLY_FILE }, script: GOOD },
     { issue: issue(2, "BLOCKER"), script: GOOD },
     { issue: issue(3), script: { ...GOOD, gate: ["ERROR"] } },
     { issue: issue(4), script: { ...GOOD, open: false } },
@@ -31,6 +36,7 @@ export function plugNight(root: string): TestNight {
 
 const ends = (first: Omit<JobEnd, "issue">): JobEnd[] => [
   { issue: "AZ-1", ...first },
+  { issue: "AZ-10", state: "HELD_FOR_PERSON", park: null, attempts: 1 },
   { issue: "AZ-2", state: "SKIPPED", park: null, attempts: 0 },
   { issue: "AZ-3", state: "PARKED", park: "attempts_exhausted", attempts: 2 },
   { issue: "AZ-4", state: "SUPERSEDED", park: null, attempts: 0 },

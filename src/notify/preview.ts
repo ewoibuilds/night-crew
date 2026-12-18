@@ -2,7 +2,8 @@ import type { ReportFacts } from "../report/morning-report.js";
 import type { Mask } from "../runlog/mask.js";
 import type { Clock } from "../util/clock.js";
 import { buildBlocks, type SlackContent } from "./blocks.js";
-import { criticalContent, probeContent, reportContent, summaryContent } from "./messages.js";
+import { AUTONOMY } from "../config/autonomy.js";
+import { criticalContent, nightStartContent, probeContent, reportContent, summaryContent } from "./messages.js";
 import type { MessageKind } from "./routes.js";
 import { SlackWebhook } from "./slack.js";
 
@@ -12,6 +13,7 @@ export const PREVIEW_GAP_MS = 1_100;
 const SAMPLE_REPORT: ReportFacts = {
   runId: "preview",
   fixed: 3,
+  held: 1,
   parked: 1,
   critical: 1,
   glance: [
@@ -19,6 +21,7 @@ const SAMPLE_REPORT: ReportFacts = {
     { label: "SonarQube open after", value: "39" },
     { label: "Issues fixed", value: "3" },
     { label: "Pull requests merged", value: "3" },
+    { label: "Held for a person", value: "1" },
     { label: "Jobs parked", value: "1" },
     { label: "Critical items", value: "1" },
     { label: "Run time", value: "6 h 05 min" },
@@ -36,6 +39,7 @@ const SAMPLE_REPORT: ReportFacts = {
         "Behaviour check: 3 same output, 0 different output, 0 not checked.",
       ],
     },
+    { id: "held", title: "Held for a person", lines: ["• by policy, other changes are pr-only: pull request 15"] },
     {
       id: "parked",
       title: "Parked and why",
@@ -62,7 +66,8 @@ const SAMPLES: Readonly<Record<MessageKind, SlackContent>> = {
   crew_stop: { ...criticalContent("The crew stopped: fatal.", "GitHub refused NIGHTCREW_GITHUB_TOKEN", ["GitHub refused NIGHTCREW_GITHUB_TOKEN (401 on POST /git-receive-pack)"]), title: "Night Crew stopped: fatal" },
   safe_mode: criticalContent("Night Crew is in safe mode.", "the run log failed its check", ["the run log failed its check"]),
   crew_down: criticalContent("Night Crew is down and needs a person.", "no heartbeat since 02:14 UTC", ["no heartbeat since 02:14 UTC"]),
-  summary: summaryContent({ round: 3, jobs: { MERGED: 2, PARKED: 1, PLANNED: 4 }, pullRequests: 3, merges: 2, usedUp: [], criticalLines: 0, backlog: 0, heldBack: 0 }),
+  night_start: nightStartContent(false, AUTONOMY),
+  summary: summaryContent({ round: 3, jobs: { MERGED: 2, PARKED: 1, PLANNED: 4 }, pullRequests: 3, merges: 2, usedUp: [], criticalLines: 0, backlog: 0, heldBack: 0, mergesHeld: 0 }),
   morning_report: reportContent(SAMPLE_REPORT, "window_closed", "2026-12-18/morning-report.md"),
   probe: probeContent([
     { name: "SonarQube", ok: true, text: "main was analysed at 1a2b3c4, and its gate is OK", credential: false },

@@ -1,9 +1,9 @@
 import { CredentialError, isPullRequest, isText, NoAnswerError, orMissing } from "../adapters/ask.js";
 import { HeadChangedError, MainMovedError, UpdateConflictError, type PullRequest } from "../adapters/types.js";
-import { pullRequestBody } from "../domain/behaviour.js";
 import { pullRequestTitle } from "../domain/job-key.js";
 import { refuseMerge, type MergeRefusal } from "../domain/merge-check.js";
 import type { Intent, IntentKind } from "../store/intents.js";
+import { decisionCard } from "./card-facts.js";
 import type { JobRun } from "./job-run.js";
 import { askAdapter, timeOf } from "./services.js";
 import { readGate } from "./read-gate.js";
@@ -111,6 +111,8 @@ export function sideEffect(run: JobRun, kind: IntentKind, mainSha?: string): Sid
     };
   }
   if (kind === "open_pr") {
+    // Built once, so every try of the call sends the same card.
+    let body: string | undefined;
     return {
       kind,
       look: async () =>
@@ -126,7 +128,7 @@ export function sideEffect(run: JobRun, kind: IntentKind, mainSha?: string): Sid
         codeHost.openPullRequest({
           branch,
           title: pullRequestTitle(job.rule, job.key),
-          body: pullRequestBody(job),
+          body: (body ??= decisionCard(run)),
         }),
     };
   }

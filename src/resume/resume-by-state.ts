@@ -1,5 +1,6 @@
 import { NoAnswerError } from "../adapters/ask.js";
 import { discardUnstarted } from "../agents/supervisor.js";
+import { autonomyOfJob } from "../config/autonomy.js";
 import { candidateIsUnchanged } from "../agents/verifier.js";
 import { isActive } from "../domain/states.js";
 import { isAttemptOver } from "../store/attempts.js";
@@ -71,6 +72,8 @@ async function recheckGate(services: CrewServices, run: JobRun): Promise<void> {
   const { job } = run;
   if (mergeIsDone(services, job)) return;
   if (job.state === "PR_OPEN") {
+    // A pr-only job never merges, so the facts of a merge do not matter: it is held at `update`.
+    if (autonomyOfJob(job, services.autonomy).mode !== "automerge") return;
     // After an update the head is new and not tested yet. The retest step checks it.
     if (job.candidateSha !== null && services.store.intents.find(job.key, "update_branch", job.candidateSha) !== undefined) return;
     const refusal = await checkMerge(run);

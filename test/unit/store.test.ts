@@ -127,6 +127,27 @@ test("migration 7 gives a job the time its checks count from, empty for a job sa
   assert.equal(store.jobs.require(JOB_KEY).checksSince, checksSince);
 });
 
+test("migration 8 gives a job its kind of change, autonomy mode and hold, empty for a job saved before", (t) => {
+  const file = join(tempFolder(t, "schema"), "crew.sqlite");
+  const old = new DatabaseSync(file);
+  old.exec(SCHEMA);
+  old.prepare("INSERT INTO meta (name, value) VALUES ('schema_version', '1')").run();
+  new CrewStore(old).jobs.insert(JOB_KEY, FACTS, "scout", AT);
+  old.close();
+  const store = CrewStore.open(file);
+  t.after(() => store.close());
+  const job = store.jobs.require(JOB_KEY);
+  assert.deepEqual([job.changeKind, job.autonomyMode, job.heldBy], [null, null, null]);
+  const details = { changeKind: "other", autonomyMode: "pr-only", heldBy: "policy" } as const;
+  store.transaction(() => store.jobs.apply({ jobKey: JOB_KEY, generation: job.generation, actor: "planner", reason: "", at: AT, details }));
+  const saved = store.jobs.require(JOB_KEY);
+  assert.deepEqual([saved.changeKind, saved.autonomyMode, saved.heldBy], ["other", "pr-only", "policy"]);
+  const write = (column: string, value: string) => () => store.db.prepare(`UPDATE jobs SET ${column} = ? WHERE job_key = ?`).run(value, JOB_KEY);
+  assert.throws(write("change_kind", "scripts"), /CHECK/);
+  assert.throws(write("autonomy_mode", "always"), /CHECK/);
+  assert.throws(write("held_by", "model"), /CHECK/);
+});
+
 test("rounds count up within a night, and the jobs of a round are counted by state", (t) => {
   const store = storeWithJob(t);
   store.runs.begin("night-1", 1, AT);

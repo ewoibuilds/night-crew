@@ -91,12 +91,14 @@ function longReport(parked: number): ReportFacts {
   return {
     runId: "night-1",
     fixed: 30,
+    held: 2,
     parked,
     critical: 3,
     glance: [{ label: "Issues fixed", value: "30" }],
     sections: [
       { id: "critical", title: "Critical items", lines: Array.from({ length: 3 }, (_, index) => `• critical item ${index}`) },
       { id: "done", title: "Done", lines: Array.from({ length: 30 }, (_, index) => `• python:S${index} in library/done_${index}.py, merged in pull request ${index}`) },
+      { id: "held", title: "Held for a person", lines: ["• by policy, other changes are pr-only: pull requests 31, 32"] },
       { id: "parked", title: "Parked and why", lines: Array.from({ length: parked }, (_, index) => `• ${parkedLine(index)}`) },
       { id: "health", title: "Night health", lines: ["• stopped at 19:39 EAT, picked up at 19:59 EAT from step 9 of 15 (review) in round 2", "Rounds: 4."] },
       { id: "tokens", title: "Tokens and value", lines: Array.from({ length: 40 }, (_, index) => `• tokens line ${index} ${"x".repeat(150)}`) },
@@ -124,12 +126,13 @@ test("a long report is cut at whole lines, oldest Parked lines first, and says w
   const blocks = attachmentOf(body);
   assert.equal(blocks.at(-2)?.text?.text, "Cut to fit Slack: the full report is in runs/2026-12-18/morning-report.md.");
   const shown = blocks.flatMap(({ text }) => (text?.text ?? "").split("\n"));
-  for (const id of ["critical", "done", "health"]) {
+  for (const id of ["critical", "done", "held", "health"]) {
     for (const line of facts.sections.find((section) => section.id === id)?.lines ?? []) assert.ok(shown.includes(line), `${id} in full: ${line}`);
   }
   const parked = shown.filter((line) => line.startsWith("• PARKED"));
   assert.ok(parked.length > 0 && parked.length < 300);
-  for (const line of parked) assert.ok(facts.sections[2]?.lines.includes(line), `a whole line: ${line}`);
+  const parkedSection = facts.sections.find(({ id }) => id === "parked");
+  for (const line of parked) assert.ok(parkedSection?.lines.includes(line), `a whole line: ${line}`);
   assert.equal(parked.at(-1), `• ${parkedLine(299)}`, "the newest lines stay");
   assert.ok(shown.includes(`${300 - parked.length} older lines are not shown [cut]`));
 });
@@ -168,12 +171,17 @@ test("the probe message: ok when all pass, critical for a credential, a warning 
 });
 
 test("the hourly summary is a fields section, coloured by what the hour held", () => {
-  const facts: SummaryFacts = { round: 2, jobs: { MERGED: 1 }, pullRequests: 1, merges: 1, usedUp: [], criticalLines: 0, backlog: 0, heldBack: 0 };
+  const facts: SummaryFacts = { round: 2, jobs: { MERGED: 1 }, pullRequests: 1, merges: 1, usedUp: [], criticalLines: 0, backlog: 0, heldBack: 0, mergesHeld: 0 };
   const labels = (content: SlackContent): string[] => (content.parts[0]?.type === "fields" ? content.parts[0].fields.map(({ label }) => label) : []);
   assert.deepEqual(labels(summaryContent(facts)), ["Round", "Jobs by state", "Pull requests", "Merges", "Limits used up", "Critical lines this hour", "Slack backlog"]);
   assert.equal(summaryContent(facts).severity, "ok");
   assert.equal(summaryContent({ ...facts, jobs: { PARKED: 1 } }).severity, "warning");
   assert.equal(summaryContent({ ...facts, usedUp: ["merges"] }).severity, "warning");
   assert.equal(summaryContent({ ...facts, criticalLines: 1 }).severity, "critical");
+  // A held job is neither a failure nor a warning, and a parked one still outranks it.
+  assert.equal(summaryContent({ ...facts, jobs: { HELD_FOR_PERSON: 1 } }).severity, "info");
+  assert.equal(summaryContent({ ...facts, jobs: { HELD_FOR_PERSON: 1, PARKED: 1 } }).severity, "warning");
+  const held = summaryContent({ ...facts, jobs: { HELD_FOR_PERSON: 2 }, mergesHeld: 2 });
+  assert.ok(held.parts[0]?.type === "fields" && held.parts[0].fields.some(({ label, value }) => label === "Merges held" && value === "2 (switch on)"));
   assert.equal(build("summary", summaryContent(facts)).text, ":white_check_mark: Hourly summary: round 2, 1 merged, 0 parked, 0 critical lines");
 });
