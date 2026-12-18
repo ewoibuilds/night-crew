@@ -194,5 +194,7 @@ CREATE TABLE night_holds (
   note TEXT NOT NULL,
   PRIMARY KEY (run_id, what)
 ) STRICT;
+
+ALTER TABLE jobs ADD COLUMN behaviour TEXT CHECK (behaviour IS NULL OR behaviour IN ('held', 'broken', 'not_covered', 'not_run'));
 `,
 };

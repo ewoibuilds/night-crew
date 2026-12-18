@@ -1,5 +1,6 @@
 import { CredentialError, isPullRequest, isText, NoAnswerError, orMissing } from "../adapters/ask.js";
 import { HeadChangedError, type PullRequest } from "../adapters/types.js";
+import { pullRequestBody } from "../domain/behaviour.js";
 import { pullRequestTitle } from "../domain/job-key.js";
 import { refuseMerge, type MergeRefusal } from "../domain/merge-check.js";
 import type { Intent, IntentKind } from "../store/intents.js";
@@ -88,7 +89,7 @@ export function sideEffect(run: JobRun, kind: IntentKind): SideEffect {
         codeHost.openPullRequest({
           branch,
           title: pullRequestTitle(job.rule, job.key),
-          body: `Fixes SonarQube issue ${job.issueKey} (${job.rule}) in \`${job.file}\`.\n\nJob key: \`${job.key}\``,
+          body: pullRequestBody(job),
         }),
     };
   }

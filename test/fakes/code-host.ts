@@ -36,11 +36,11 @@ export class FakeCodeHost implements CodeHost {
     return found === undefined ? undefined : publicPart(found);
   }
 
-  async openPullRequest({ branch, title }: { readonly branch: string; readonly title: string }): Promise<PullRequest> {
+  async openPullRequest({ branch, title, body }: { readonly branch: string; readonly title: string; readonly body: string }): Promise<PullRequest> {
     const { branches, pullRequests } = this.world.state;
     const head = branches[branch];
     if (head === undefined) throw new Error("The branch does not exist.");
-    const opened: FakePullRequest = { number: pullRequests.length + 1, status: "open", headSha: head.sha, branch, title, merges: 0 };
+    const opened: FakePullRequest = { number: pullRequests.length + 1, status: "open", headSha: head.sha, branch, title, body, merges: 0 };
     this.world.change(() => ({ pullRequests: [...pullRequests, opened] }));
     return publicPart(opened);
   }

@@ -85,11 +85,19 @@ export interface TestSuite {
   run(context: AttemptContext): Promise<{ readonly passed: boolean; readonly output: string }>;
 }
 
+/**
+ * `held`: the same inputs gave the same results. `broken`: they did not. `not_covered`: the check could not reach the
+ * changed code. `not_run`: the check did not run. Only `held` is a behaviour proof.
+ */
+export const BEHAVIOUR_VERDICTS = ["held", "broken", "not_covered", "not_run"] as const;
+
+export type BehaviourVerdict = (typeof BEHAVIOUR_VERDICTS)[number];
+
 export interface BehaviourCheck {
   compare(
     context: AttemptContext,
     commits: { readonly baseSha: string; readonly candidateSha: string },
-  ): Promise<{ readonly same: boolean; readonly notes: string }>;
+  ): Promise<{ readonly verdict: BehaviourVerdict; readonly notes: string }>;
 }
 
 export interface Reviewer {

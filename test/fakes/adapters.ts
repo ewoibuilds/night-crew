@@ -84,7 +84,7 @@ export function fakeAdapters(world: FakeWorld, options: FakeOptions = {}): CrewA
     behaviour: {
       compare: async (context) => {
         const { script, number } = await enter("breaker", context);
-        return { same: answer(script.sameBehaviour, number), notes: "breaker: the output differs" };
+        return { verdict: answer(script.sameBehaviour, number) ? "held" : "broken", notes: "breaker: the output differs" };
       },
     },
     reviewer: {

@@ -68,7 +68,7 @@ export async function beginAttempt(run: JobRun): Promise<StepResult> {
     attempt = await newAttempt(run);
   }
   return passed(`attempt ${attempt.number} begins`, {
-    details: { attemptId: attempt.id, baseSha: attempt.baseSha, candidateSha: null, fingerprint: null },
+    details: { attemptId: attempt.id, baseSha: attempt.baseSha, candidateSha: null, fingerprint: null, behaviour: null },
     attempt: { id: attempt.id, status: "running", detail: "" },
   });
 }

@@ -24,6 +24,7 @@ export interface Script {
 export interface FakePullRequest extends PullRequest {
   readonly branch: string;
   readonly title: string;
+  readonly body?: string;
   readonly merges: number;
 }
 
