@@ -8,6 +8,7 @@ import { stateFiles } from "./crew.js";
 import { examine } from "./doctor/doctor.js";
 import { STOP_EXIT_CODES } from "./domain/stop-reasons.js";
 import { ownProcess, readBootId } from "./process/identity.js";
+import { Probe } from "./probe/probe.js";
 import { nightToResume } from "./process/night-open.js";
 import { linuxProcTable } from "./process/proc-table.js";
 import { createMask } from "./runlog/mask.js";
@@ -70,6 +71,28 @@ async function watchdog(): Promise<number> {
   return outcome.exitCode;
 }
 
+/** Read-only checks of the real services. Only the owner runs it. */
+async function probe(): Promise<number> {
+  const { config, secrets, problems } = checkConfig(process.env);
+  if (problems.length > 0) {
+    print(["The probe does not run. Fix these environment variables first:", ...problems.map((problem) => `  ${problem}`)]);
+    return STOP_EXIT_CODES.preflight_failed;
+  }
+  const setting = (name: string): string => config[name] ?? "";
+  const { lines, exitCode } = await new Probe({
+    settings: {
+      sonar: { url: setting("NIGHTCREW_SONAR_URL"), project: setting("NIGHTCREW_SONAR_PROJECT"), token: setting("NIGHTCREW_SONAR_TOKEN") },
+      github: { repo: setting("NIGHTCREW_GITHUB_REPO"), token: setting("NIGHTCREW_GITHUB_TOKEN"), mainBranch: setting("NIGHTCREW_MAIN_BRANCH") },
+      slack: { webhooks: slackWebhooks(process.env) },
+    },
+    clock: systemClock,
+    signal: new AbortController().signal,
+    mask: createMask(secrets),
+  }).run();
+  print(lines);
+  return exitCode;
+}
+
 /** Exits 0 only when a reboot should start the crew again. */
 function nightOpen(): number {
   const { resume, why } = nightToResume(stateFiles(STATE_FOLDER).database);
@@ -83,6 +106,7 @@ const COMMANDS: Readonly<Record<string, () => number | Promise<number>>> = {
   "verify-log": checkLog,
   watchdog,
   "night-open": nightOpen,
+  probe,
 };
 
 disableTelemetry();
