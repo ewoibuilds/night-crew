@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync
 import { dirname, join } from "node:path";
 import type { WorktreeDiff, Worktrees, WorktreeState } from "../../src/adapters/types.js";
 import { sha256 } from "../../src/util/hash.js";
-import type { FakeWorld, Files } from "./world.js";
+import { BEFORE_THE_NIGHT, type FakeWorld, type Files } from "./world.js";
 
 const HEAD = ".fake-head";
 
@@ -78,6 +78,12 @@ export class FakeWorktrees implements Worktrees {
   async parents(sha: string): Promise<readonly string[]> {
     this.world.files(sha);
     return this.world.parentsOf(sha);
+  }
+
+  /** A commit GitHub made has its time; the others were made before the night. */
+  async committedAt(sha: string): Promise<string> {
+    this.world.files(sha);
+    return this.world.state.commitTimes?.[sha] ?? BEFORE_THE_NIGHT;
   }
 
   private head(worktree: string): string {

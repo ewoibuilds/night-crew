@@ -47,13 +47,22 @@ export interface FakePull {
   state: "open" | "closed";
   mergedAt: string | null;
   mergeCommit: string | null;
+  /** GitHub's time, to the second. */
+  readonly createdAt: string;
 }
 
+/** A check run in GitHub's own fields. Without `app` it is a GitHub Actions run; without `started_at`, it started before the night. */
 export interface FakeCheckRun {
   readonly name: string;
   readonly status: string;
   readonly conclusion: string | null;
+  readonly app?: { readonly slug: string } | null;
+  readonly started_at?: string | null;
+  readonly created_at?: string;
 }
+
+/** GitHub writes times to the second. */
+const gitHubTime = (date: Date): string => date.toISOString().replace(/\.\d{3}Z$/u, "Z");
 
 export interface FakeGitHubOptions {
   /** The `x-oauth-scopes` header of every answer. */
@@ -231,7 +240,7 @@ export class FakeGitHub {
     const size = Number(url.searchParams.get("per_page") ?? "30");
     const page = Number(url.searchParams.get("page") ?? "1");
     const shown = all.slice((page - 1) * size, page * size);
-    return { status: 200, body: { total_count: all.length, check_runs: shown.map((run, index) => ({ id: index + 1, head_sha: sha, ...run })) } };
+    return { status: 200, body: { total_count: all.length, check_runs: shown.map((run, index) => ({ id: index + 1, head_sha: sha, app: { slug: "github-actions" }, started_at: "2026-12-01T00:00:00Z", ...run })) } };
   }
   private async isAncestor(ancestor: string, sha: string): Promise<boolean> {
     return git(this.bare, "merge-base", "--is-ancestor", ancestor, sha).then(() => true, () => false);
@@ -260,6 +269,7 @@ export class FakeGitHub {
       // GitHub names a test merge here while the pull request is open. Only a merged one names its merge commit.
       merge_commit_sha: pull.mergeCommit ?? "0".repeat(40),
       head: { sha: pull.headSha, ref: pull.branch },
+      created_at: pull.createdAt,
       title: pull.title,
     };
   }
@@ -281,6 +291,7 @@ export class FakeGitHub {
       state: "open",
       mergedAt: null,
       mergeCommit: null,
+      createdAt: gitHubTime(new Date()),
     };
     this.pulls.push(pull);
     return { status: 201, body: await this.view(pull) };

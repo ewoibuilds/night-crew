@@ -61,6 +61,8 @@ export interface PullRequest {
   readonly number: number;
   readonly status: "open" | "merged" | "closed";
   readonly headSha: string;
+  /** When GitHub opened it, by GitHub's clock, as an ISO time. */
+  readonly createdAt: string;
 }
 
 /** `merge` throws this, and merges nothing, when the pull request head is not the expected commit. */
@@ -83,6 +85,10 @@ export interface CheckRun {
   readonly name: string;
   readonly status: string;
   readonly conclusion: string | null;
+  /** The slug of the GitHub App that made the run. Two apps can name a check the same. */
+  readonly app: string;
+  /** When the run started, by GitHub's clock, as an ISO time. */
+  readonly createdAt: string;
 }
 
 export interface CodeHost {
@@ -197,6 +203,8 @@ export interface Worktrees {
   fetchBranch(branch: string): Promise<string>;
   /** The parents of a commit the clone has, in order. */
   parents(sha: string): Promise<readonly string[]>;
+  /** The committer date of a commit the clone has, as an ISO time. For a commit GitHub made, it is GitHub's clock. */
+  committedAt(sha: string): Promise<string>;
 }
 
 export interface CrewAdapters {

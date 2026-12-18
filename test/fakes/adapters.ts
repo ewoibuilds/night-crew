@@ -45,9 +45,10 @@ export function fakeAdapters(world: FakeWorld, options: FakeOptions = {}): CrewA
     return { script: world.script(issue), number: attempts.size, call };
   };
 
+  const clock = options.clock ?? new SkipClock(join(world.folder, "skipped-ms"));
   return {
-    clock: options.clock ?? new SkipClock(join(world.folder, "skipped-ms")),
-    codeHost: new FakeCodeHost(world),
+    clock,
+    codeHost: new FakeCodeHost(world, clock),
     worktrees: new FakeWorktrees(world),
     issues: {
       openIssues: async () => {

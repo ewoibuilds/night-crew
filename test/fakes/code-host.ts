@@ -6,9 +6,10 @@ import {
   type CodeHost,
   type PullRequest,
 } from "../../src/adapters/types.js";
+import type { Clock } from "../../src/util/clock.js";
 import type { FakePullRequest, FakeWorld } from "./world.js";
 
-const publicPart = ({ number, status, headSha }: FakePullRequest): PullRequest => ({ number, status, headSha });
+const publicPart = ({ number, status, headSha, createdAt }: FakePullRequest): PullRequest => ({ number, status, headSha, createdAt });
 
 /** The job key in the brackets that end a title, or an empty key when the title does not end with one. */
 function keyAtEnd(title: string): string {
@@ -19,7 +20,11 @@ function keyAtEnd(title: string): string {
 }
 
 export class FakeCodeHost implements CodeHost {
-  constructor(private readonly world: FakeWorld) {}
+  /** The clock stands for GitHub's: it stamps when a pull request opens and when an update makes a commit. */
+  constructor(
+    private readonly world: FakeWorld,
+    private readonly clock: Clock,
+  ) {}
 
   async mainHead(): Promise<string> {
     return this.world.state.mainSha;
@@ -47,8 +52,10 @@ export class FakeCodeHost implements CodeHost {
     const { branches, pullRequests } = this.world.state;
     const head = branches[branch];
     if (head === undefined) throw new Error("The branch does not exist.");
-    const opened: FakePullRequest = { number: pullRequests.length + 1, status: "open", headSha: head.sha, branch, title, body, merges: 0 };
+    const createdAt = this.clock.now().toISOString();
+    const opened: FakePullRequest = { number: pullRequests.length + 1, status: "open", headSha: head.sha, createdAt, branch, title, body, merges: 0 };
     this.world.change(() => ({ pullRequests: [...pullRequests, opened] }));
+    this.world.stamp(head.sha, createdAt, false);
     const issue = branch.slice("nightcrew/".length, branch.indexOf("."));
     if (this.world.state.scripts[issue]?.mainMovesWhenOpened === true) {
       this.world.commitOnMain((files) => ({ ...files, "elsewhere.py": `# changed by somebody else after ${branch}\n` }));
@@ -103,6 +110,7 @@ export class FakeCodeHost implements CodeHost {
     const files = this.world.mergeFiles(found.headSha, mainSha);
     if (files === undefined) throw new UpdateConflictError("main cannot be merged without a conflict");
     const sha = this.world.addCommit(files, [found.headSha, mainSha]);
+    this.world.stamp(sha, this.clock.now().toISOString(), true);
     this.world.change(({ pullRequests, branches }) => ({
       pullRequests: pullRequests.map((item) => (item.number === number ? { ...item, headSha: sha } : item)),
       branches: { ...branches, [found.branch]: { sha, pushes: branches[found.branch]?.pushes ?? 0 } },

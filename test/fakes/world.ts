@@ -61,14 +61,36 @@ export interface WorldState {
    * The check runs GitHub lists, keyed by a sha, or `main` for main's head and `head` for any other commit when the
    * sha has none. The nth read of a commit gets the nth list; the last list answers later reads.
    */
-  readonly checks?: Readonly<Record<string, readonly (readonly CheckRun[])[]>>;
+  readonly checks?: Readonly<Record<string, readonly (readonly FakeCheckRun[])[]>>;
   /** The ruleset "require branches to be up to date before merging". */
   readonly requireUpToDate?: boolean;
+  /** When each commit became a pull request head, by GitHub's clock: the pull request opened, or an update made it. */
+  readonly headSince?: Readonly<Record<string, string>>;
+  /** The committer date of each commit GitHub made, by its clock. */
+  readonly commitTimes?: Readonly<Record<string, string>>;
 }
 
+/**
+ * A check run as a test writes it. The app is `github-actions` unless named. The run started at `createdAt`, or
+ * `startsMs` after its commit became a pull request head (1 s when not named; negative is before).
+ */
+export interface FakeCheckRun {
+  readonly name: string;
+  readonly status: string;
+  readonly conclusion: string | null;
+  readonly app?: string;
+  readonly createdAt?: string;
+  readonly startsMs?: number;
+}
+
+/** The time of what happened before the night: main's commits, and anything that never was a pull request head. */
+export const BEFORE_THE_NIGHT = "2026-12-01T00:00:00.000Z";
+
+export const DEFAULT_APP = "github-actions";
+
 /** What a commit's checks are when a test names none: the fork's CI passed. */
-export const PASSING_CHECKS: readonly CheckRun[] = [
-  { name: "SonarCloud Code Analysis", status: "completed", conclusion: "success" },
+export const PASSING_CHECKS: readonly FakeCheckRun[] = [
+  { name: "SonarCloud Code Analysis", status: "completed", conclusion: "success", app: "sonarqubecloud" },
   { name: "tests", status: "completed", conclusion: "success" },
 ];
 
@@ -238,7 +260,22 @@ export class FakeWorld {
     const reads = this.calls("check_runs").filter(({ subject }) => subject === sha).length;
     const { checks, mainSha } = this.state;
     const answers = checks?.[sha] ?? checks?.[sha === mainSha ? "main" : "head"] ?? [PASSING_CHECKS];
-    return answer(answers, reads);
+    const since = Date.parse(this.state.headSince?.[sha] ?? BEFORE_THE_NIGHT);
+    return answer(answers, reads).map(({ name, status, conclusion, app, createdAt, startsMs }) => ({
+      name,
+      status,
+      conclusion,
+      app: app ?? DEFAULT_APP,
+      createdAt: createdAt ?? new Date(since + (startsMs ?? 1_000)).toISOString(),
+    }));
+  }
+
+  /** GitHub's clock stamps a commit it made, and the moment a commit became a pull request head. */
+  stamp(sha: string, at: string, made: boolean): void {
+    this.change(({ headSince, commitTimes }) => ({
+      headSince: { ...headSince, [sha]: at },
+      ...(made ? { commitTimes: { ...commitTimes, [sha]: at } } : {}),
+    }));
   }
 
   script(issueKey: string): Script {

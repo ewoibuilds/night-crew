@@ -194,6 +194,14 @@ export class GitWorktrees implements Worktrees, CheckSource {
     return line.split(" ").slice(1);
   }
 
+  async committedAt(sha: string): Promise<string> {
+    await this.assertCommit(sha);
+    const text = (await this.ok(this.options.clone, "show", ["show", "-s", "--format=%cI", sha])).toString("utf8").trim();
+    const time = Date.parse(text);
+    if (Number.isNaN(time)) throw new Error(`The commit ${sha} has no committer date git can read.`);
+    return new Date(time).toISOString();
+  }
+
   private async fetchInto(branch: string, ref: string): Promise<string> {
     const { remote, token, clone, mask } = this.options;
     const { url, config, env } = gitRemoteInvocation(remote, token);

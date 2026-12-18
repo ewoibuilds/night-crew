@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { existsSync } from "node:fs";
-import type { CheckRun, CodeHost, CrewAdapters, GateTarget } from "../../src/adapters/types.js";
+import type { CodeHost, CrewAdapters, GateTarget } from "../../src/adapters/types.js";
 import type { GateReading } from "../../src/domain/gate.js";
 import { branchName } from "../../src/domain/job-key.js";
 import { refuseMerge, type MergeFacts } from "../../src/domain/merge-check.js";
 import type { LogLine } from "../../src/runlog/chain.js";
-import { PASSING_CHECKS } from "../fakes/world.js";
+import { PASSING_CHECKS, type FakeCheckRun } from "../fakes/world.js";
 import { assertParked, candidateOf, crash } from "../support/crash.js";
 import { TestNight } from "../support/night.js";
 
@@ -181,9 +181,9 @@ test("a retest that fails parks the job and merges nothing", async (t) => {
   assert.match(String(parkNote(night)), /the pytest-3\.14 check failed on the updated head/u);
 });
 
-const run = (name: string, status: string, conclusion: string | null): CheckRun => ({ name, status, conclusion });
+const run = (name: string, status: string, conclusion: string | null): FakeCheckRun => ({ name, status, conclusion });
 
-function withChecks(night: TestNight, checks: Readonly<Record<string, readonly (readonly CheckRun[])[]>>): void {
+function withChecks(night: TestNight, checks: Readonly<Record<string, readonly (readonly FakeCheckRun[])[]>>): void {
   night.world.change(() => ({ checks }));
 }
 
@@ -218,7 +218,7 @@ test("a check that has not started yet is waited for", async (t) => {
   assert.equal(typeof data?.["gate_wait_ms"], "number");
 });
 
-const CHECK_PARKS: readonly [string, Readonly<Record<string, readonly (readonly CheckRun[])[]>>, RegExp][] = [
+const CHECK_PARKS: readonly [string, Readonly<Record<string, readonly (readonly FakeCheckRun[])[]>>, RegExp][] = [
   ["a failed check", { head: [[run("tests", "completed", "success"), run("SonarCloud Code Analysis", "completed", "failure")]] }, /"SonarCloud Code Analysis" ended failure/u],
   ["an expected check that never appears", { head: [[run("tests", "completed", "success")]] }, /"SonarCloud Code Analysis" never appeared/u],
   ["a check that never finishes", { head: [[run("tests", "completed", "success"), run("SonarCloud Code Analysis", "in_progress", null)]] }, /"SonarCloud Code Analysis" did not finish/u],

@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { isFlag, isText } from "../adapters/ask.js";
+import { isFlag, isText, isTime } from "../adapters/ask.js";
 import type { CheckRun } from "../adapters/types.js";
 import { checkDiff } from "../domain/guards.js";
 import { failedAttempt, parked, passed, skipped, type StepResult } from "../domain/step-result.js";
@@ -121,7 +121,14 @@ const nameOf = (name: string): string => JSON.stringify(limitText(name, 100));
 function isCheckRuns(value: readonly CheckRun[]): boolean {
   return (
     Array.isArray(value) &&
-    value.every((run: Partial<CheckRun>) => isText(run?.name) && isText(run?.status) && (run.conclusion === null || typeof run.conclusion === "string"))
+    value.every(
+      (run: Partial<CheckRun>) =>
+        isText(run?.name) &&
+        isText(run?.status) &&
+        (run.conclusion === null || typeof run.conclusion === "string") &&
+        isText(run.app) &&
+        isTime(run.createdAt),
+    )
   );
 }
 

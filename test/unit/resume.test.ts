@@ -17,6 +17,8 @@ import { waitUntil } from "../support/wait.js";
 const OTHER = "f".repeat(40);
 const MERGED = ["MERGED", null];
 
+const OPENED = "2026-12-18T10:00:00Z";
+
 const firstEnd = (night: TestNight): unknown[] => [night.jobs()[0]?.state, night.jobs()[0]?.park];
 
 test("a push intent is judged by the remote branch", () => {
@@ -28,25 +30,25 @@ test("a push intent is judged by the remote branch", () => {
 
 test("a pull request intent adopts what exists, but not a closed one", () => {
   assert.deepEqual(judgeFoundPullRequest(undefined), { kind: "not_done" });
-  assert.deepEqual(judgeFoundPullRequest({ number: 7, status: "open", headSha: "a" }), { kind: "done", result: "7" });
-  const closed = judgeFoundPullRequest({ number: 7, status: "closed", headSha: "a" });
+  assert.deepEqual(judgeFoundPullRequest({ number: 7, status: "open", headSha: "a", createdAt: OPENED }), { kind: "done", result: "7" });
+  const closed = judgeFoundPullRequest({ number: 7, status: "closed", headSha: "a", createdAt: OPENED });
   assert.equal(closed.kind === "refused" && closed.reason, "unexplained");
 });
 
 test("a merge intent is done only when our commit was merged", () => {
-  assert.deepEqual(judgeMerged({ number: 7, status: "merged", headSha: "a" }, "a"), { kind: "done", result: "a" });
-  assert.deepEqual(judgeMerged({ number: 7, status: "open", headSha: "a" }, "a"), { kind: "not_done" });
+  assert.deepEqual(judgeMerged({ number: 7, status: "merged", headSha: "a", createdAt: OPENED }, "a"), { kind: "done", result: "a" });
+  assert.deepEqual(judgeMerged({ number: 7, status: "open", headSha: "a", createdAt: OPENED }, "a"), { kind: "not_done" });
   for (const pullRequest of [{ status: "merged", headSha: "b" }, { status: "closed", headSha: "a" }] as const) {
-    const seen = judgeMerged({ number: 7, ...pullRequest }, "a");
+    const seen = judgeMerged({ number: 7, createdAt: OPENED, ...pullRequest }, "a");
     assert.equal(seen.kind === "refused" && seen.reason, "unexplained");
   }
 });
 
 test("an update intent is done once the pull request has another head", () => {
-  assert.deepEqual(judgeUpdated({ number: 7, status: "open", headSha: "b" }, "a"), { kind: "done", result: "b" });
-  assert.deepEqual(judgeUpdated({ number: 7, status: "open", headSha: "a" }, "a"), { kind: "not_done" });
+  assert.deepEqual(judgeUpdated({ number: 7, status: "open", headSha: "b", createdAt: OPENED }, "a"), { kind: "done", result: "b" });
+  assert.deepEqual(judgeUpdated({ number: 7, status: "open", headSha: "a", createdAt: OPENED }, "a"), { kind: "not_done" });
   for (const status of ["merged", "closed"] as const) {
-    const seen = judgeUpdated({ number: 7, status, headSha: "b" }, "a");
+    const seen = judgeUpdated({ number: 7, status, headSha: "b", createdAt: OPENED }, "a");
     assert.equal(seen.kind === "refused" && seen.reason, "unexplained");
   }
 });

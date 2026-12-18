@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -7,7 +8,7 @@ import { GitWorktrees, MAIN_REF } from "../../src/adapters/git-worktrees.js";
 import { checkDiff } from "../../src/domain/guards.js";
 import { createMask } from "../../src/runlog/mask.js";
 import { sha256 } from "../../src/util/hash.js";
-import { FakeGitHub, git, MAIN, REPO } from "../fakes/github-server.js";
+import { FakeGitHub, git, gitEnv, MAIN, REPO } from "../fakes/github-server.js";
 import { TEST_TOKEN } from "../support/fake-http.js";
 import { tempFolder } from "../support/files.js";
 import { GIT, recordingGit } from "../support/git.js";
@@ -74,6 +75,21 @@ test("fetchBranch fetches a crew branch into its own ref, moves no branch of the
   assert.deepEqual(await worktrees.parents(candidate), [base]);
   await assert.rejects(worktrees.fetchBranch(MAIN), /crew's own branches/);
   await assert.rejects(worktrees.parents("c".repeat(40)), /neither in the clone nor on master/);
+});
+
+test("committedAt reads a commit's committer date as an ISO time, and only for a commit the clone has", async (t) => {
+  const { fake, worktrees } = await setUp(t);
+  const candidate = await fake.commit("the candidate");
+  await git(fake.work, "push", "-q", fake.bare, `${candidate}:refs/heads/nightcrew/key/attempt-1`);
+  const main = await fake.advanceMain("somebody else's change");
+  const tree = (await git(fake.bare, "merge-tree", "--write-tree", candidate, main)).split("\n", 1)[0] ?? "";
+  const env = { ...gitEnv(), GIT_COMMITTER_DATE: "2026-12-18T10:00:05+03:00", GIT_AUTHOR_DATE: "2026-12-17T08:00:00+00:00" };
+  const commitTree = ["-c", "core.hooksPath=/dev/null", "commit-tree", tree, "-p", candidate, "-p", main, "-m", "update"];
+  const merged = execFileSync(GIT, commitTree, { cwd: fake.bare, env, encoding: "utf8" }).trim();
+  await git(fake.bare, "update-ref", "refs/heads/nightcrew/key/attempt-1", merged);
+  await worktrees.fetchBranch("nightcrew/key/attempt-1");
+  assert.equal(await worktrees.committedAt(merged), "2026-12-18T07:00:05.000Z", "the committer's date, not the author's");
+  await assert.rejects(worktrees.committedAt("c".repeat(40)), /neither in the clone nor on master/);
 });
 
 test("diff stages everything, reads as the guards expect, and shows a rename as a removal and an addition", async (t) => {

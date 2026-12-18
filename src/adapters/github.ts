@@ -116,7 +116,20 @@ interface GitHubPull {
   readonly merged_at: string | null;
   readonly head: { readonly sha: string; readonly ref: string };
   readonly merge_commit_sha?: string | null;
+  readonly created_at: string;
 }
+
+/** A check run as GitHub lists it. A run may carry `created_at`; every run has `started_at`. */
+interface GitHubCheckRun {
+  readonly name: string;
+  readonly status: string;
+  readonly conclusion: string | null;
+  readonly app: { readonly slug: string };
+  readonly started_at?: string | null;
+  readonly created_at?: string | null;
+}
+
+const isTime = (value: unknown): value is string => isString(value) && !Number.isNaN(Date.parse(value));
 
 const isSha = (value: unknown): value is string => isString(value) && SHA.test(value);
 
@@ -130,20 +143,38 @@ const isPull = (value: unknown): value is GitHubPull =>
   (value["merged_at"] === null || isString(value["merged_at"])) &&
   isObject(value["head"]) &&
   isSha(value["head"]["sha"]) &&
-  isString(value["head"]["ref"]);
+  isString(value["head"]["ref"]) &&
+  isTime(value["created_at"]);
 
 const isMerged = (value: unknown): value is { merged: boolean } => isObject(value) && typeof value["merged"] === "boolean";
 
-const isCheckRun = (value: unknown): value is CheckRun =>
-  isObject(value) && isString(value["name"]) && isString(value["status"]) && (value["conclusion"] === null || isString(value["conclusion"]));
+const isCheckRun = (value: unknown): value is GitHubCheckRun =>
+  isObject(value) &&
+  isString(value["name"]) &&
+  isString(value["status"]) &&
+  (value["conclusion"] === null || isString(value["conclusion"])) &&
+  isObject(value["app"]) &&
+  isString(value["app"]["slug"]) &&
+  value["app"]["slug"] !== "" &&
+  (isTime(value["created_at"]) || ((value["created_at"] === undefined || value["created_at"] === null) && isTime(value["started_at"])));
 
-const isCheckRunPage = (value: unknown): value is { total_count: number; check_runs: CheckRun[] } =>
+const isCheckRunPage = (value: unknown): value is { total_count: number; check_runs: GitHubCheckRun[] } =>
   isObject(value) && isCount(value["total_count"]) && arrayOf(isCheckRun)(value["check_runs"]);
 
-const toPullRequest = ({ number, state, merged_at: mergedAt, head }: GitHubPull): PullRequest => ({
+/** `created_at` when the run has one, else `started_at`. The page guard made sure one of them is a time. */
+const toCheckRun = ({ name, status, conclusion, app, started_at: startedAt, created_at: createdAt }: GitHubCheckRun): CheckRun => ({
+  name,
+  status,
+  conclusion,
+  app: app.slug,
+  createdAt: createdAt ?? startedAt ?? "",
+});
+
+const toPullRequest = ({ number, state, merged_at: mergedAt, head, created_at: createdAt }: GitHubPull): PullRequest => ({
   number,
   status: mergedAt !== null ? "merged" : state === "open" ? "open" : "closed",
   headSha: head.sha,
+  createdAt,
 });
 
 const refPath = (branch: string): string => branch.split("/").map(encodeURIComponent).join("/");
@@ -282,7 +313,7 @@ export class GitHub implements CodeHost {
         "the check runs of a commit",
       );
       if (found === undefined) throw this.http.noAnswer(`the commit ${sha} was not found`);
-      runs.push(...found.check_runs.map(({ name, status, conclusion }) => ({ name, status, conclusion })));
+      runs.push(...found.check_runs.map(toCheckRun));
       if (found.check_runs.length < CHECK_RUNS_PAGE || runs.length >= found.total_count) return runs;
     }
     throw this.http.noAnswer(`the commit ${sha} has more than ${MAX_CHECK_RUN_PAGES * CHECK_RUNS_PAGE} check runs`);

@@ -38,7 +38,8 @@ export interface UpdateRule {
   readonly check: (given: UpdateCase) => Promise<void>;
 }
 
-const byName = (runs: readonly CheckRun[]): CheckRun[] => [...runs].sort((a, b) => a.name.localeCompare(b.name, "en"));
+const byName = (runs: readonly CheckRun[]): CheckRun[] =>
+  [...runs].sort((a, b) => a.name.localeCompare(b.name, "en") || a.app.localeCompare(b.app, "en"));
 
 /** The head shows the update only once GitHub has made it, so it is read until it changes. */
 async function updatedHead(host: CodeHost, number: number, before: string): Promise<string> {
@@ -53,16 +54,18 @@ async function updatedHead(host: CodeHost, number: number, before: string): Prom
 /** Rules for the update of a stale branch, the merge commit and the check runs. The branch may end on an update of the candidate. */
 export const CODE_HOST_UPDATE_RULES: readonly UpdateRule[] = [
   {
-    name: "the check runs of a commit are listed, finished or not",
+    name: "the check runs of a commit are listed, finished or not, with the app that made them and when they started",
     check: async (given) => {
       const { host, sha, addCheckRun } = given;
       const runs: CheckRun[] = [
-        { name: "SonarCloud Code Analysis", status: "in_progress", conclusion: null },
-        { name: "tests", status: "completed", conclusion: "success" },
+        { name: "SonarCloud Code Analysis", status: "in_progress", conclusion: null, app: "sonarqubecloud", createdAt: "2026-12-18T10:00:07Z" },
+        { name: "SonarQube", status: "completed", conclusion: "success", app: "github-actions", createdAt: "2026-12-18T10:00:01Z" },
+        { name: "SonarQube", status: "queued", conclusion: null, app: "another-app", createdAt: "2026-12-18T10:00:05Z" },
+        { name: "tests", status: "completed", conclusion: "success", app: "github-actions", createdAt: "2026-12-18T10:00:02Z" },
       ];
       await openPullRequest(given);
       for (const run of runs) addCheckRun(sha, run);
-      assert.deepEqual(byName(await host.checkRuns(sha)), runs);
+      assert.deepEqual(byName(await host.checkRuns(sha)), byName(runs));
     },
   },
   {
@@ -141,6 +144,16 @@ export const CODE_HOST_RULES: readonly CodeHostRule[] = [
     },
   },
   {
+    name: "a pull request names when it opened, and every read gives the same time",
+    check: async (given) => {
+      const { host, branch } = given;
+      const pullRequest = await openPullRequest(given);
+      assert.ok(!Number.isNaN(Date.parse(pullRequest.createdAt)), `a time: ${pullRequest.createdAt}`);
+      assert.equal((await host.pullRequest(pullRequest.number)).createdAt, pullRequest.createdAt);
+      assert.equal((await host.findPullRequest(branch))?.createdAt, pullRequest.createdAt);
+    },
+  },
+  {
     name: "a merge is refused when the head is not the expected commit",
     check: async (given) => {
       const { host, otherSha } = given;
@@ -157,7 +170,12 @@ export const CODE_HOST_RULES: readonly CodeHostRule[] = [
       const { host, sha } = given;
       const pullRequest = await openPullRequest(given);
       await host.merge({ number: pullRequest.number, expectedHeadSha: sha });
-      assert.deepEqual(await host.pullRequest(pullRequest.number), { number: pullRequest.number, status: "merged", headSha: sha });
+      assert.deepEqual(await host.pullRequest(pullRequest.number), {
+        number: pullRequest.number,
+        status: "merged",
+        headSha: sha,
+        createdAt: pullRequest.createdAt,
+      });
       await assert.rejects(host.merge({ number: pullRequest.number, expectedHeadSha: sha }));
     },
   },

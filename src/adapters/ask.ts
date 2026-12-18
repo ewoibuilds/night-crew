@@ -65,6 +65,9 @@ export const isText = (value: unknown): boolean => typeof value === "string" && 
 
 export const isFlag = (value: unknown): boolean => typeof value === "boolean";
 
+/** An ISO time from an outside service. */
+export const isTime = (value: unknown): boolean => isText(value) && !Number.isNaN(Date.parse(value as string));
+
 export const orMissing =
   <T>(accept: (value: T) => boolean) =>
   (value: T | undefined): boolean =>
@@ -74,5 +77,5 @@ const STATUSES: ReadonlySet<unknown> = new Set(["open", "merged", "closed"]);
 
 export function isPullRequest(value: PullRequest): boolean {
   const fields = (value ?? {}) as Partial<PullRequest>;
-  return Number.isInteger(fields.number) && STATUSES.has(fields.status) && isText(fields.headSha);
+  return Number.isInteger(fields.number) && STATUSES.has(fields.status) && isText(fields.headSha) && isTime(fields.createdAt);
 }
