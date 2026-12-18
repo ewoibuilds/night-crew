@@ -126,6 +126,7 @@ test("a result file only counts as success when it agrees with the exit code", (
     classification: "success",
     sessionId: "s",
     tokens: 5,
+    usdMicros: null,
     finalText: "ok",
   });
   for (const text of [undefined, "{", "null", JSON.stringify({ ...file, exit_code: 1 }), JSON.stringify({ ...file, exit_classification: "new" })]) {
@@ -144,6 +145,59 @@ test("a result without a whole token count has no count, never 0", () => {
   assert.equal(tokensOf({ total_tokens: -1 }), null);
   assert.equal(tokensOf({ total_tokens: 0 }), 0, "a reported 0 is a count");
   assert.equal(tokensOf({ total_tokens: 12, input_tokens: 2, output_tokens: 3 }), 12);
+});
+
+/** A result file in Tirion 0.5.0's shape, with made-up numbers. */
+const SESSION_RESULT = {
+  exit_code: 0,
+  exit_classification: "success",
+  session_id: "s",
+  final_text: "ok",
+  usage: {
+    pricing_status: [{ provider: "anthropic", status: "known" }],
+    session: {
+      input_tokens: 9_000,
+      output_tokens: 700,
+      reasoning_output_tokens: 300,
+      cached_input_tokens: 2_000,
+      cache_write_input_tokens: 6_000,
+      estimated_usd_micros: 42_000,
+      subscription_covered_usd_micros: 42_000,
+    },
+    provider_requests: [{ input_tokens: 9_000, output_tokens: 700 }],
+  },
+};
+
+test("a result in Tirion's session shape counts input plus output once, with the cost estimate", (t) => {
+  const file = join(tempFolder(t, "result"), "result.json");
+  writeFileSync(file, JSON.stringify(SESSION_RESULT, null, 2));
+  const result = readTirionResult(0, readResultFile(file));
+  // Reasoning is part of the output and the cache counts part of the input, so neither is added again.
+  assert.deepEqual([result.exitCode, result.tokens, result.usdMicros], [0, 9_700, 42_000]);
+});
+
+test("the older top-level shape still counts, and a result with neither has no count and no estimate", () => {
+  const { usage, ...file } = SESSION_RESULT;
+  const read = (more: object): { tokens: number | null; usdMicros: number | null | undefined } => {
+    const { tokens, usdMicros } = readTirionResult(0, JSON.stringify({ ...file, ...more }));
+    return { tokens, usdMicros };
+  };
+  assert.deepEqual(read({ usage: { input_tokens: 2, output_tokens: 3 } }), { tokens: 5, usdMicros: null });
+  assert.deepEqual(read({ usage: { total_tokens: 12, estimated_usd_micros: 9 } }), { tokens: 12, usdMicros: null }, "cost is read only from the session");
+  assert.deepEqual(read({}), { tokens: null, usdMicros: null });
+  assert.deepEqual(read({ usage: { pricing_status: [], provider_requests: [] } }), { tokens: null, usdMicros: null });
+  const session = usage.session;
+  assert.deepEqual(
+    read({ usage: { input_tokens: 2, output_tokens: 3, session: { ...session, output_tokens: null } } }),
+    { tokens: 5, usdMicros: 42_000 },
+    "half a session count falls back to the top level",
+  );
+  assert.deepEqual(read({ usage: { session: { input_tokens: 2 } } }), { tokens: null, usdMicros: null }, "half a count is no count");
+  for (const estimate of ["42000", -1, 1.5, null]) {
+    assert.equal(read({ usage: { session: { ...session, estimated_usd_micros: estimate } } }).usdMicros, null, String(estimate));
+  }
+  assert.equal(read({ usage: { session: { ...session, estimated_usd_micros: 0 } } }).usdMicros, 0, "a reported 0 is an estimate");
+  assert.equal(read({ usage: { session: [9_000, 700] } }).tokens, null);
 });
 
 test("the Tirion calls keep the session in the process and restrict it", () => {

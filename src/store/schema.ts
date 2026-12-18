@@ -1,4 +1,4 @@
-export const SCHEMA_VERSION = 4;
+export const SCHEMA_VERSION = 5;
 
 /** The tables of version 1. A new database gets them and then every migration, so it is the same as a migrated one. */
 export const SCHEMA = `
@@ -196,5 +196,8 @@ CREATE TABLE night_holds (
 ) STRICT;
 
 ALTER TABLE jobs ADD COLUMN behaviour TEXT CHECK (behaviour IS NULL OR behaviour IN ('held', 'broken', 'not_covered', 'not_run'));
+`,
+  5: `
+ALTER TABLE token_use ADD COLUMN usd_micros INTEGER CHECK (usd_micros IS NULL OR usd_micros >= 0);
 `,
 };

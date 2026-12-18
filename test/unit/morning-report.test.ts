@@ -178,6 +178,30 @@ test("a night without merges is not worth it yet, names its cause and the runs w
   assert.match(report, /waited for pacing or a used-up limit 33 min/);
 });
 
+test("the token lines give the cost estimate at API prices, and say when only some runs reported one", () => {
+  const withUsd = (data: ReturnType<typeof spent>, usdMicros: number, missing: number) => ({ ...data, usd_micros: usdMicros, runs_without_usd: missing });
+  const report = buildReport(
+    [
+      line("00:00", "crew.start", "new run", LIMITS),
+      leased("A", "00:01"),
+      jobLine("A", "00:02", "step.done", "fix: failed", withUsd(spent("fix", 3000, 2), 100_000, 1)),
+      jobLine("A", "00:03", "step.done", "fix: passed", withUsd(spent("fix", 1000, 1, 0, 2), 50_000, 0)),
+      jobLine("A", "00:04", "step.done", "review: passed", withUsd(spent("review", 1000, 1, 0, 2), 51_146, 0)),
+      jobLine("A", "00:05", "job.state", "MERGED", { ...WHERE, state: "MERGED" }),
+    ],
+    "UTC",
+  );
+  assert.deepEqual(sectionOf(report).split("\n").slice(3, 6), [
+    "- Fixer: 4000 tokens in 3 runs, estimated $0.15 at API prices for 2 of 3 runs",
+    "- Reviewer: 1000 tokens in 1 run, estimated $0.05 at API prices",
+    "- Total: 5000 tokens in 4 runs, estimated $0.20 at API prices for 3 of 4 runs",
+  ]);
+  const whole = buildReport([line("00:00", "crew.start", "new run", LIMITS), jobLine("A", "00:02", "step.done", "fix: passed", withUsd(spent("fix", 1000, 1), 150_000, 0))], "UTC");
+  assert.match(sectionOf(whole), /- Total: 1000 tokens in 1 run, estimated \$0\.15 at API prices\n/);
+  const none = buildReport([line("00:00", "crew.start", "new run", LIMITS), jobLine("A", "00:02", "step.done", "fix: passed", withUsd(spent("fix", 1000, 1), 0, 1))], "UTC");
+  assert.match(sectionOf(none), /- Total: 1000 tokens in 1 run\n/, "no run reported an estimate, so there is none");
+});
+
 test("too many tokens on jobs that did not merge is not worth it yet, and the costliest park reason is the cause", () => {
   const report = buildReport(
     [

@@ -23,6 +23,9 @@ interface Spent {
   readonly tokens: number;
   readonly runs: number;
   readonly missing: number;
+  /** Tirion's cost estimate at API prices, summed over the runs that reported one. */
+  readonly usdMicros: number;
+  readonly runsWithUsd: number;
   readonly line: LogLine;
 }
 
@@ -30,13 +33,23 @@ interface Totals {
   readonly tokens: number;
   readonly runs: number;
   readonly missing: number;
+  readonly usdMicros: number;
+  readonly runsWithUsd: number;
 }
 
 const totalOf = (spent: readonly Spent[]): Totals => ({
   tokens: spent.reduce((sum, { tokens }) => sum + tokens, 0),
   runs: spent.reduce((sum, { runs }) => sum + runs, 0),
   missing: spent.reduce((sum, { missing }) => sum + missing, 0),
+  usdMicros: spent.reduce((sum, { usdMicros }) => sum + usdMicros, 0),
+  runsWithUsd: spent.reduce((sum, { runsWithUsd }) => sum + runsWithUsd, 0),
 });
+
+/** A line written before the estimate was logged has none for any of its runs. */
+function runsWithUsdOf(data: NonNullable<LogLine["data"]>, runs: number): number {
+  if (typeof data["usd_micros"] !== "number") return 0;
+  return Math.max(0, runs - countOf(data["runs_without_usd"]));
+}
 
 /** Every number comes from the log, and a run without a count is named, never guessed. */
 export class TokensAndValue {
@@ -48,8 +61,20 @@ export class TokensAndValue {
     this.spent = this.named("step.done").flatMap((line) => {
       const role = ROLE_OF_STEP[String(line.data?.["step"])];
       if (role === undefined || typeof line.data?.["runs"] !== "number") return [];
-      const { tokens, runs, runs_without_tokens: missing } = line.data;
-      return [{ job: String(line.job_id), role, tokens: countOf(tokens), runs: countOf(runs), missing: countOf(missing), line }];
+      const { tokens, runs, runs_without_tokens: missing, usd_micros: usdMicros } = line.data;
+      const runsWithUsd = runsWithUsdOf(line.data, countOf(runs));
+      return [
+        {
+          job: String(line.job_id),
+          role,
+          tokens: countOf(tokens),
+          runs: countOf(runs),
+          missing: countOf(missing),
+          usdMicros: runsWithUsd === 0 ? 0 : countOf(usdMicros),
+          runsWithUsd,
+          line,
+        },
+      ];
     });
     for (const line of this.named("job.state")) if (line.job_id !== null) this.lastState.set(line.job_id, line);
     this.limits = this.named("crew.start").at(-1)?.data ?? {};
@@ -75,8 +100,15 @@ export class TokensAndValue {
     return this.events.filter((line) => line.event === event);
   }
 
-  private roleLine(name: string, { tokens, runs }: Totals): string {
-    return `- ${name}: ${tokens} tokens in ${plural(runs, "run")}`;
+  /**
+   * The estimate is labelled "at API prices": a subscription can cover the runs, so it is not money spent. When only
+   * some runs reported one, the line says how many, so a partial sum never reads as the whole.
+   */
+  private roleLine(name: string, { tokens, runs, usdMicros, runsWithUsd }: Totals): string {
+    const count = `- ${name}: ${tokens} tokens in ${plural(runs, "run")}`;
+    if (runsWithUsd === 0) return count;
+    const part = runsWithUsd < runs ? ` for ${runsWithUsd} of ${runs} runs` : "";
+    return `${count}, estimated $${(usdMicros / 1_000_000).toFixed(2)} at API prices${part}`;
   }
 
   private outcomeOf(job: string): Outcome {

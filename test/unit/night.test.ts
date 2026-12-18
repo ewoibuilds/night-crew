@@ -59,13 +59,15 @@ test("a Fixer that fails before it commits is a used attempt", async (t) => {
 
 test("every Fixer and Reviewer run is saved with its own token count, and a missing count stays missing", async (t) => {
   // Attempt 1 loses its connection twice, once without a count. Attempt 2 succeeds, and its review reports no count.
-  const night = TestNight.with(t, { 1: { exitCodes: [75, 0], fixerTokens: [100, null, 300], reviewerTokens: [null] } });
+  // The Fixer's cost estimates follow the same runs; the second run reports none.
+  const script = { exitCodes: [75, 0], fixerTokens: [100, null, 300], fixerUsd: [20, null, 50], reviewerTokens: [null] };
+  const night = TestNight.with(t, { 1: script });
   assert.equal(await night.run(), "window_closed");
   assert.deepEqual(night.jobs(), [{ issue: "AZ-1", state: "MERGED", park: null, attempts: 2 }]);
-  const rows = night.withStore((store) => store.db.prepare("SELECT role, round, tokens FROM token_use ORDER BY id").all());
+  const rows = night.withStore((store) => store.db.prepare("SELECT role, round, tokens, usd_micros FROM token_use ORDER BY id").all());
   assert.deepEqual(
-    rows.map((row) => [row["role"], row["round"], row["tokens"]]),
-    [["fixer", 1, 100], ["fixer", 1, null], ["fixer", 1, 300], ["reviewer", 1, null]],
+    rows.map((row) => [row["role"], row["round"], row["tokens"], row["usd_micros"]]),
+    [["fixer", 1, 100, 20], ["fixer", 1, null, null], ["fixer", 1, 300, 50], ["reviewer", 1, null, null]],
   );
   const spent = (step: string): unknown[] =>
     night
@@ -80,6 +82,14 @@ test("every Fixer and Reviewer run is saved with its own token count, and a miss
   assert.deepEqual(spent("review"), [[0, 1, 1, "library/module_1.py", "python:S1481"]]);
   const [end] = night.events("round.end");
   assert.deepEqual([end?.data?.["tokens"], end?.data?.["runs"], end?.data?.["runs_without_tokens"]], [400, 4, 2]);
+  const usd = (step: string): unknown[] =>
+    night
+      .events("step.done")
+      .filter(({ data }) => data?.["step"] === step && data["runs"] !== undefined)
+      .map(({ data }) => [data?.["usd_micros"], data?.["runs_without_usd"]]);
+  assert.deepEqual(usd("fix"), [[20, 1], [50, 0]]);
+  assert.deepEqual(usd("review"), [[0, 1]]);
+  assert.deepEqual([end?.data?.["usd_micros"], end?.data?.["runs_without_usd"]], [70, 2]);
 });
 
 test("a job that fails three times is parked, and the next job still runs", async (t) => {

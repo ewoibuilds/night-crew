@@ -120,7 +120,8 @@ export interface Reviewer {
   readonly promptVersion: string;
   /**
    * Approved only for exit 0, an answer that matches the schema and APPROVE. Anything else is never approval.
-   * A Tirion setup error throws `FatalError`. `tokens` is the count the run reported; missing or null means none.
+   * A Tirion setup error throws `FatalError`. `tokens` is the count the run reported and `usdMicros` its cost estimate;
+   * missing or null means none.
    */
   review(context: AttemptContext, commits: { readonly baseSha: string; readonly candidateSha: string }): Promise<ReviewOutcome>;
 }
@@ -130,6 +131,7 @@ export interface ReviewOutcome {
   readonly outcome: "approved" | "refused" | "undecided";
   readonly reasons: readonly string[];
   readonly tokens?: number | null;
+  readonly usdMicros?: number | null;
 }
 
 export interface WorktreeState {

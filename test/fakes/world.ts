@@ -19,6 +19,8 @@ export interface Script {
   /** The token count of each Fixer or Reviewer run, in order. Null is a run that reported none. */
   readonly fixerTokens?: readonly (number | null)[];
   readonly reviewerTokens?: readonly (number | null)[];
+  /** The Fixer's cost estimate per run, in millionths of a dollar. None when the script names none. */
+  readonly fixerUsd?: readonly (number | null)[];
 }
 
 export interface FakePullRequest extends PullRequest {

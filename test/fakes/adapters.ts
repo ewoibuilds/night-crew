@@ -72,7 +72,8 @@ export function fakeAdapters(world: FakeWorld, options: FakeOptions = {}): CrewA
         }
         const classification = exitCode === 0 ? "success" : "failure";
         const tokens = answer(script.fixerTokens ?? [FIXER_TOKENS], call);
-        return { exitCode, classification, sessionId: `session-${number}`, tokens, finalText: "" };
+        const usdMicros = answer(script.fixerUsd ?? [null], call);
+        return { exitCode, classification, sessionId: `session-${number}`, tokens, usdMicros, finalText: "" };
       },
     },
     tests: {

@@ -70,7 +70,9 @@ GitHub to answer the scout or plan, idle and down, and which
 limits were used up. Its section "Tokens and value" gives the tokens of the Fixer and the Reviewer, the tokens per job
 outcome and per merged fix, SonarQube issues removed per 100,000 tokens, and a verdict. The night is "Worth it" when at
 least one fix merged and at most `maxWastedShare` of the tokens went to jobs that did not merge. A run that reports no
-token count is named, and its tokens are never guessed.
+token count is named, and its tokens are never guessed. Next to the tokens, each line gives Tirion's own cost estimate as
+"estimated $0.15 at API prices", or "estimated $0.10 at API prices for 2 of 3 runs" when only some runs reported one.
+A subscription can cover those runs, so the estimate is not money spent.
 
 ## What it will never do
 

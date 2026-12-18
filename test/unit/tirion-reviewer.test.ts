@@ -38,7 +38,12 @@ test("an APPROVE that matches the schema after exit 0 is approval, with the mode
   const stub = stubTirion(t);
   const reviewer = reviewerFor(stub);
   stub.next(0, answered({ verdict: "APPROVE", reasons: ["fixes the issue"] }));
-  assert.deepEqual(await reviewer.review(stub.context("reviewer"), COMMITS), { outcome: "approved", reasons: ["fixes the issue"], tokens: 15 });
+  assert.deepEqual(await reviewer.review(stub.context("reviewer"), COMMITS), {
+    outcome: "approved",
+    reasons: ["fixes the issue"],
+    tokens: 15,
+    usdMicros: null,
+  });
   const args = stub.args().join(" ");
   assert.match(args, new RegExp(`--max-model-requests ${REVIEWER_TIRION_LIMITS.maxModelRequests} --no-subagents`));
   assert.match(args, /--mode ask --access manual --output-schema @\S+review\.schema\.json --build-provider-profile claude-plan --build-base-model claude-sonnet-5-5$/);
@@ -46,6 +51,14 @@ test("an APPROVE that matches the schema after exit 0 is approval, with the mode
   const schema = JSON.parse(readFileSync(join(stub.root, "state", "review.schema.json"), "utf8")) as unknown;
   assert.deepEqual(schema, JSON.parse(JSON.stringify(REVIEW_SCHEMA)));
   assert.deepEqual(REVIEW_SCHEMA.properties.verdict.enum, ["APPROVE", "REQUEST_CHANGES", "NEEDS_DISCUSSION"]);
+});
+
+test("a review in Tirion's session shape reports its tokens and its cost estimate", async (t) => {
+  const stub = stubTirion(t);
+  const usage = { pricing_status: [], session: { input_tokens: 800, output_tokens: 60, reasoning_output_tokens: 20, estimated_usd_micros: 3_100 } };
+  stub.next(0, tirionResult(0, "success", { usage, structured_output: { verdict: "APPROVE", reasons: [] } }));
+  const answer = await reviewerFor(stub).review(stub.context("reviewer"), COMMITS);
+  assert.deepEqual([answer.outcome, answer.tokens, answer.usdMicros], ["approved", 860, 3_100]);
 });
 
 test("REQUEST_CHANGES is a refusal with its reasons", async (t) => {
@@ -175,7 +188,7 @@ test("the Reviewer alone refuses a diff over its limit without starting Tirion",
   stub.next(0, answered({ verdict: "APPROVE", reasons: [] }));
   const patch = `${PATCH}\n${"x".repeat(MAX_REVIEW_DIFF_BYTES)}`;
   const answer = await reviewerFor(stub, { files: ["library/core.py"], patch }).review(stub.context("reviewer"), COMMITS);
-  assert.deepEqual([answer.outcome, answer.tokens], ["undecided", null]);
+  assert.deepEqual([answer.outcome, answer.tokens, answer.usdMicros], ["undecided", null, null]);
   assert.match(answer.reasons.join(" "), /over the Reviewer's limit of 65536/);
   assert.equal(stub.ran(), false);
   assert.throws(() => buildReviewBrief({ jobKey: "AZ-1.key", ...COMMITS, files: ["library/core.py"], patch }), /over the Reviewer's limit/);

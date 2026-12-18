@@ -85,6 +85,10 @@ test("a database of schema version 1 is migrated in place and keeps its jobs", (
   assert.deepEqual([store.jobs.require(JOB_KEY).state, store.jobs.require(JOB_KEY).plannedRound], ["DISCOVERED", null]);
   store.runs.begin("night-1", 1, AT);
   assert.equal(store.transaction(() => store.rounds.begin("night-1", AT)).number, 1);
+  const columns = store.db.prepare("SELECT name FROM pragma_table_info('token_use')").all().map((row) => row["name"]);
+  assert.ok(columns.includes("usd_micros"), "the cost estimate has its column after the migration");
+  store.transaction(() => store.tokens.add({ runId: "night-1", round: 1, jobKey: JOB_KEY }, { role: "fixer", attemptId: "x", tokens: 5, usdMicros: 7 }, AT));
+  assert.deepEqual(store.tokens.ofRound("night-1", 1), { tokens: 5, runs: 1, runsWithoutTokens: 0, usdMicros: 7, runsWithoutUsd: 0 });
 });
 
 test("rounds count up within a night, and the jobs of a round are counted by state", (t) => {
@@ -114,8 +118,8 @@ test("the night's limits are counted from rows, with the time each was used up",
   assert.equal(store.counts.count("pullRequests", at(15)), 1);
   assert.equal(store.counts.reachedAt("pullRequests", at(0), 2), at(30));
   assert.equal(store.counts.reachedAt("merges", at(0), 2), undefined);
-  store.transaction(() => store.tokens.add({ runId: "night-1", round: 1, jobKey: JOB_KEY }, { role: "fixer", attemptId: "x", tokens: null }, AT));
-  assert.deepEqual(store.tokens.ofRound("night-1", 1), { tokens: 0, runs: 1, runsWithoutTokens: 1 });
+  store.transaction(() => store.tokens.add({ runId: "night-1", round: 1, jobKey: JOB_KEY }, { role: "fixer", attemptId: "x", tokens: null, usdMicros: null }, AT));
+  assert.deepEqual(store.tokens.ofRound("night-1", 1), { tokens: 0, runs: 1, runsWithoutTokens: 1, usdMicros: 0, runsWithoutUsd: 1 });
 });
 
 test("an intent stays open until its result is saved", (t) => {
