@@ -9,6 +9,8 @@ export interface LogCheck {
   readonly lines: number;
   readonly lastHash: string;
   readonly problems: readonly string[];
+  /** Facts that are not problems, such as a newest file that is not pinned yet. */
+  readonly notes: readonly string[];
 }
 
 export function verifyLog(root: string): LogCheck {
@@ -34,5 +36,10 @@ export function verifyLog(root: string): LogCheck {
   for (const file of Object.keys(manifest)) {
     if (!files.includes(file)) problems.push(`${file}: named in the manifest but missing`);
   }
-  return { files: files.length, lines, lastHash, problems };
+  const newest = files.at(-1);
+  const notes =
+    newest === undefined || manifest[newest] !== undefined
+      ? []
+      : [`${newest}, the newest file, is not pinned: the log was not closed (a crash, or a crew that is running). Only the hash chain checks its lines.`];
+  return { files: files.length, lines, lastHash, problems, notes };
 }

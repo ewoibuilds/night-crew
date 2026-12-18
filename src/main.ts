@@ -38,8 +38,8 @@ function doctor(): number {
 }
 
 function checkLog(): number {
-  const { files, lines, problems } = verifyLog(RUNS_FOLDER);
-  print([`${files} file(s), ${lines} line(s)`, ...(problems.length === 0 ? ["The hash chain is whole."] : problems)]);
+  const { files, lines, problems, notes } = verifyLog(RUNS_FOLDER);
+  print([`${files} file(s), ${lines} line(s)`, ...(problems.length === 0 ? ["The hash chain is whole."] : problems), ...notes]);
   return problems.length === 0 ? 0 : PROBLEM_FOUND;
 }
 

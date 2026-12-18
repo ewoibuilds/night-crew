@@ -16,11 +16,24 @@ export function readManifest(root: string): Manifest {
   return JSON.parse(readFileSync(file, "utf8")) as Manifest;
 }
 
-/** Adds every hour file that is closed, which is each one except the newest. */
-export function recordClosedFiles(root: string, newest: string): void {
+const writeManifest = (root: string, manifest: Manifest): void =>
+  writeFileAtomic(safePath(root, MANIFEST_FILE), `${JSON.stringify(manifest, null, 2)}\n`);
+
+/**
+ * Pins every hour file that has no entry yet, except `open`, the file still being written. A file is unpinned before it
+ * is written again, so an entry always holds the file as it was when it was pinned.
+ */
+export function recordFiles(root: string, open?: string): void {
   const manifest = readManifest(root);
-  const missing = listLogFiles(root).filter((file) => file !== newest && manifest[file] === undefined);
+  const missing = listLogFiles(root).filter((file) => file !== open && manifest[file] === undefined);
   if (missing.length === 0) return;
   const added = Object.fromEntries(missing.map((file) => [file, fileHash(root, file)]));
-  writeFileAtomic(safePath(root, MANIFEST_FILE), `${JSON.stringify({ ...manifest, ...added }, null, 2)}\n`);
+  writeManifest(root, { ...manifest, ...added });
+}
+
+/** Removes the entry of a pinned file that is about to be written again. */
+export function unpin(root: string, file: string): void {
+  const manifest = readManifest(root);
+  if (manifest[file] === undefined) return;
+  writeManifest(root, Object.fromEntries(Object.entries(manifest).filter(([name]) => name !== file)));
 }

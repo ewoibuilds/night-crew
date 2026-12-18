@@ -94,7 +94,7 @@ Secrets come only from environment variables. `.env.example` lists every name wi
 | Command | What it does |
 |---|---|
 | `node dist/src/main.js doctor` | Checks Node, the lock, free disk and memory, and names missing variables |
-| `node dist/src/main.js verify-log` | Checks the hash chain of the run log in `runs/` |
+| `node dist/src/main.js verify-log` | Checks the hash chain of the run log in `runs/` and each file against its pin in `runs/manifest.json`. The crew pins every file when it closes the log, the newest included. After a crash, or while a crew runs, it says that the newest file is not pinned. That is a note, not a broken chain |
 | `node dist/src/main.js watchdog` | Says whether the heartbeat is alive |
 | `node dist/src/main.js run` | Checks the configuration. It does not start the crew in this version |
 
