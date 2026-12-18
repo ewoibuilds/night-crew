@@ -20,6 +20,8 @@ export interface StubTirion {
   next(exitCode: number, result?: string | object): void;
   /** Also run by the stub: a shell line that runs in the worktree, such as one that writes a file. */
   alsoRun(line: string): void;
+  /** What the stub prints on stdout for the next run, such as a JSONL event stream. `next` clears it. */
+  stream(text: string): void;
   ran(): boolean;
   env(): Record<string, string>;
   args(): string[];
@@ -41,6 +43,7 @@ while [ "$#" -gt 0 ]; do
   shift
 done
 if [ -f "$out/also" ]; then . "$out/also"; fi
+if [ -f "$out/stream" ]; then cat "$out/stream"; fi
 if [ -f "$out/result" ]; then cp "$out/result" "$result"; fi
 exit "$(cat "$out/exit")"
 `;
@@ -62,11 +65,14 @@ export function stubTirion(t: TestContext): StubTirion {
     next(exitCode, result) {
       writeFileSync(join(out, "exit"), String(exitCode));
       rmSync(join(out, "result"), { force: true });
-      for (const name of ["env", "args", "cwd", "stdin"]) rmSync(join(out, name), { force: true });
+      for (const name of ["env", "args", "cwd", "stdin", "stream"]) rmSync(join(out, name), { force: true });
       if (result !== undefined) writeFileSync(join(out, "result"), typeof result === "string" ? result : JSON.stringify(result));
     },
     alsoRun(line) {
       writeFileSync(join(out, "also"), `${line}\n`);
+    },
+    stream(text) {
+      writeFileSync(join(out, "stream"), text);
     },
     ran: () => existsSync(join(out, "args")),
     env: () => Object.fromEntries(read("env").split("\n").filter((line) => line.includes("=")).map((line) => [line.slice(0, line.indexOf("=")), line.slice(line.indexOf("=") + 1)])),
@@ -108,6 +114,16 @@ export const SESSION_RESULT = {
     provider_requests: [{ input_tokens: 9_000, output_tokens: 700 }],
   },
 };
+
+/** One line of Tirion's JSONL event stream. */
+export const wireEvent = (type: string, data: object): string => `${JSON.stringify({ type, data })}\n`;
+
+/** A tool call Tirion started, then denied, in the order Tirion 0.5.0 writes them under fail-on-ask. */
+export const deniedCall = (callId: string, name: string, args: object): string =>
+  wireEvent("tool_call_started", { call_id: callId, name, arguments: args }) +
+  wireEvent("approval_denied", { tool_name: name, reason: "The command requested this write access before starting." }) +
+  wireEvent("failed", { message: "non-interactive prompt requested permission", session_cost: null, outcome: { status: "failed" } }) +
+  wireEvent("permission_effect_settled", { toolCallId: `${callId}:pathgrant`, effectId: "permission.path-grant.deny.once", key: { action: "deny", scope: "once" }, outcome: "applied" });
 
 /** A result file as Tirion writes it. */
 export const tirionResult = (exitCode: number, classification: string, more: object = {}): object => ({

@@ -67,8 +67,11 @@ function saveInTransaction(services: CrewServices, update: JobUpdate, to: JobSta
   if (result.attempt !== undefined) {
     const { id, status, detail } = result.attempt;
     store.attempts.setStatus(id, status, mask(detail));
+  }
+  const findingsOf = result.attempt?.id ?? result.findingsAttemptId;
+  if (findingsOf !== undefined) {
     for (const { source, text } of result.findings ?? []) {
-      store.findings.add(id, { source, text: limitText(mask(text), MAX_FINDING_BYTES) });
+      store.findings.add(findingsOf, { source, text: limitText(mask(text), MAX_FINDING_BYTES) });
     }
   }
   if (result.hold !== undefined) store.holds.add(services.runId, { ...result.hold, at, note: mask(result.hold.note) });

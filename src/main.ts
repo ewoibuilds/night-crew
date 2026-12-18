@@ -92,10 +92,10 @@ async function run(): Promise<number> {
     issues: sonar,
     gate: sonar,
     codeHost: github,
-    builder: new TirionBuilder({ host, resultFolder: tirionResults }),
+    builder: new TirionBuilder({ host, resultFolder: tirionResults, mask }),
     tests: new SandboxedChecks({ host, sandbox, verifyScripts: join(SCRIPTS, "verify"), scratch, apiPackage: API_PACKAGE, source: worktrees, mask }),
     behaviour: new NotRunBehaviour(),
-    reviewer: new TirionReviewer({ host, resultFolder: tirionResults, worktrees }),
+    reviewer: new TirionReviewer({ host, resultFolder: tirionResults, worktrees, mask }),
     worktrees,
     clock,
   };

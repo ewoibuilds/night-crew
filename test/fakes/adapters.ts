@@ -98,7 +98,7 @@ export function fakeAdapters(world: FakeWorld, options: FakeOptions = {}): CrewA
         const { script, number, call } = await enter("reviewer", context);
         const tokens = answer(script.reviewerTokens ?? [REVIEWER_TOKENS], call);
         const outcome = answer(script.approved, number) ? "approved" : "refused";
-        return { outcome, reasons: ["reviewer: the change is too wide"], tokens };
+        return { outcome, reasons: ["reviewer: the change is too wide"], cause: `the fake Reviewer ${outcome} the candidate`, tokens };
       },
     },
   };

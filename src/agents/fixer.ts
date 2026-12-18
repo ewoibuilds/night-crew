@@ -1,4 +1,6 @@
 import { judgeRun, type RunJudgement, type TirionResult } from "../adapters/tirion-result.js";
+import { asksText } from "../adapters/tirion-stream.js";
+import type { Finding } from "../domain/findings.js";
 import type { WorktreeState } from "../adapters/types.js";
 import { pullRequestTitle } from "../domain/job-key.js";
 import { failedAttempt, parked, passed, skipped, type StepResult } from "../domain/step-result.js";
@@ -25,6 +27,13 @@ interface BuilderRuns {
   /** Every run, each with its own token count. */
   readonly spend: readonly TokenSpend[];
 }
+
+/**
+ * The Fixer's own closing text, for the next attempt only: it reads findings inside an untrusted-data block. The text
+ * can carry words planted in the repository or an issue, so it never goes to a note, the log or Slack.
+ */
+const closingText = ({ finalText }: TirionResult): Finding[] =>
+  finalText.trim() === "" ? [] : [{ source: "fixer", text: `the Fixer's closing text: ${finalText.trim()}` }];
 
 const judge = ({ services }: JobRun, result: TirionResult): RunJudgement =>
   judgeRun(result, { crewStopped: services.stop.cancel.aborted });
@@ -57,6 +66,7 @@ export async function fix(run: JobRun): Promise<StepResult> {
     const counts = { denied: result.permissionsDenied ?? null, tool_calls: result.toolCalls ?? null, tool_successes: result.toolSuccesses ?? null };
     return parked("permission_denied", `the Fixer was denied a permission: ${reason}; no retry tonight`, {
       attempt: { id: attempt.id, status: "failed", detail: reason },
+      findings: [{ source: "fixer", text: asksText(result.deniedAsks) }, ...closingText(result)],
       data: { ...data, ...counts },
       spend,
     });
@@ -66,11 +76,12 @@ export async function fix(run: JobRun): Promise<StepResult> {
     return parked("fixer_budget_cap", note, {
       attempt: { id: attempt.id, status: "stopped", detail: "Tirion's budget cap was reached" },
       hold: { what: "fixerRuns", note: reason },
+      findings: closingText(result),
       data,
       spend,
     });
   }
-  if (action !== "continue") return failedAttempt(attempt.id, `the Fixer ended with ${reason}`, [], { data, spend });
+  if (action !== "continue") return failedAttempt(attempt.id, `the Fixer ended with ${reason}`, closingText(result), { data, spend });
   const { files } = await worktrees.diff(attempt.worktree, attempt.baseSha);
   if (files.length === 0) {
     return failedAttempt(attempt.id, "the Fixer changed nothing", [{ source: "guards", text: "nothing was changed" }], { data, spend });

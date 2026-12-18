@@ -20,8 +20,9 @@ export interface ReviewerCall extends TirionCall {
 const commonArgs = ({ worktree, resultFile, timeoutSeconds, maxModelRequests }: TirionCall): string[] => [
   "--prompt",
   "-",
+  // The event stream on stdout says what was asked; the result file still holds the summary the run is judged by.
   "--format",
-  "result-json",
+  "jsonl",
   "--result-file",
   resultFile,
   "--timeout",

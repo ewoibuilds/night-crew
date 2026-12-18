@@ -18,6 +18,8 @@ export interface OutsideCommand {
   readonly stdin?: string;
   readonly env?: Readonly<Record<string, string>>;
   readonly signal?: AbortSignal;
+  /** Omega keeps at most this many bytes of each stream, dropping the middle as it arrives. Its own default when unset. */
+  readonly maxOutputBytes?: number;
 }
 
 /** Some programs hide their environment, so the command line has to name the attempt as well. */
@@ -33,7 +35,8 @@ export function assertNamesAttempt(command: Pick<OutsideCommand, "attemptId" | "
 
 export async function runOutsideCommand(command: OutsideCommand): Promise<SubagentRunResult> {
   assertNamesAttempt(command);
-  const sandbox = new LocalSandbox({ mode: "local", root: command.worktree, inheritEnv: false });
+  const cap = command.maxOutputBytes === undefined ? {} : { maxOutputBytes: command.maxOutputBytes };
+  const sandbox = new LocalSandbox({ mode: "local", root: command.worktree, inheritEnv: false, ...cap });
   try {
     return await new CommandSubagentRunner().run({
       task: command.stdin ?? "",

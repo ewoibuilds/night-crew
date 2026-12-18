@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { TirionBuilder } from "../../src/adapters/tirion-builder.js";
@@ -9,7 +9,7 @@ import { unsafeWorkspace } from "../../src/config/host.js";
 import { FIXER_TIRION_LIMITS } from "../../src/config/limits.js";
 import { FIXER_MODEL } from "../../src/config/models.js";
 import { FatalError } from "../../src/domain/stop-reasons.js";
-import { stubTirion, tirionResult } from "../support/stub-tirion.js";
+import { deniedCall, stubTirion, tirionResult, wireEvent } from "../support/stub-tirion.js";
 
 /**
  * Names the child gets from below the crew, never from its environment: the stub's own shell sets the first four,
@@ -123,6 +123,56 @@ test("the Builder reads Tirion's permission and tool counts from the result file
   assert.deepEqual([result.permissionsDenied, result.toolCalls, result.toolSuccesses], [2, 1, 1]);
   assert.match(judgeRun(result, { crewStopped: false }).reason, /denied 2, tool calls 1, tool successes 1/);
 });
+
+test("the stream is kept beside the result file, mode 600, without deltas, and its denied asks are read", async (t) => {
+  const stub = stubTirion(t);
+  const builder = new TirionBuilder({ host: stub.host, resultFolder: stub.resultFolder });
+  const context = stub.context();
+  stub.next(1, tirionResult(1, "permission_fail", { permissions: { mode: "fail-on-ask", auto_approved: 0, denied: 2 } }));
+  stub.stream(
+    wireEvent("stream_header", { schema_version: 1 }) +
+      wireEvent("text_delta", { text: "<!channel> hello" }) +
+      wireEvent("reasoning_delta", { text: "thinking" }) +
+      deniedCall("c1", "shell", { command: "git status --short" }) +
+      deniedCall("c2", "shell", { command: `cp ${context.worktree}/library/core.py /tmp/x`, sandbox_write_paths: ["/tmp/x"] }),
+  );
+  const result = await builder.fix(context, "brief");
+  assert.deepEqual(result.deniedAsks, { lines: ["shell: git status --short", "shell: cp library/core.py <outside>"], total: 2 });
+  assert.match(judgeRun(result, { crewStopped: false }).reason, /; asked: shell: git status --short; shell: cp library\/core\.py <outside>$/);
+  const file = join(stub.resultFolder, `${context.attemptId}-fix-1.jsonl`);
+  assert.equal(statSync(file).mode & 0o777, 0o600);
+  const kept = readFileSync(file, "utf8");
+  assert.doesNotMatch(kept, /text_delta|reasoning_delta|channel|thinking/);
+  assert.match(kept, /stream_header[\s\S]*approval_denied[\s\S]*permission_effect_settled/);
+  assert.ok(!stub.args().some((arg) => arg.endsWith(".jsonl")), "the stream is stdout, not an argument");
+});
+
+test("a run without a stream, or one with no denied ask, says the asks were not recorded", async (t) => {
+  const stub = stubTirion(t);
+  const builder = new TirionBuilder({ host: stub.host, resultFolder: stub.resultFolder });
+  stub.next(1, tirionResult(1, "permission_fail"));
+  const result = await builder.fix(stub.context(), "brief");
+  assert.equal(result.deniedAsks, undefined);
+  assert.match(judgeRun(result, { crewStopped: false }).reason, /; the asks were not recorded$/);
+});
+
+for (const [exitCode, classification, action] of [[1, "permission_fail", "park_denied"], [0, "success", "continue"]] as const) {
+  test(`an over-long stream is cut at the cap, and a run with ${classification} is still judged ${action} by its result file`, async (t) => {
+    const stub = stubTirion(t);
+    const cap = 8 * 1024;
+    const builder = new TirionBuilder({ host: stub.host, resultFolder: stub.resultFolder, streamBytes: cap });
+    const context = stub.context();
+    stub.next(exitCode, tirionResult(exitCode, classification));
+    const filler = wireEvent("tool_call_started", { call_id: "c", name: "read_file", arguments: { path: "x".repeat(200) } }).repeat(2_000);
+    stub.stream(filler + (exitCode === 0 ? "" : deniedCall("c9", "shell", { command: "uv run pytest" })));
+    const result = await builder.fix(context, "brief");
+    const file = join(stub.resultFolder, `${context.attemptId}-fix-1.jsonl`);
+    assert.ok(statSync(file).size <= cap + 300, `${statSync(file).size} bytes`);
+    assert.match(readFileSync(file, "utf8"), /bytes of stdout omitted here/);
+    assert.equal(judgeRun(result, { crewStopped: false }).action, action);
+    if (exitCode !== 0) assert.deepEqual(result.deniedAsks?.lines, ["shell: uv run pytest"], "a denial in the kept tail is still read");
+  });
+}
 
 test("a missing, broken or stale result file is never a success", async (t) => {
   const stub = stubTirion(t);
