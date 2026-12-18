@@ -11,6 +11,8 @@ export interface Recorded {
   readonly url: string;
   readonly headers: IncomingHttpHeaders;
   readonly body: string;
+  /** The body as sent, for binary bodies such as a git pack. */
+  readonly bytes: Buffer;
 }
 
 export type Handler = (request: Recorded, response: ServerResponse, raw: IncomingMessage) => void | Promise<void>;
@@ -33,7 +35,8 @@ export class FakeHttp {
       const chunks: Buffer[] = [];
       raw.on("data", (chunk: Buffer) => chunks.push(chunk));
       raw.on("end", () => {
-        const recorded = { method: raw.method ?? "", url: raw.url ?? "", headers: raw.headers, body: Buffer.concat(chunks).toString("utf8") };
+        const bytes = Buffer.concat(chunks);
+        const recorded = { method: raw.method ?? "", url: raw.url ?? "", headers: raw.headers, body: bytes.toString("utf8"), bytes };
         fake.requests.push(recorded);
         Promise.resolve(fake.handler(recorded, response, raw)).catch((error: unknown) => {
           if (!response.headersSent) sendJson(response, 599, { error: String(error) });
