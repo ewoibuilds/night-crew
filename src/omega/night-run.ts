@@ -51,19 +51,39 @@ function noticeLimits(services: CrewServices, noticed: Set<string>): boolean {
   return used.length > 0;
 }
 
-/** Scouts and plans the round unless that is done. No usable answer about the issues opens the circuit. */
-async function scoutOrStop(services: CrewServices, round: number): Promise<void> {
-  try {
-    await scoutAndPlan(services, round);
-  } catch (error) {
-    if (!(error instanceof NoAnswerError)) throw error;
-    services.stop.ask({ reason: "circuit_open", note: error.message });
-  }
-}
-
 /** Waits until a time, but never past the end of the window. A stop cuts it short. */
 const waitUntil = (services: CrewServices, until: number): Promise<boolean> =>
   pause(services, Math.min(until, windowEnd(services)) - nowMs(services));
+
+const MINUTE = 60_000;
+
+/** The pause before the next try, after `tries` tries in a row got no answer. The last pause repeats. */
+function retryPause({ limits }: CrewServices, tries: number): number {
+  const pauses = limits.scoutRetryMs;
+  return pauses[Math.min(tries, pauses.length - 1)] ?? 15 * MINUTE;
+}
+
+/**
+ * Scouts and plans the round unless that is done, and returns the tries in a row that got no answer. With no usable
+ * answer from an outside service, the crew writes `scout.wait` and waits, and the next pass tries the same round again.
+ * Only the window, a stop or a real fault ends the night while it waits.
+ */
+async function scoutOrWait(services: CrewServices, round: number, tries: number): Promise<number> {
+  try {
+    await scoutAndPlan(services, round);
+    return 0;
+  } catch (error) {
+    if (!(error instanceof NoAnswerError)) throw error;
+    // A stop is under way, so there is no next try to name.
+    if (services.stop.drain.aborted) return tries + 1;
+    const until = isoTime(nowMs(services) + retryPause(services, tries));
+    const data = { round, what: error.what, error: error.message, try: tries + 1, until };
+    services.journal.write({ agent: "scout", event: "scout.wait", result: `no answer about ${error.what}, the next try is at ${until}`, data });
+    services.journal.flush();
+    await waitUntil(services, Date.parse(until));
+    return tries + 1;
+  }
+}
 
 /**
  * A night is a series of rounds of scout, plan and jobs, until the window closes or something stops the crew. The crew
@@ -73,6 +93,7 @@ async function workInRounds(services: CrewServices): Promise<void> {
   const { stop, journal, store } = services;
   const noticed = new Set<string>();
   let unanswered = 0;
+  let scoutTries = 0;
   while (stop.request === undefined) {
     if (nowMs(services) >= windowEnd(services)) {
       stop.ask({ reason: "window_closed", note: windowNote(services) });
@@ -90,7 +111,10 @@ async function workInRounds(services: CrewServices): Promise<void> {
       await waitUntil(services, windowEnd(services));
       continue;
     }
-    if (!active) await scoutOrStop(services, round.number);
+    if (!active) {
+      scoutTries = await scoutOrWait(services, round.number, scoutTries);
+      if (scoutTries > 0) continue;
+    }
     if (stop.request !== undefined) break;
     const job = nextJob(services);
     if (job === undefined) {

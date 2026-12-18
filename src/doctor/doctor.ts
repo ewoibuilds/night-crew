@@ -40,7 +40,7 @@ export function diagnose({ machine, lock, missing }: DoctorFacts): DoctorReport 
       `Node: ${machine.nodeVersion}`,
       `Lock: ${lock}`,
       `Free disk: ${machine.freeDisk} MiB`,
-      `Free memory: ${machine.freeMemory} MiB`,
+      `Available memory: ${machine.availableMemory} MiB`,
       ...problems.map((problem) => `Problem: ${problem}`),
       problems.length === 0 ? "Everything is ready." : `${problems.length} problem(s) found.`,
     ],

@@ -5,7 +5,7 @@ import type { Clock } from "../util/clock.js";
 import { safePath } from "../util/safe-path.js";
 import { hashLine, parseLine, toLine } from "./chain.js";
 import { hourFile, listLogFiles, readCompleteLines } from "./log-files.js";
-import { recordClosedFiles } from "./manifest.js";
+import { recordFiles, unpin } from "./manifest.js";
 import { maskValues, type Mask } from "./mask.js";
 import { cutTornLine, type LogRepair } from "./repair.js";
 import { verifyLog } from "./verify.js";
@@ -64,7 +64,13 @@ export class RunLog {
     this.unsynced = 0;
   }
 
+  /** Closes the log and pins every file in the manifest, the newest included. */
   close(): void {
+    this.closeHandle();
+    recordFiles(this.root);
+  }
+
+  private closeHandle(): void {
     this.flush();
     if (this.handle !== undefined) closeSync(this.handle);
     this.handle = undefined;
@@ -75,12 +81,14 @@ export class RunLog {
     // A wall clock that steps back must not reopen an hour that is already closed.
     const wanted = this.file !== undefined && this.file > hour ? this.file : hour;
     if (this.handle !== undefined && wanted === this.file) return this.handle;
-    this.close();
+    this.closeHandle();
+    // The start checked this file against its pin. It is written again now, so the pin is taken again at close.
+    unpin(this.root, wanted);
     const path = safePath(this.root, wanted);
     mkdirSync(dirname(path), { recursive: true });
     this.handle = openSync(path, "a", 0o644);
     this.file = wanted;
-    recordClosedFiles(this.root, wanted);
+    recordFiles(this.root, wanted);
     return this.handle;
   }
 }

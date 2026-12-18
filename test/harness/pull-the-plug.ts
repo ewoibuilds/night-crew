@@ -33,10 +33,24 @@ const ends = (first: Omit<JobEnd, "issue">): JobEnd[] => [
   { issue: "AZ-4", state: "SUPERSEDED", park: null, attempts: 0 },
 ];
 
-export async function pullPlugAt(t: Cleanup, night: TestNight, point: KillPoint, signal: PlugSignal): Promise<void> {
+/** Waits for the crew to reach the point and kills it there. A crew that exits first fails at once, with its stderr. */
+export async function pullPlugAt(
+  t: Cleanup,
+  night: TestNight,
+  point: KillPoint,
+  signal: PlugSignal,
+  options: ChildOptions = {},
+): Promise<void> {
   const before = night.events().length;
-  const crew = startCrew(t, night, { pauseAt: point.name });
-  await waitUntil(`the crew reaches ${point.name}`, () => night.events().slice(before).some(point.matches), 60_000);
+  const crew = startCrew(t, night, { ...options, pauseAt: point.name });
+  let ended: { readonly code: number | null; readonly signal: NodeJS.Signals | null } | undefined;
+  void crew.exited.then((end) => {
+    ended = end;
+  });
+  await waitUntil(`the crew reaches ${point.name}`, () => ended !== undefined || night.events().slice(before).some(point.matches), 60_000);
+  if (ended !== undefined && !night.events().slice(before).some(point.matches)) {
+    throw new Error(`The crew exited with code ${ended.code} (signal ${ended.signal}) before it reached ${point.name}.\n${crew.stderr()}`);
+  }
   crew.process.kill(signal);
   const { code, signal: endedBy } = await crew.exited;
   if (signal === "SIGKILL") assert.equal(endedBy, "SIGKILL");

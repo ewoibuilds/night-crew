@@ -1,11 +1,184 @@
-import { checkHeartbeat, type HeartbeatHealth } from "../process/heartbeat.js";
+import { existsSync, readFileSync, rmSync } from "node:fs";
 import { runRole } from "../omega/runtime.js";
-import { readBootId } from "../process/identity.js";
+import { writeMorningReport } from "../report/morning-report.js";
+import { readEvents } from "../runlog/log-files.js";
+import type { Mask } from "../runlog/mask.js";
+import { RunLog } from "../runlog/writer.js";
+import { isSameProcess } from "../process/find-processes.js";
+import { checkHeartbeat, readBeat, type Beat, type HeartbeatHealth } from "../process/heartbeat.js";
+import { readBootId, type HostProcess } from "../process/identity.js";
+import { InstanceLock } from "../process/lock.js";
+import type { ProcTable } from "../process/proc-table.js";
+import { writeFileAtomic } from "../util/atomic-file.js";
 import type { Clock } from "../util/clock.js";
+import { safePath } from "../util/safe-path.js";
 
 const MISSED_BEATS = 6;
+const MINUTE = 60_000;
+/** How long the Watchdog gives systemd and the resume to bring the crew back after its one restart. */
+export const RESTART_GRACE_MS = 10 * MINUTE;
+/** These stops write their own report, so a unit that failed after one of them is not a crew down. */
+const CLOSED_BY_CREW = new Set(["crash_loop", "circuit_open", "fatal"]);
 
 /** Runs in a process of its own, so it still works when the crew does not. */
 export function watchHeartbeat(file: string, heartbeatMs: number, clock: Pick<Clock, "monoMs">): Promise<HeartbeatHealth> {
   return runRole("watchdog", async () => checkHeartbeat(file, readBootId(), clock.monoMs(), heartbeatMs * MISSED_BEATS));
+}
+
+/** `timer` runs every minute while the crew unit runs. `down` runs once when the unit has failed for good. */
+export type WatchdogMode = "timer" | "down";
+
+/**
+ * One silent spell: the heartbeat stopped at `beatTime` (null when there was none). The Watchdog restarts the crew at
+ * most once per spell, and writes the crew-down record at most once per spell.
+ */
+export interface SilentSpell {
+  readonly beatTime: string | null;
+  readonly startedAt: string;
+  /** The process the Watchdog killed, or null when there was none it could prove to be the crew. */
+  readonly killedPid: number | null;
+  readonly downAt: string | null;
+}
+
+export interface WatchdogFiles {
+  readonly heartbeat: string;
+  readonly lock: string;
+  readonly spell: string;
+  readonly runsFolder: string;
+}
+
+export interface WatchdogOptions {
+  readonly files: WatchdogFiles;
+  readonly clock: Pick<Clock, "now" | "monoMs">;
+  readonly bootId: string;
+  readonly table: ProcTable;
+  readonly self: HostProcess;
+  readonly kill: (pid: number) => void;
+  readonly mask: Mask;
+  readonly heartbeatMs: number;
+  /** Goes to stderr, which systemd keeps in the journal. */
+  readonly journal: (line: string) => void;
+}
+
+export type WatchdogAction = "none" | "killed" | "waiting" | "crew_down" | "already_down" | "closed_by_crew";
+
+export interface WatchdogOutcome {
+  readonly health: HeartbeatHealth;
+  readonly action: WatchdogAction;
+  readonly exitCode: number;
+  readonly lines: readonly string[];
+}
+
+function readSpell(file: string): SilentSpell | undefined {
+  return existsSync(file) ? (JSON.parse(readFileSync(file, "utf8")) as SilentSpell) : undefined;
+}
+
+const saveSpell = (file: string, spell: SilentSpell): void => writeFileAtomic(file, `${JSON.stringify(spell)}\n`);
+
+/** Says whether the crew closed the night itself with a stop that writes its own report. */
+function closedByCrew(runsFolder: string): string | undefined {
+  const last = readEvents(runsFolder).at(-1);
+  return last?.event === "crew.stop" && CLOSED_BY_CREW.has(last.result) ? last.result : undefined;
+}
+
+/** Appends `crew.down` to the run log and rewrites the Morning Report, but only while no crew holds the lock. */
+function logCrewDown(options: WatchdogOptions, why: string, incident: string): string {
+  const { files, clock, table, self, mask } = options;
+  const runId = readEvents(files.runsFolder).at(-1)?.run_id;
+  if (runId === undefined) return "not written: the run log has no run";
+  let lock: InstanceLock;
+  try {
+    lock = InstanceLock.acquire(files.lock, self, table, clock.now().toISOString());
+  } catch (error) {
+    return `not written: ${error instanceof Error ? error.message : String(error)}`;
+  }
+  try {
+    const log = new RunLog(files.runsFolder, mask, clock);
+    const repaired = log.repair === undefined ? {} : { repaired_file: log.repair.file, bytes_cut: log.repair.bytesCut };
+    log.append({
+      time: clock.now().toISOString(),
+      monoMs: clock.monoMs(),
+      runId,
+      agent: "watchdog",
+      event: "crew.down",
+      result: "the crew is down and needs a person",
+      critical: true,
+      data: { note: why, incident, ...repaired },
+    });
+    log.close();
+    writeMorningReport({ runsFolder: files.runsFolder, runId, mask });
+    return `written to the run log of ${runId}, and the Morning Report rewritten`;
+  } catch (error) {
+    return `not written: ${error instanceof Error ? error.message : String(error)}`;
+  } finally {
+    lock.release();
+  }
+}
+
+/** The journal line, the incident file and, when the lock is free, the `crew.down` log line and the report. */
+function writeCrewDown(options: WatchdogOptions, mode: WatchdogMode, why: string, beat: Beat | undefined, spell: SilentSpell): string[] {
+  const { files, clock, mask } = options;
+  const time = clock.now().toISOString();
+  const incident = `${time.slice(0, 10)}/incident-${time.slice(11, 19).replaceAll(":", "")}-${process.pid}.json`;
+  const log = logCrewDown(options, why, incident);
+  const facts = { time, kind: "crew_down", mode, why, heartbeat: beat ?? null, spell, log };
+  writeFileAtomic(safePath(files.runsFolder, incident), `${mask(JSON.stringify(facts, null, 2))}\n`);
+  const line = mask(`CRITICAL Night Crew is down: ${why}. Incident: runs/${incident}. Log line: ${log}.`);
+  options.journal(line);
+  return [line];
+}
+
+function check(options: WatchdogOptions, mode: WatchdogMode): WatchdogOutcome {
+  const { files, clock, bootId, table, heartbeatMs } = options;
+  const health = checkHeartbeat(files.heartbeat, bootId, clock.monoMs(), heartbeatMs * MISSED_BEATS);
+  const beat = readBeat(files.heartbeat);
+  const beatTime = beat?.time ?? null;
+  const now = clock.now();
+  const saved = readSpell(files.spell);
+  // A beat after the spell began means the crew came back, so any silence now is a new spell.
+  const spell = saved?.beatTime === beatTime ? saved : undefined;
+
+  if (mode === "down") {
+    const closed = closedByCrew(files.runsFolder);
+    if (closed !== undefined) {
+      return { health, action: "closed_by_crew", exitCode: 0, lines: [`The crew closed the night itself with ${closed}; its report is written.`] };
+    }
+    if (spell !== undefined && spell.downAt !== null) {
+      return { health, action: "already_down", exitCode: 0, lines: [`The crew-down record of this spell was written at ${spell.downAt}.`] };
+    }
+    const started = spell ?? { beatTime, startedAt: now.toISOString(), killedPid: null, downAt: null };
+    const down = { ...started, downAt: now.toISOString() };
+    saveSpell(files.spell, down);
+    const lines = writeCrewDown(options, mode, "the crew unit failed and systemd will not restart it", beat, down);
+    return { health, action: "crew_down", exitCode: 0, lines };
+  }
+
+  if (health === "alive") {
+    rmSync(files.spell, { force: true });
+    return { health, action: "none", exitCode: 0, lines: ["Heartbeat: alive"] };
+  }
+  if (spell === undefined) {
+    const proven = beat !== undefined && beat.bootId === bootId && isSameProcess(table, beat);
+    if (proven) options.kill(beat.pid);
+    saveSpell(files.spell, { beatTime, startedAt: now.toISOString(), killedPid: proven ? beat.pid : null, downAt: null });
+    const lines = proven
+      ? [`Heartbeat: ${health}. Process ${beat.pid} was killed once, so systemd restarts the crew.`]
+      : [`Heartbeat: ${health}. No running crew could be proven to be the one that wrote it, so nothing was killed.`];
+    for (const line of lines) options.journal(line);
+    return { health, action: proven ? "killed" : "waiting", exitCode: 0, lines };
+  }
+  if (spell.downAt !== null) return { health, action: "already_down", exitCode: 1, lines: [`Heartbeat: ${health}. The crew has been down since ${spell.downAt}.`] };
+  const waited = now.getTime() - Date.parse(spell.startedAt);
+  if (waited < RESTART_GRACE_MS) {
+    return { health, action: "waiting", exitCode: 0, lines: [`Heartbeat: ${health}. Waiting for the restart since ${spell.startedAt}.`] };
+  }
+  const down = { ...spell, downAt: now.toISOString() };
+  saveSpell(files.spell, down);
+  const why = `no heartbeat since ${beatTime ?? "the start"}, and ${Math.round(waited / MINUTE)} min after its one restart it is still ${health}`;
+  return { health, action: "crew_down", exitCode: 1, lines: writeCrewDown(options, mode, why, beat, down) };
+}
+
+/** Never does job work. In `down` mode it never kills. */
+export function runWatchdog(options: WatchdogOptions, mode: WatchdogMode): Promise<WatchdogOutcome> {
+  return runRole("watchdog", async () => check(options, mode));
 }

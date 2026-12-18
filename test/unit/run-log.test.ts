@@ -49,6 +49,56 @@ test("each line holds the hash of the one before it, also across hours and resta
   const previous = lines.map((line) => (JSON.parse(line) as { prev_hash: string }).prev_hash);
   assert.deepEqual(previous, [FIRST_HASH, ...lines.slice(0, -1).map(hashLine)]);
   assert.deepEqual(verifyLog(root).problems, []);
+  assert.deepEqual(Object.keys(readManifest(root)), [FIRST_FILE, SECOND_FILE]);
+});
+
+/** Removes the last complete line of a file. The chain of the lines before it stays whole. */
+function cutLastLine(path: string): void {
+  const lines = readFileSync(path, "utf8").split("\n").slice(0, -1);
+  writeFileSync(path, `${lines.slice(0, -1).join("\n")}\n`);
+}
+
+test("a cut tail of the newest file is caught once the log is closed", (t) => {
+  const { root, clock, open, log } = openLog(t);
+  log.append(event("one"));
+  clock.advance(HOUR);
+  log.append(event("two"));
+  log.append(event("three"));
+  log.close();
+  assert.deepEqual(verifyLog(root).notes, []);
+
+  cutLastLine(join(root, SECOND_FILE));
+  const check = verifyLog(root);
+  assert.deepEqual(check.problems, [`${SECOND_FILE}: differs from the manifest`]);
+  assert.throws(open, LogDamagedError);
+});
+
+test("a log that was not closed has an unpinned newest file, which is a note and not a broken chain", (t) => {
+  const { root, clock, log } = openLog(t);
+  log.append(event("one"));
+  clock.advance(HOUR);
+  log.append(event("two"));
+  log.flush();
+
+  const check = verifyLog(root);
+  assert.deepEqual(check.problems, []);
+  assert.equal(check.notes.length, 1);
+  assert.match(check.notes[0] ?? "", /^2026-12-17\/01\.jsonl, the newest file, is not pinned: the log was not closed \(a crash/);
+  assert.deepEqual(Object.keys(readManifest(root)), [FIRST_FILE]);
+});
+
+test("a closed log that is opened and written again still verifies, and is pinned again at close", (t) => {
+  const { root, open, log } = openLog(t);
+  log.append(event("one"));
+  log.close();
+  const reopened = open();
+  reopened.append(event("two"));
+  reopened.flush();
+  assert.deepEqual(verifyLog(root).problems, [], "the reopened file is unpinned while it is written");
+  assert.equal(verifyLog(root).notes.length, 1);
+  reopened.close();
+  const check = verifyLog(root);
+  assert.deepEqual([check.problems, check.notes, check.lines], [[], [], 2]);
   assert.deepEqual(Object.keys(readManifest(root)), [FIRST_FILE]);
 });
 

@@ -1,4 +1,5 @@
 import { isActive, type JobState } from "../domain/states.js";
+import { stateCounts } from "../omega/rounds.js";
 import { runRole } from "../omega/runtime.js";
 import type { CrewServices } from "../omega/services.js";
 import { MAX_ATTEMPTS } from "../store/attempts.js";
@@ -28,8 +29,19 @@ export function brokenInvariants(store: CrewStore): string[] {
   return [...problems, ...jobs.flatMap((job) => problemsOf(store, job))];
 }
 
+/** Writes where the night stands. The line's own `time` and `mono_ms` carry the wall clock and the monotonic clock. */
+export function writeAlive({ store, journal, runId }: Pick<CrewServices, "store" | "journal" | "runId">): void {
+  const round = store.rounds.latest(runId)?.number ?? null;
+  const active = store.jobs.all().find(({ state }) => isActive(state));
+  const data = { round, job: active?.key ?? null, state: active?.state ?? null, ...stateCounts({ store }) };
+  const doing = active === undefined ? "no job active" : `${active.key} is ${active.state}`;
+  journal.write({ agent: "sentinel", event: "crew.alive", result: `round ${round ?? "none"}, ${doing}`, data });
+  journal.flush();
+}
+
 /** Checks on a timer, apart from the job loop. Returns a function that ends the watch. */
-export function startSentinel({ store, journal, stop, limits }: CrewServices): () => void {
+export function startSentinel(services: CrewServices): () => void {
+  const { store, journal, stop, limits } = services;
   let busy = false;
   const check = async (): Promise<void> => {
     if (busy) return;
@@ -44,5 +56,13 @@ export function startSentinel({ store, journal, stop, limits }: CrewServices): (
   };
   const timer = setInterval(() => void check(), limits.sentinelMs);
   timer.unref();
-  return () => clearInterval(timer);
+  // Once a stop is recorded, the stop's own lines come last.
+  const alive = setInterval(() => {
+    if (stop.request === undefined) writeAlive(services);
+  }, limits.aliveMs);
+  alive.unref();
+  return () => {
+    clearInterval(timer);
+    clearInterval(alive);
+  };
 }

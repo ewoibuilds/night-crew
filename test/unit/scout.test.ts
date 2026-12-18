@@ -1,8 +1,18 @@
 import assert from "node:assert/strict";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { test } from "node:test";
+import { FileAgentMailboxStore } from "@future-agi/omega-core";
+import { stateFiles } from "../../src/crew.js";
+import { mailboxSession } from "../../src/omega/mailbox.js";
+import { nightThread } from "../../src/omega/services.js";
+import { StopControl } from "../../src/process/stop-control.js";
 import { sha256 } from "../../src/util/hash.js";
 import { commitId, type FakeWorld } from "../fakes/world.js";
 import { FAST_LIMITS, TestNight } from "../support/night.js";
+import { waitUntil } from "../support/wait.js";
+
+const MINUTE = 60_000;
 
 /** Moves main on by a commit that SonarQube has not analysed yet. */
 function moveMain(world: FakeWorld, file: string, content: string): string {
@@ -51,4 +61,79 @@ test("after the gate deadline only files that are the same in the analysed commi
   assert.deepEqual(keysOf(night)[0], { issue: "AZ-1", hash: sha256(atAnalysis) });
   assert.ok(keysOf(night).every(({ issue }) => issue === "AZ-1"), "the issue in the changed file is never planned");
   assert.ok(night.events("scout.waiting").length >= 1);
+});
+
+/** SonarQube gives no list of issues for `scoutTries` scout tries, each of which asks three times, and then answers. */
+function failScoutTries(night: TestNight, scoutTries: number, onCall: (call: number) => Promise<void> = async () => undefined): void {
+  const { issues } = night.adapters;
+  let calls = 0;
+  const openIssues: typeof issues.openIssues = async () => {
+    calls += 1;
+    await onCall(calls);
+    if (calls <= scoutTries * FAST_LIMITS.adapterTries) throw new Error("503 Service Unavailable");
+    return issues.openIssues();
+  };
+  night.adapters = { ...night.adapters, issues: { ...issues, openIssues } };
+}
+
+/** The minutes from each `scout.wait` line to the next try it names. */
+const waitMinutes = (night: TestNight): number[] =>
+  night.events("scout.wait").map(({ time, data }) => Math.round((Date.parse(String(data?.["until"])) - Date.parse(time)) / MINUTE));
+
+const runId = (night: TestNight): string => String(night.events()[0]?.run_id);
+
+test("a scout with no answer waits 1, 2, 4, 8 and 15 minutes, then the night carries on into the next round", async (t) => {
+  const night = TestNight.with(t, { 1: {} });
+  failScoutTries(night, 5);
+  assert.equal(await night.run(), "window_closed");
+
+  assert.deepEqual(waitMinutes(night), [1, 2, 4, 8, 15]);
+  const waits = night.events("scout.wait");
+  assert.deepEqual(waits.map(({ data }) => data?.["try"]), [1, 2, 3, 4, 5]);
+  assert.ok(waits.every(({ agent, data }) => agent === "scout" && data?.["round"] === 1 && data["what"] === "the open issues"));
+  assert.match(String(waits[0]?.data?.["error"]), /No usable answer about the open issues: 503/);
+  assert.match(String(waits[0]?.result), /^no answer about the open issues, the next try is at \d{4}-/);
+  assert.ok(night.events("round.start").some(({ data }) => data?.["round"] === 2), "round 2 starts");
+  assert.ok(night.events("round.end").some(({ data }) => data?.["round"] === 1), "round 1 ends");
+  assert.deepEqual(night.jobs().map(({ state }) => state), ["MERGED"]);
+  assert.match(night.report(), /waited for SonarQube or GitHub to answer the scout or plan 30 min/);
+});
+
+test("waits past the step lease take a fresh lease, and the scout step completes and is acknowledged once", async (t) => {
+  const night = TestNight.with(t, { 1: {} });
+  failScoutTries(night, 6);
+  assert.equal(await night.run(), "window_closed");
+
+  assert.deepEqual(waitMinutes(night), [1, 2, 4, 8, 15, 15]);
+  const lease = FAST_LIMITS.stepTimeoutMs + FAST_LIMITS.leaseMarginMs;
+  assert.ok(45 * MINUTE > lease, "the waits add up past the lease");
+  const scouted = night.events("step.done").filter(({ data }) => data?.["step"] === "scout" && data["round"] === 1);
+  assert.equal(scouted.length, 1);
+  assert.deepEqual(night.events("crew.incident"), []);
+  assert.ok(night.events().every(({ result, data }) => !/could not claim/.test(`${result} ${JSON.stringify(data)}`)));
+
+  const thread = nightThread(runId(night), 1);
+  const acked = night.withStore((store) => store.deliveries.openOnes().filter((delivery) => delivery.thread === thread));
+  assert.deepEqual(acked, [], "no message of round 1 is left open");
+  const mailbox = new FileAgentMailboxStore(stateFiles(night.folders.state).mailbox);
+  const { deliveries } = await mailbox.snapshot(mailboxSession(thread));
+  const scoutMessages = deliveries.filter(({ message }) => (message.content as { step?: string }).step === "scout");
+  assert.deepEqual(scoutMessages.map(({ status, attempts }) => [status, attempts]), [["acknowledged", 2]]);
+});
+
+test("a stop asked while the scout waits for an answer ends the night as an operator stop", async (t) => {
+  const night = TestNight.with(t, { 1: {} });
+  const stop = new StopControl();
+  failScoutTries(night, 100, async (call) => {
+    if (call !== 4) return;
+    writeFileSync(join(night.folders.state, "STOP"), "");
+    await waitUntil("the kill switch is seen", () => stop.drain.aborted);
+  });
+  assert.equal(await night.run({ stop }), "operator_stop");
+
+  assert.deepEqual(waitMinutes(night), [1]);
+  const [start] = night.events();
+  const [stopped] = night.events("crew.stop");
+  assert.ok(Date.parse(String(stopped?.time)) - Date.parse(String(start?.time)) < 10 * MINUTE, "well before the window ends");
+  assert.deepEqual(night.events("crew.stop").map(({ data }) => data?.["exit"]), [0]);
 });

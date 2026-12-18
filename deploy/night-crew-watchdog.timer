@@ -1,0 +1,16 @@
+# Checks the crew's heartbeat every minute while night-crew.service runs, and stops with it.
+[Unit]
+Description=Night Crew Watchdog timer
+BindsTo=night-crew.service
+After=night-crew.service
+# The default Before=timers.target would make an ordering cycle with the crew's own After=basic.target.
+DefaultDependencies=no
+Conflicts=shutdown.target
+Before=shutdown.target
+
+[Timer]
+# The first check leaves the crew time to open its state and write its first beat.
+OnActiveSec=2min
+OnUnitActiveSec=1min
+AccuracySec=5s
+Unit=night-crew-watchdog.service

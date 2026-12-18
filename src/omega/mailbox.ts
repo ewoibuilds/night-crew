@@ -23,6 +23,8 @@ export const mailboxSession = (thread: string): string => `ncs-${sha256(thread).
  */
 export class CrewMailbox {
   readonly omega: FileAgentMailboxStore;
+  /** When the lease this start took on each delivery runs out, in crew clock milliseconds. */
+  private readonly leases = new Map<string, number>();
 
   constructor(
     private readonly file: string,
@@ -70,19 +72,28 @@ export class CrewMailbox {
     );
   }
 
-  /** Takes the lease for one step. Work never starts without it. */
+  /**
+   * Takes the lease for one step. Work never starts without it. A step tried again while the lease this start took
+   * still runs keeps that lease. Once it has run out, Omega gives a fresh one.
+   */
   async claim(delivery: Delivery, leaseMs: number): Promise<void> {
+    const held = this.leases.get(delivery.id);
+    if (held !== undefined && this.clock.now().getTime() < held) return;
     const sessionId = mailboxSession(delivery.thread);
     for (;;) {
+      const now = this.clock.now();
       const claimed = await this.locked(() =>
         this.omega.claimNextDelivery({ sessionId, toId: delivery.receiver }, endpoint(delivery.receiver), {
           leaseMs,
-          now: this.clock.now().toISOString(),
+          now: now.toISOString(),
         }),
       );
       if (claimed === undefined) throw new Error(`The ${delivery.receiver} could not claim its ${delivery.step} message.`);
       const origin = await this.originOf(claimed);
-      if (origin === delivery.id) return;
+      if (origin === delivery.id) {
+        this.leases.set(delivery.id, now.getTime() + leaseMs);
+        return;
+      }
       await this.close(claimed, "left over from a finished step");
     }
   }

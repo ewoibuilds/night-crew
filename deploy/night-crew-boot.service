@@ -1,0 +1,14 @@
+# At boot (with linger on), starts the crew only when a night is unfinished and its last start crashed, was killed or
+# failed its preflight. After a finished night, or a stop that needs a person, a reboot starts nothing.
+[Unit]
+Description=Night Crew: continue an interrupted night after a reboot
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/night-crew
+# Exit 1 means there is no night to continue, and the unit is skipped without a failure.
+ExecCondition=%h/.local/bin/node --disable-warning=ExperimentalWarning dist/src/main.js night-open
+ExecStart=/usr/bin/systemctl --user start --no-block night-crew.service
+
+[Install]
+WantedBy=default.target

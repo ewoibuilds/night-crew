@@ -1,0 +1,45 @@
+# Night Crew, as a systemd user service of the nightcrew user. Started by hand for each new night, or at boot by
+# night-crew-boot.service when a night was interrupted. See the README, section "Run it under systemd".
+[Unit]
+Description=Night Crew: clears SonarQube issues overnight
+Wants=night-crew-watchdog.timer
+# Runs only once the unit has failed for good: restarts used up, exit 3 or 4, or no Node to start.
+OnFailure=night-crew-down.service
+# Up to 5 starts an hour. After that the unit stays failed and needs a person.
+StartLimitIntervalSec=1h
+StartLimitBurst=5
+
+[Service]
+Type=exec
+WorkingDirectory=%h/night-crew
+EnvironmentFile=-%h/.config/night-crew/env
+# Only the checked Node 22.18 of the nightcrew user. When it is missing the unit fails with 203/EXEC, never falls back.
+ExecStart=%h/.local/bin/node --disable-warning=ExperimentalWarning dist/src/main.js run
+
+# A crash, a kill by a signal, or exit 2 (preflight_failed, or the lock held) is restarted, with a growing pause.
+# Exit 0 (window_closed, operator_stop) is never restarted. Exit 3 (circuit_open, crash_loop) and 4 (fatal) need a person.
+Restart=on-failure
+RestartPreventExitStatus=3 4
+RestartSec=30s
+RestartSteps=4
+RestartMaxDelaySec=5min
+# The unit goes straight back to activating, so OnFailure= is not run and the Watchdog timer stays up during a restart.
+RestartMode=direct
+
+# SIGTERM goes to the crew alone. It stops its own children within its 60 s grace, then systemd kills what is left.
+KillMode=mixed
+KillSignal=SIGTERM
+TimeoutStopSec=90s
+
+# A ceiling for memory, and a lower share of CPU and disk, so a runaway job cannot freeze the machine.
+MemoryHigh=3G
+MemoryMax=4G
+MemorySwapMax=512M
+TasksMax=1024
+CPUWeight=20
+IOWeight=20
+Nice=10
+# A Fixer child killed for memory fails its attempt. The crew goes on.
+OOMPolicy=continue
+
+NoNewPrivileges=yes

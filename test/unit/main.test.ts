@@ -77,15 +77,18 @@ test("doctor names missing variables and never prints a value", (t) => {
 
 test("verify-log, watchdog and an unknown command answer with an exit code", (t) => {
   assert.deepEqual(main(t, ["verify-log"]), { status: 0, stdout: "0 file(s), 0 line(s)\nThe hash chain is whole.\n" });
-  assert.deepEqual(main(t, ["watchdog"]), { status: 1, stdout: "Heartbeat: missing\n" });
+  const watched = main(t, ["watchdog"]);
+  assert.equal(watched.status, 0, "a missing heartbeat starts a spell, and nothing is killed");
+  assert.match(watched.stdout, /^Heartbeat: missing\. No running crew could be proven/);
+  assert.deepEqual(main(t, ["night-open"]), { status: 1, stdout: "No night has started yet.\n" });
   assert.equal(main(t, ["constructor"]).status, 2);
 });
 
 test("doctor reports an unfit machine", () => {
-  const machine: MachineFacts = { platform: "linux", nodeVersion: "22.18.0", freeDisk: 10_000, freeMemory: 4_000 };
+  const machine: MachineFacts = { platform: "linux", nodeVersion: "22.18.0", freeDisk: 10_000, availableMemory: 4_000 };
   assert.deepEqual(judgeMachine(machine), []);
   assert.match(judgeMachine({ ...machine, platform: "darwin" }).join(), /needs Linux/);
-  assert.match(judgeMachine({ ...machine, freeDisk: 1, freeMemory: 1 }).join(), /disk.*memory/);
+  assert.match(judgeMachine({ ...machine, freeDisk: 1, availableMemory: 1 }).join(), /disk.*memory/);
   assert.equal(diagnose({ machine, lock: "free", missing: [] }).healthy, true);
   assert.deepEqual(["22.17.9", "22.18.0", "23.0.0", "20.19.0"].map(nodeIsSupported), [false, true, true, false]);
 });
