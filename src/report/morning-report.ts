@@ -186,12 +186,33 @@ class Report {
     return found;
   }
 
+  /** The data of each `step` line of one job, in order. */
+  private stepData(job: string, step: string): NonNullable<LogLine["data"]>[] {
+    return this.named("step.done").flatMap(({ job_id: id, data }) => (id === job && data?.["step"] === step ? [data] : []));
+  }
+
+  /** Which candidate was merged and why the one before it failed, and whether the branch was updated and retested. */
+  private mergeFacts(job: string | null): string {
+    if (job === null) return "";
+    const facts: string[] = [];
+    const began = this.stepData(job, "begin_attempt").at(-1);
+    const candidate = began?.["candidate"];
+    if (typeof candidate === "number") {
+      facts.push(`candidate ${candidate} of ${this.v(began?.["candidates"])}`);
+      const before = this.stepData(job, "decide").findLast((data) => data["candidate"] === candidate - 1);
+      if (before?.["candidate_failed"] !== undefined) facts.push(`candidate ${candidate - 1} failed because ${this.v(before["candidate_failed"])}`);
+    }
+    if (this.stepData(job, "merge").at(-1)?.["updated"] === true) facts.push("updated to the latest main and retested");
+    return facts.map((fact) => `; ${fact}`).join("");
+  }
+
   private done(): string[] {
     const behaviours = this.behaviours();
     const merged = this.named("job.state").filter(({ data }) => data?.["state"] === "MERGED");
     const lines = merged.map(({ time, data, job_id: job }) => {
       const check = behaviourWords(job === null ? undefined : behaviours.get(job));
-      return `${this.v(data?.["rule"])} in ${this.v(data?.["file"])}, merged in pull request ${this.v(data?.["pr"])} at ${this.time(time)}; behaviour check: ${check}`;
+      const where = `${this.v(data?.["rule"])} in ${this.v(data?.["file"])}, merged in pull request ${this.v(data?.["pr"])} at ${this.time(time)}`;
+      return `${where}; behaviour check: ${check}${this.mergeFacts(job)}`;
     });
     const counts = BEHAVIOUR_VERDICTS.map((verdict) => `${[...behaviours.values()].filter((found) => found === verdict).length} ${behaviourWords(verdict)}`);
     return [...list(lines, "Nothing was merged."), "", `Behaviour check: ${counts.join(", ")}.`];

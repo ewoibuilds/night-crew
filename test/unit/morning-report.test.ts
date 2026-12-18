@@ -106,6 +106,30 @@ const leased = (job: string, time: string): LogLine => jobLine(job, time, "job.s
 
 const sectionOf = (report: string): string => report.slice(report.indexOf("## 5."), report.indexOf("## 6."));
 
+/** Job A merged its first candidate after an update; B merged its second; C has a log without these facts. */
+const CANDIDATE_NIGHT: readonly LogLine[] = [
+  line("00:00", "crew.start", "new run", LIMITS),
+  jobLine("A", "00:01", "step.done", "begin_attempt: passed", { step: "begin_attempt", candidate: 1, candidates: 2 }),
+  jobLine("A", "00:02", "step.done", "merge: passed", { step: "merge", tested_sha: "b", merged_sha: "c", updated: true, updates: 1 }),
+  jobLine("A", "00:02", "job.state", "MERGED", { ...WHERE, state: "MERGED", pr: 1 }),
+  jobLine("B", "00:03", "step.done", "begin_attempt: passed", { step: "begin_attempt", candidate: 1, candidates: 2 }),
+  jobLine("B", "00:04", "step.done", "decide: passed", { step: "decide", candidate: 1, candidate_failed: "the pytest-3.14 check failed" }),
+  jobLine("B", "00:04", "step.done", "begin_attempt: passed", { step: "begin_attempt", candidate: 2, candidates: 2 }),
+  jobLine("B", "00:05", "step.done", "merge: passed", { step: "merge", tested_sha: "d", merged_sha: "d", updated: false, updates: 0 }),
+  jobLine("B", "00:05", "job.state", "MERGED", { ...WHERE, state: "MERGED", pr: 2 }),
+  jobLine("C", "00:06", "job.state", "MERGED", { ...WHERE, state: "MERGED", pr: 3 }),
+  line("00:40", "crew.stop", "window_closed"),
+];
+
+test("a Done line says which candidate merged, why the one before failed, and when the branch was updated and retested", () => {
+  const report = buildReport(CANDIDATE_NIGHT, "UTC");
+  const done = report.slice(report.indexOf("## 2."), report.indexOf("## 3.")).split("\n").filter((text) => text.startsWith("- "));
+  assert.equal(done.length, 3, done.join("\n"));
+  assert.match(done[0] ?? "", /merged in pull request 1 at .+; behaviour check: [^;]+; candidate 1 of 2; updated to the latest main and retested$/u);
+  assert.match(done[1] ?? "", /merged in pull request 2 at .+; behaviour check: [^;]+; candidate 2 of 2; candidate 1 failed because the pytest-3\.14 check failed$/u);
+  assert.match(done[2] ?? "", /merged in pull request 3 at .+; behaviour check: [^;]+$/u, "a log without the facts gives the line as before");
+});
+
 test("a night with merged and parked jobs gives the token numbers and is worth it", () => {
   const report = buildReport(
     [

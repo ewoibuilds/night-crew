@@ -63,6 +63,23 @@ test("the report message is built from the log's facts: no Markdown heading and 
   assert.deepEqual(headings, ["*At a glance*", "*Critical items*", "*Done*", "*Parked and why*", "*Night health*", "*Tokens and value*", "*SonarQube before and after*"]);
 });
 
+test("a Done line in Slack names the candidate and the update with retest", () => {
+  const job = (id: string, time: string, step: string, data: LogLine["data"]): LogLine => line(time, "step.done", `${step}: passed`, { step, ...data }, false, id);
+  const where = { file: "arrow/util.py", rule: "python:S1481" };
+  const events = [
+    line("16:30", "crew.start", "new run", { max_jobs: 5, max_fixer_runs: 12 }),
+    job("A", "16:31", "begin_attempt", { candidate: 1, candidates: 2 }),
+    job("A", "16:32", "decide", { candidate: 1, candidate_failed: "the Reviewer refused the candidate" }),
+    job("A", "16:33", "begin_attempt", { candidate: 2, candidates: 2 }),
+    job("A", "16:34", "merge", { tested_sha: "b", merged_sha: "c", updated: true, updates: 1 }),
+    line("16:34", "job.state", "MERGED", { ...where, state: "MERGED", pr: 4 }, false, "A"),
+    line("17:00", "crew.stop", "window_closed"),
+  ];
+  const lines = linesOf(message(events, "window_closed"));
+  const done = lines.find((text) => text.includes("merged in pull request 4")) ?? "";
+  assert.match(done, /; candidate 2 of 2; candidate 1 failed because the Reviewer refused the candidate; updated to the latest main and retested$/u, lines.join("\n"));
+});
+
 test("the At a glance fields come first, with figures from the log", () => {
   const body = message(night18Dec(), "fatal");
   const [glance] = body.attachments?.[0]?.blocks ?? [];
