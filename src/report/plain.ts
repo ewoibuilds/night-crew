@@ -4,6 +4,12 @@ export const plain = (value: unknown): string =>
     .replace(/\s+/g, " ")
     .replace(/[\\`*_[\]<>|#]/g, String.raw`\$&`);
 
+/** A value for Slack: one line and no Markdown escapes. Slack's own escaping comes later, in `safeSlackText`. */
+export const oneLine = (value: unknown): string => String(value ?? "unknown").replace(/\s+/g, " ").trim();
+
+/** Formats one value from the log for the text it goes into. */
+export type ValueText = (value: unknown) => string;
+
 export const list = (lines: readonly string[], none: string): string[] =>
   lines.length > 0 ? lines.map((line) => `- ${line}`) : [none];
 

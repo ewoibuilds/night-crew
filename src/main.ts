@@ -22,6 +22,9 @@ import { StopControl } from "./process/stop-control.js";
 import { examine } from "./doctor/doctor.js";
 import { STOP_EXIT_CODES } from "./domain/stop-reasons.js";
 import { ownProcess, readBootId } from "./process/identity.js";
+import { slackPreview } from "./notify/preview.js";
+import { ROUTES } from "./notify/routes.js";
+import { webhookProblem } from "./notify/slack.js";
 import { Probe } from "./probe/probe.js";
 import { nightToResume } from "./process/night-open.js";
 import { linuxProcTable } from "./process/proc-table.js";
@@ -189,6 +192,20 @@ async function probe(): Promise<number> {
   return exitCode;
 }
 
+/** One sample of every message kind to the report route. It reads only the report webhook, never the critical one. */
+async function slackPreviewCommand(): Promise<number> {
+  const { variable } = ROUTES.report;
+  const url = process.env[variable]?.trim() ?? "";
+  const problem = url === "" ? "is not set" : webhookProblem(url);
+  if (problem !== undefined) {
+    print([`The preview does not run: ${variable} ${problem}.`]);
+    return STOP_EXIT_CODES.preflight_failed;
+  }
+  const { lines, exitCode } = await slackPreview({ webhook: url, mask: createMask([url]), clock: systemClock, signal: new AbortController().signal });
+  print(lines);
+  return exitCode;
+}
+
 /** Exits 0 only when a reboot should start the crew again. */
 function nightOpen(): number {
   const { resume, why } = nightToResume(stateFiles(STATE_FOLDER).database);
@@ -203,6 +220,7 @@ const COMMANDS: Readonly<Record<string, () => number | Promise<number>>> = {
   watchdog,
   "night-open": nightOpen,
   probe,
+  "slack-preview": slackPreviewCommand,
 };
 
 disableTelemetry();

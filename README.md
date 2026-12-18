@@ -105,6 +105,7 @@ Secrets come only from environment variables. `.env.example` lists every name wi
 | `node dist/src/main.js watchdog` | Checks the heartbeat. A stale one gets one restart per silent spell (see below) |
 | `node dist/src/main.js watchdog --down` | Writes the crew-down record once the crew unit has failed for good, and sends it to Slack. It never kills |
 | `node dist/src/main.js probe` | Reads the live services and prints one `OK` or `FAILED` line per check (see below). Only the owner runs it |
+| `node dist/src/main.js slack-preview` | Sends one sample of every Slack message kind, from fixed sample data, to the `report` route only, each header marked `PREVIEW`. It reads only `SLACK_WEBHOOK_REPORT`, so the critical route never pages anyone |
 | `node dist/src/main.js night-open` | Exits 0 only when a reboot should continue an interrupted night |
 | `node dist/src/main.js run` | Checks the configuration and the host (see the preflight below), then starts the night with the real services |
 | `node dist/src/main.js run --dry-run` | The same night in folders of its own, stopped before the first push. Nothing reaches the fork or Slack |
@@ -156,13 +157,23 @@ ends as `fatal`, with a critical Slack message.
 | Route | Messages |
 |---|---|
 | `critical` | A BLOCKER or CRITICAL issue over the limits or not fixed, a broken invariant, a stop for `crash_loop`, `circuit_open` or `fatal`, safe mode (not built yet), crew down |
-| `report` | The hourly summary, the Morning Report's first sections at every stop, the probe message |
+| `report` | The hourly summary, the report at every stop (the Morning Report when the window closed, else `Stop report: <reason>`), the probe message, the previews |
 
 Every other critical line is counted in the hourly summary and is in the Morning Report. Messages are saved in the
 SQLite outbox first and sent beside the crew, so a slow or failing Slack never stops or slows a job: the messages wait,
 retry after 30 s, 1, 2, 5 and then 15 minutes, and go out on the next start. At most 10 go out in any minute, and a
 message key is held back for 30 minutes. Messages use Block Kit without buttons and carry the run id. Text from the
 services is masked and escaped, so it cannot mention or link anyone, and local paths become `[path]`.
+
+Each message has three layers: a one-line fallback for phone notifications, a header with the status emoji and the
+title, and a body in an attachment whose bar has the colour of its severity: red `#E01E5A` for critical, amber
+`#ECB22E` for a warning (jobs parked, a limit used up, a failed probe check that is not about credentials), green
+`#2EB67D` for ok, blue `#36C5F0` for information. The report message is built from the log's facts, never from the
+Markdown file: an "At a glance" set of figures, then Critical items (one per cause), Done, Parked and why (jobs that
+ended the same way for the same reason on one line), Night health, Tokens and value, and SonarQube before and after.
+Slack's limits are enforced: when a report is too long, whole lines are cut, the oldest Parked lines first, then
+Tokens and value, then SonarQube; Critical items, Done and Night health are never cut, and the message says that the
+full report is in `runs/`.
 
 **Crew down.** The Watchdog runs when the crew cannot, so it saves crew down in the outbox and sends that one message to
 `critical` itself, with a 5 second timeout and one retry. If that fails, the next crew start sends it, once.

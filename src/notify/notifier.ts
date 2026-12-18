@@ -7,7 +7,8 @@ import type { CrewEvent } from "../store/outbox.js";
 import type { SlackMessageStore } from "../store/slack-messages.js";
 import type { CrewStore } from "../store/store.js";
 import type { Clock } from "../util/clock.js";
-import { buildBlocks } from "./blocks.js";
+import { buildBlocks, type SlackContent } from "./blocks.js";
+import { criticalContent, summaryContent, type SummaryFacts } from "./messages.js";
 import { ACTIVE_ROUTES, ROUTES, routeOf, type MessageKind, type RouteName } from "./routes.js";
 import { SlackWebhook, type SendResult, type SlackSettings } from "./slack.js";
 
@@ -25,9 +26,6 @@ const ONCE = Number.POSITIVE_INFINITY;
 const CRITICAL_SEVERITIES = new Set(["BLOCKER", "CRITICAL"]);
 const STOPS_TO_SEND = new Set(["crash_loop", "circuit_open", "fatal"]);
 
-/** The Morning Report's first sections, the ones read at a glance. Slack cuts the rest to fit one section. */
-export const reportHeadline = (report: string): string => report.split(/\n## 5\. /u, 1)[0]?.trim() ?? "";
-
 /** The wait after a number of failed tries. */
 export const backoffMs = (tries: number): number => BACKOFF_MS[Math.min(Math.max(tries, 1), BACKOFF_MS.length) - 1] ?? 15 * MINUTE;
 
@@ -38,17 +36,17 @@ export const newSenderId = (who: string): string => `${who}:${process.pid}:${ran
 export interface MessageFacts {
   readonly kind: MessageKind;
   readonly key: string;
-  readonly text: string;
+  readonly content: SlackContent;
 }
 
 /** Saves a masked Block Kit message in the outbox. Returns false when its key was saved too recently. */
 export function enqueueMessage(
   store: SlackMessageStore,
-  { kind, key, text }: MessageFacts,
+  { kind, key, content }: MessageFacts,
   { runId, mask, at, dedupeMs = DEDUPE_MS }: { readonly runId: string; readonly mask: Mask; readonly at: Date; readonly dedupeMs?: number },
 ): boolean {
   const time = at.toISOString();
-  const body = buildBlocks({ kind, text, runId, time }, mask);
+  const body = buildBlocks({ kind, content, runId, time }, mask);
   return store.enqueue({ runId, kind, route: routeOf(kind), key, body }, time, dedupeMs);
 }
 
@@ -156,10 +154,10 @@ export class Notifier {
     this.write = undefined;
   }
 
-  /** Saves the Morning Report's headline, then sends for at most `flushMs`. What is left goes out on the next start. */
-  async finish(report: string | undefined): Promise<void> {
+  /** Saves the report's message, then sends for at most `flushMs`. What is left goes out on the next start. */
+  async finish(report: SlackContent | undefined): Promise<void> {
     this.quiet();
-    if (report !== undefined) this.enqueue({ kind: "morning_report", key: `morning_report:${this.options.runId}:${this.options.clock.now().toISOString()}`, text: report }, DEDUPE_MS);
+    if (report !== undefined) this.enqueue({ kind: "morning_report", key: `morning_report:${this.options.runId}:${this.options.clock.now().toISOString()}`, content: report }, DEDUPE_MS);
     this.stopping = true;
     this.wake?.();
     const deadline = setTimeout(() => this.abort.abort(), this.options.slack.flushMs ?? FLUSH_MS);
@@ -180,20 +178,32 @@ export class Notifier {
 
   private messageFor(line: CrewEvent): MessageFacts | undefined {
     const { runId } = this.options;
-    const note = typeof line.data?.["note"] === "string" ? `: ${line.data["note"]}` : "";
-    if (line.event === "invariant.broken") return { kind: "invariant_broken", key: `invariant_broken:${runId}:${line.result}`, text: line.result };
+    const note = typeof line.data?.["note"] === "string" ? line.data["note"] : undefined;
+    const notes = note === undefined ? [] : [note];
+    if (line.event === "invariant.broken") {
+      return { kind: "invariant_broken", key: `invariant_broken:${runId}:${line.result}`, content: criticalContent("An invariant is broken.", line.result, [line.result]) };
+    }
     if (line.event === "crew.stop" && STOPS_TO_SEND.has(line.result)) {
-      return { kind: "crew_stop", key: `crew_stop:${runId}:${line.result}`, text: `The crew stopped: ${line.result}${note}` };
+      // The reason is one of the crew's own stop reasons, so it may stand in the lead.
+      const content = criticalContent(`The crew stopped: ${line.result}.`, note?.split("\n", 1)[0] ?? line.result, notes);
+      return { kind: "crew_stop", key: `crew_stop:${runId}:${line.result}`, content: { ...content, title: `Night Crew stopped: ${line.result}` } };
     }
     if (line.event !== "job.state" || line.jobId === undefined) return undefined;
-    if (line.result === "UNKNOWN") return { kind: "invariant_broken", key: `invariant_broken:${line.jobId}:UNKNOWN`, text: `A job reached an unknown state${note}` };
+    if (line.result === "UNKNOWN") {
+      return { kind: "invariant_broken", key: `invariant_broken:${line.jobId}:UNKNOWN`, content: criticalContent("A job reached an unknown state.", line.jobId, notes) };
+    }
     const state = line.data?.["state"];
     const severity = this.options.store.jobs.get(line.jobId)?.severity ?? "";
+    // Only BLOCKER or CRITICAL get here, so the severity may stand in the lead.
     if (!CRITICAL_SEVERITIES.has(severity)) return undefined;
     const about = `${severity} ${String(line.data?.["rule"] ?? "")} in ${String(line.data?.["file"] ?? "")}`;
-    if (state === "SKIPPED") return { kind: "critical_over_limits", key: `critical_over_limits:${line.jobId}`, text: `${about} is over the limits${note}` };
+    if (state === "SKIPPED") {
+      const content = criticalContent(`A ${severity} issue is over the limits.`, about, [`${about} is over the limits`, ...notes]);
+      return { kind: "critical_over_limits", key: `critical_over_limits:${line.jobId}`, content };
+    }
     if (state === "PARKED" || state === "QUARANTINED") {
-      return { kind: "critical_not_fixed", key: `critical_not_fixed:${line.jobId}:${state}`, text: `${about} was not fixed (${line.result})${note}` };
+      const content = criticalContent(`A ${severity} issue was not fixed.`, about, [`${about} was not fixed (${line.result})`, ...notes]);
+      return { kind: "critical_not_fixed", key: `critical_not_fixed:${line.jobId}:${state}`, content };
     }
     return undefined;
   }
@@ -232,24 +242,24 @@ export class Notifier {
     const hour = this.hourNow();
     if (hour === this.hour) return;
     this.hour = hour;
-    this.enqueue({ kind: "summary", key: `summary:${this.options.runId}:${hour}`, text: this.summary() }, DEDUPE_MS);
+    this.enqueue({ kind: "summary", key: `summary:${this.options.runId}:${hour}`, content: summaryContent(this.summary()) }, DEDUPE_MS);
     this.criticalLines = 0;
   }
 
-  private summary(): string {
+  private summary(): SummaryFacts {
     const { store, runId, limits } = this.options;
     const since = store.runs.startedAt(runId);
-    const states = Object.entries(store.rounds.runJobCounts(runId)).map(([state, jobs]) => `${state} ${jobs}`);
     const counts = Object.fromEntries(NIGHT_LIMITS.map((limit) => [limit, store.counts.count(limit, since)]));
-    const usedUp = NIGHT_LIMITS.filter((limit) => (counts[limit] ?? 0) >= limits.perNight[limit]);
-    return [
-      `Round ${store.rounds.latest(runId)?.number ?? 0}.`,
-      `Jobs: ${states.length === 0 ? "none" : states.join(", ")}.`,
-      `Pull requests ${counts["pullRequests"] ?? 0}, merges ${counts["merges"] ?? 0}.`,
-      `Limits used up: ${usedUp.length === 0 ? "none" : usedUp.join(", ")}.`,
-      `Critical lines this hour: ${this.criticalLines}.`,
-      `Slack backlog: ${store.slack.backlog()}, repeats held back: ${this.dropped}.`,
-    ].join("\n");
+    return {
+      round: store.rounds.latest(runId)?.number ?? 0,
+      jobs: store.rounds.runJobCounts(runId),
+      pullRequests: counts["pullRequests"] ?? 0,
+      merges: counts["merges"] ?? 0,
+      usedUp: NIGHT_LIMITS.filter((limit) => (counts[limit] ?? 0) >= limits.perNight[limit]),
+      criticalLines: this.criticalLines,
+      backlog: store.slack.backlog(),
+      heldBack: this.dropped,
+    };
   }
 
   private noteResult(result: SendResult): void {

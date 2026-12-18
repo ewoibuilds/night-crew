@@ -3,13 +3,14 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { CredentialError } from "../../src/adapters/ask.js";
 import type { CodeHost } from "../../src/adapters/types.js";
-import { buildBlocks, hidePaths } from "../../src/notify/blocks.js";
+import { buildBlocks, hidePaths, type SlackContent } from "../../src/notify/blocks.js";
+import { criticalContent } from "../../src/notify/messages.js";
 import { CLAIM_MS, enqueueMessage, OutboxSender, webhooksFor } from "../../src/notify/notifier.js";
 import { webhookProblem } from "../../src/notify/slack.js";
 import { createMask } from "../../src/runlog/mask.js";
 import { CrewStore } from "../../src/store/store.js";
 import { GOOD } from "../fakes/world.js";
-import { FakeSlack, sectionOf, type SlackMode } from "../fakes/slack-server.js";
+import { blocksOf, FakeSlack, sectionOf, type Received, type SlackMode } from "../fakes/slack-server.js";
 import { ManualClock } from "../support/clock.js";
 import { tempFolder } from "../support/files.js";
 import { issue, TestNight } from "../support/night.js";
@@ -29,8 +30,10 @@ function senderFor(store: CrewStore, slack: FakeSlack, clock: ManualClock, by = 
   return new OutboxSender(store.slack, webhooks, clock, by);
 }
 
+const said = (text: string): SlackContent => ({ severity: "info", fact: text, parts: [{ type: "lines", lines: [text] }] });
+
 const put = (store: CrewStore, key: string, clock: ManualClock, kind: "summary" | "crew_down" = "summary"): boolean =>
-  enqueueMessage(store.slack, { kind, key, text: `message ${key}` }, { runId: "run-1", mask, at: clock.now() });
+  enqueueMessage(store.slack, { kind, key, content: said(`message ${key}`) }, { runId: "run-1", mask, at: clock.now() });
 
 test("the outbox keeps a message across a close and a reopen, and it is sent once", async (t) => {
   const clock = new ManualClock();
@@ -112,16 +115,15 @@ test("a claimed message is not taken by another process until its claim runs out
 test("messages are masked, hide local paths, cannot mention anyone, and only critical ones say @here", () => {
   const secret = "a-secret-value-of-the-crew";
   const text = `<!channel> <@U123> & <https://x.example|click> in /home/owner/crew/state/crew.sqlite with ${secret}`;
-  const critical = JSON.parse(buildBlocks({ kind: "crew_stop", text, runId: "run-1", time: "2026-12-18T00:00:00.000Z" }, createMask([secret]))) as {
-    blocks: { type: string; text?: { text: string } }[];
-  };
-  const section = critical.blocks.find(({ type }) => type === "section")?.text?.text ?? "";
-  assert.ok(section.startsWith("<!here> "));
+  const content = criticalContent("The crew stopped: fatal.", text, [text]);
+  const critical = JSON.parse(buildBlocks({ kind: "crew_stop", content, runId: "run-1", time: "2026-12-18T00:00:00.000Z" }, createMask([secret]))) as Received["body"];
+  const section = sectionOf({ body: critical });
+  assert.ok(section.startsWith("<!here> *The crew stopped: fatal.*\n"));
   assert.equal((section.match(/<[!@]/gu) ?? []).length, 1, "only the crew's own <!here>");
   assert.match(section, /&lt;!channel&gt; &lt;@U123&gt; &amp; &lt;https:\/\/x\.example\|click&gt;/u);
   assert.match(section, /in \[path\] with \[masked\]/u);
-  assert.deepEqual(critical.blocks.map(({ type }) => type), ["header", "section", "context"]);
-  const report = buildBlocks({ kind: "summary", text: "x".repeat(5_000), runId: "run-1", time: "t" }, mask);
+  assert.deepEqual(blocksOf({ body: critical }).map(({ type }) => type), ["header", "section", "context"]);
+  const report = buildBlocks({ kind: "summary", content: said("x".repeat(5_000)), runId: "run-1", time: "t" }, mask);
   assert.ok(!report.includes("<!here>"));
   assert.ok(report.includes(" [cut]"));
   assert.equal(hidePaths("see https://github.com/owner/repo/pull/1 and library/module.py"), "see https://github.com/owner/repo/pull/1 and library/module.py");
@@ -176,9 +178,9 @@ test("a critical issue that is not fixed is sent to critical with @here, and the
   const received = slack.received();
   const critical = received.filter(({ route }) => route === "critical");
   assert.equal(critical.length, 1, "the MINOR issue is only in the reports");
-  assert.match(sectionOf(critical[0] ?? { route: "", body: { text: "", blocks: [] } }), /^<!here> CRITICAL python:S1481 in library\/module_1\.py was not fixed/u);
+  assert.match(sectionOf(critical[0] ?? { route: "", body: { text: "", blocks: [] } }), /^<!here> \*A CRITICAL issue was not fixed\.\*\nCRITICAL python:S1481 in library\/module_1\.py was not fixed/u);
   const reports = received.filter(({ route }) => route === "report").map(({ body }) => body.text);
-  assert.ok(reports.includes("Morning Report"));
+  assert.ok(reports.some((text) => text.startsWith(":warning: Morning Report: 0 fixed, 2 parked")), reports.join(" | "));
   assert.ok(received.every(({ body }) => !JSON.stringify(body).includes(night.root)), "no local path reaches Slack");
 });
 
@@ -193,7 +195,7 @@ test("a night that ends on a refused credential sends one crew_stop critical mes
   assert.equal(await night.run({ slack: { webhooks: slack.webhooks(), allowPlainHttp: true, pollMs: 5 } }), "fatal");
   const critical = slack.received().filter(({ route }) => route === "critical");
   assert.equal(critical.length, 1);
-  assert.equal(critical[0]?.body.text, "<!here> Night Crew stopped");
-  assert.match(sectionOf(critical[0] ?? { route: "", body: { text: "", blocks: [] } }), /The crew stopped: fatal: .*refused NIGHTCREW_GITHUB_TOKEN/u);
+  assert.match(critical[0]?.body.text ?? "", /^<!here> :rotating_light: Night Crew stopped: fatal: .*refused NIGHTCREW_GITHUB_TOKEN/u);
+  assert.match(sectionOf(critical[0] ?? { route: "", body: { text: "", blocks: [] } }), /^<!here> \*The crew stopped: fatal\.\*\n.*refused NIGHTCREW_GITHUB_TOKEN/u);
   night.withStore((store) => assert.equal(store.slack.backlog(), 0));
 });

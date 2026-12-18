@@ -3,7 +3,7 @@ import { test, type TestContext } from "node:test";
 import { createMask } from "../../src/runlog/mask.js";
 import { Probe } from "../../src/probe/probe.js";
 import { FakeGitHub, git, MAIN, READ_ONLY_TOKEN, REPO } from "../fakes/github-server.js";
-import { FakeSlack } from "../fakes/slack-server.js";
+import { FakeSlack, sectionOf, type Received } from "../fakes/slack-server.js";
 import { FakeSonar, PROJECT } from "../fakes/sonar-server.js";
 import { ManualClock } from "../support/clock.js";
 import { TEST_TOKEN } from "../support/fake-http.js";
@@ -28,6 +28,8 @@ async function setUp(t: TestContext, githubToken = TEST_TOKEN, gitProgram = GIT)
   const refs = (): Promise<string> => git(github.bare, "for-each-ref", "--format=%(refname) %(objectname)");
   return { sonar, github, slack, probe, refs };
 }
+
+const NOTHING: Received = { route: "", body: { text: "", blocks: [] } };
 
 const line = (lines: readonly string[], check: string): string => lines.find((text) => text.slice(7).startsWith(`${check}:`)) ?? "";
 
@@ -55,7 +57,14 @@ test("the probe only reads, sends one probe message, and prints what it found", 
   const gitRequests = github.http.requests.filter(({ url }) => url.startsWith(`/${REPO}.git/`));
   assert.ok(gitRequests.some(({ url }) => url.endsWith("info/refs?service=git-receive-pack")));
   assert.ok(gitRequests.every(({ method }) => method === "GET"), "the dry run sends no pack");
-  assert.deepEqual(slack.received().map(({ route, body }) => [route, body.text]), [["report", "Night Crew probe"]]);
+  assert.deepEqual(slack.received().map(({ route, body }) => [route, body.text]), [["report", ":white_check_mark: Night Crew probe: All 10 checks passed"]]);
+  const [message] = slack.received();
+  assert.equal(message?.body.attachments?.[0]?.color, "#2EB67D");
+  const checks = sectionOf(message ?? NOTHING).split("\n");
+  assert.equal(checks.length, 10, "one line per check, the Slack check too");
+  assert.match(checks[0] ?? "", /^:white_check_mark: \*SonarQube\* {2}main was analysed at main-1, and its gate is OK$/u);
+  assert.equal(checks[9], ":white_check_mark: *Slack*  this message reached the report route");
+  assert.ok(JSON.stringify(message?.body).includes("All 10 checks passed"));
   assert.ok(lines.every((text) => !text.includes(TEST_TOKEN)));
 });
 
@@ -78,13 +87,18 @@ for (const [name, change, check, text] of [
   ],
 ] as const) {
   test(`the probe fails loudly with ${name}`, async (t) => {
-    const { github, probe } = await setUp(t);
+    const { github, probe, slack } = await setUp(t);
     change(github);
     const { lines, exitCode } = await probe().run();
     assert.equal(exitCode, 1);
     assert.match(line(lines, check), /^FAILED /u);
     assert.match(line(lines, check), text);
     assert.match(lines.at(-1) ?? "", new RegExp(`^FAILED: 1 of 10 checks: ${check}\\.$`, "u"));
+    const [message] = slack.received();
+    assert.equal(message?.body.text, ":rotating_light: Night Crew probe: 1 of 10 checks failed", "a credential or permission check failed");
+    assert.equal(message?.body.attachments?.[0]?.color, "#E01E5A");
+    assert.match(sectionOf(message ?? NOTHING), new RegExp(`^:x: \\*${check}\\* {2}`, "mu"));
+    assert.ok(JSON.stringify(message?.body).includes(`1 of 10 checks failed: ${check}`));
   });
 }
 

@@ -63,8 +63,8 @@ test("an APPROVE as the whole final text after exit 0 is approval, without --out
   assert.doesNotMatch(args, /manual/);
   assert.doesNotMatch(args, /--output-schema/);
   assert.equal(existsSync(join(stub.root, "state", "review.schema.json")), false, "no schema file is written");
-  assert.deepEqual([reviewer.model, reviewer.promptVersion], [`claude-plan/claude-sonnet-5-5`, "review-3"]);
-  assert.equal(REVIEWER_MODEL.promptVersion, "review-3");
+  assert.deepEqual([reviewer.model, reviewer.promptVersion], [`claude-plan/claude-sonnet-5-5`, "review-4"]);
+  assert.equal(REVIEWER_MODEL.promptVersion, "review-4");
   assert.deepEqual(REVIEW_SCHEMA.properties.verdict.enum, ["APPROVE", "REQUEST_CHANGES", "NEEDS_DISCUSSION"]);
 });
 
@@ -188,7 +188,7 @@ test("the brief says what the Reviewer may do before the data block, and never i
   const [before = "", rest = ""] = brief.split("<untrusted-data>");
   const after = rest.split("</untrusted-data>")[1] ?? "";
   const lines = [
-    "- Read files, and run read-only commands such as ls and grep, only inside the current folder. The diff above is complete, so do not run git.",
+    "- Read files, and run read-only commands such as ls and grep, only inside the current folder. The diff in this brief is complete, so do not run git.",
     "- Do not run the tests: they already passed, and they write caches into the worktree.",
     "- Do not change, create or delete anything.",
   ];

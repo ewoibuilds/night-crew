@@ -1,4 +1,5 @@
 import { existsSync, readFileSync, rmSync } from "node:fs";
+import { criticalContent } from "../notify/messages.js";
 import { CLAIM_MS, enqueueMessage, newSenderId } from "../notify/notifier.js";
 import { SlackWebhook, type SlackSettings } from "../notify/slack.js";
 import { CrewStore } from "../store/store.js";
@@ -156,7 +157,8 @@ async function sendCrewDown(options: WatchdogOptions, why: string, spell: Silent
     const runId = readEvents(files.runsFolder).at(-1)?.run_id ?? "unknown";
     const key = `crew_down:${spell.startedAt}`;
     const at = clock.now();
-    enqueueMessage(store.slack, { kind: "crew_down", key, text: `Night Crew is down and needs a person: ${why}.` }, { runId, mask, at, dedupeMs: Number.POSITIVE_INFINITY });
+    const content = criticalContent("Night Crew is down and needs a person.", why, [why]);
+    enqueueMessage(store.slack, { kind: "crew_down", key, content }, { runId, mask, at, dedupeMs: Number.POSITIVE_INFINITY });
     const url = slack?.webhooks.critical;
     if (url === undefined || url === "") return "Slack: saved, and no critical webhook is set, so the next crew start sends it";
     const by = newSenderId("watchdog");
