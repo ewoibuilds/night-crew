@@ -1,7 +1,7 @@
 import type { AttemptContext, GateTarget } from "../adapters/types.js";
 import { branchName } from "../domain/job-key.js";
 import type { JobStep } from "../domain/steps.js";
-import type { Attempt } from "../store/attempts.js";
+import { isAttemptOver, type Attempt } from "../store/attempts.js";
 import type { Job } from "../store/jobs.js";
 import { attemptContext } from "./attempt-commands.js";
 import type { CommandRole } from "./command-runner.js";
@@ -27,10 +27,9 @@ export class JobRun {
     return required(attemptId === null ? undefined : this.services.store.attempts.get(attemptId), "attempt");
   }
 
-  /** True when an earlier step, or a crash, already ended this attempt. */
+  /** True when an earlier step, a crash or a stop already ended this attempt. */
   get attemptIsOver(): boolean {
-    const { status } = this.attempt;
-    return status === "failed" || status === "killed";
+    return isAttemptOver(this.attempt.status);
   }
 
   get candidateSha(): string {

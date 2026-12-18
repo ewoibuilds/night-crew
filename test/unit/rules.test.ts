@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { fixerArgs, reviewerArgs } from "../../src/adapters/tirion-command.js";
-import { crewAction, readTirionResult } from "../../src/adapters/tirion-result.js";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { judgeRun, MAX_RESULT_BYTES, readResultFile, readTirionResult } from "../../src/adapters/tirion-result.js";
 import { buildBrief } from "../../src/agents/fixer-brief.js";
 import { brokenInvariants } from "../../src/agents/sentinel.js";
 import { judgeGate } from "../../src/domain/gate.js";
@@ -12,6 +14,7 @@ import { createMask } from "../../src/runlog/mask.js";
 import type { Attempt } from "../../src/store/attempts.js";
 import type { Job } from "../../src/store/jobs.js";
 import { limitText } from "../../src/util/limit-text.js";
+import { tempFolder } from "../support/files.js";
 import { AT, FACTS, JOB_KEY, storeWithJob } from "../support/store.js";
 
 const JOB: Job = {
@@ -51,17 +54,68 @@ const attempt = (number: number, status: Attempt["status"]): Attempt => ({
 
 const history = (findings: readonly Finding[]) => [{ attempt: attempt(1, "failed"), findings }];
 
-test("each Tirion exit code has one action", () => {
-  assert.deepEqual([0, 1, 2, 3, 75, 130, 143, 99].map(crewAction), [
-    "continue",
-    "count_attempt",
-    "fatal",
-    "fatal",
-    "retry_once",
-    "count_attempt",
-    "count_attempt",
-    "count_attempt",
-  ]);
+const resultText = (exitCode: number, classification: string, more: object = {}): string =>
+  JSON.stringify({ exit_code: exitCode, exit_classification: classification, session_id: "s", final_text: "done", ...more });
+
+const actionOf = (exitCode: number, classification: string, crewStopped = false): string =>
+  judgeRun(readTirionResult(exitCode, resultText(exitCode, classification)), { crewStopped }).action;
+
+test("each Tirion exit code and classification has one action", () => {
+  const cases: [number, string, string][] = [
+    [0, "success", "continue"],
+    [1, "failure", "count_attempt"],
+    [1, "incomplete", "count_attempt"],
+    [1, "structured_output_invalid", "count_attempt"],
+    [2, "failure", "fatal"],
+    [3, "failure", "fatal"],
+    [75, "connection_lost", "retry_once"],
+    [1, "connection_lost", "retry_once"],
+    [130, "cancelled", "count_attempt"],
+    [143, "cancelled", "count_attempt"],
+    [99, "unknown", "count_attempt"],
+  ];
+  for (const [exitCode, classification, action] of cases) {
+    assert.equal(actionOf(exitCode, classification), action, `${exitCode} ${classification}`);
+  }
+});
+
+test("a permission failure stops the night with its reason, whatever the exit code", () => {
+  for (const exitCode of [0, 1, 4]) {
+    const result = readTirionResult(exitCode, resultText(exitCode, "permission_fail", { final_text: "asked to run git push" }));
+    const judgement = judgeRun(result, { crewStopped: false });
+    assert.equal(judgement.action, "fatal", String(exitCode));
+    assert.match(judgement.reason, /permission_fail\): asked to run git push/);
+  }
+  const long = judgeRun(readTirionResult(2, resultText(2, "failure", { final_text: "x".repeat(5_000) })), { crewStopped: false });
+  assert.ok(long.reason.length < 500, `${long.reason.length} characters`);
+});
+
+test("Tirion's budget cap holds the Fixer runs instead of using an attempt", () => {
+  assert.equal(actionOf(1, "budget_cap"), "hold_fixer_runs");
+  assert.equal(actionOf(0, "budget_cap"), "hold_fixer_runs");
+});
+
+test("a killed run counts as an attempt only when the crew did not stop it", () => {
+  for (const exitCode of [130, 143]) {
+    assert.equal(actionOf(exitCode, "cancelled", true), "not_counted", String(exitCode));
+    assert.equal(actionOf(exitCode, "cancelled", false), "count_attempt", String(exitCode));
+  }
+  assert.equal(actionOf(1, "failure", true), "count_attempt", "only a kill is the crew's own stop");
+  assert.equal(actionOf(2, "failure", true), "fatal");
+});
+
+test("a missing, broken or too large result file is never a success", (t) => {
+  const folder = tempFolder(t, "result");
+  const file = join(folder, "result.json");
+  assert.equal(readResultFile(file), undefined);
+  assert.equal(judgeRun(readTirionResult(0, readResultFile(file)), { crewStopped: false }).action, "count_attempt");
+  writeFileSync(file, "{\"exit_code\": 0, \"exit_classif");
+  assert.equal(readTirionResult(0, readResultFile(file)).exitCode, 1);
+  writeFileSync(file, resultText(0, "success"));
+  assert.equal(readTirionResult(0, readResultFile(file)).exitCode, 0);
+  assert.equal(readTirionResult(0, file).exitCode, 1, "a path is not the file's text");
+  writeFileSync(file, " ".repeat(MAX_RESULT_BYTES) + resultText(0, "success"));
+  assert.equal(readResultFile(file), undefined);
 });
 
 test("a result file only counts as success when it agrees with the exit code", () => {

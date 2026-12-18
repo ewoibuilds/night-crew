@@ -28,7 +28,7 @@ export function assertNothingRepeated(night: TestNight): void {
   }
 }
 
-export function assertFirstAttempt(night: TestNight, issueKey: string, status: "killed" | "running"): void {
+export function assertFirstAttempt(night: TestNight, issueKey: string, status: "killed" | "stopped" | "running"): void {
   const statuses = night.withStore((store) =>
     store.jobs
       .all()

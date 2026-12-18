@@ -15,7 +15,12 @@ function reportOf(night: TestNight): string {
   return readFileSync(join(night.folders.runs, date, "morning-report.md"), "utf8");
 }
 
-function endBuilderWith(night: TestNight, exitCodes: readonly number[], touch = false): string[] {
+function endBuilderWith(
+  night: TestNight,
+  exitCodes: readonly number[],
+  touch = false,
+  ending: Pick<TirionResult, "classification" | "finalText"> = { classification: "unknown", finalText: "" },
+): string[] {
   const calls: string[] = [];
   const real: Builder = night.adapters.builder;
   const fix: Builder["fix"] = async (context, brief): Promise<TirionResult> => {
@@ -23,7 +28,7 @@ function endBuilderWith(night: TestNight, exitCodes: readonly number[], touch = 
     calls.push(context.attemptId);
     if (exitCode === 0) return real.fix(context, brief);
     if (touch) appendFileSync(join(context.worktree, "library/module_1.py"), "half = 1\n");
-    return { exitCode, classification: "unknown", sessionId: "", tokens: 10, finalText: "" };
+    return { exitCode, sessionId: "", tokens: 10, ...ending };
   };
   night.adapters = { ...night.adapters, builder: { fix } };
   return calls;
@@ -157,6 +162,32 @@ for (const exitCode of [2, 3]) {
     assert.match(reportOf(night), new RegExp(`exit code ${exitCode}`));
   });
 }
+
+test("a Tirion permission failure stops the night as fatal with its reason, and uses one attempt only", async (t) => {
+  const night = TestNight.with(t, { 1: {}, 2: {} });
+  const calls = endBuilderWith(night, [1, 1, 1, 1], false, { classification: "permission_fail", finalText: "asked to run a command" });
+  assert.equal(await night.run(), "fatal");
+  assert.equal(calls.length, 1);
+  const stop = night.events("crew.stop").at(-1);
+  assert.match(JSON.stringify(stop?.data), /permission_fail\): asked to run a command/);
+  assert.deepEqual(night.jobs().map(({ issue, attempts }) => [issue, attempts]), [["AZ-1", 1], ["AZ-2", 0]]);
+});
+
+test("Tirion's budget cap parks the job, keeps its attempts and starts no new Fixer run tonight", async (t) => {
+  const night = TestNight.with(t, { 1: {}, 2: {} });
+  const calls = endBuilderWith(night, [1], false, { classification: "budget_cap", finalText: "" });
+  assert.equal(await night.run(), "window_closed");
+  assert.equal(calls.length, 1, "no Fixer run after the cap");
+  assert.deepEqual(night.jobs(), [
+    { issue: "AZ-1", state: "PARKED", park: "fixer_budget_cap", attempts: 1 },
+    { issue: "AZ-2", state: "PLANNED", park: null, attempts: 0 },
+  ]);
+  const statuses = night.withStore((store) => store.jobs.all().flatMap(({ key }) => store.attempts.ofJob(key).map(({ status }) => status)));
+  assert.deepEqual(statuses, ["stopped"]);
+  const [reached] = night.events("limit.reached");
+  assert.equal(reached?.data?.["held_by"], "Tirion's budget cap");
+  assert.match(reportOf(night), /Limits used up: Fixer runs at \d\d:\d\d EAT \(Tirion's budget cap\)\./);
+});
 
 test("a lost connection is tried once more when nothing was changed", async (t) => {
   const night = TestNight.with(t, { 1: {} });

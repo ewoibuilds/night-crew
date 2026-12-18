@@ -78,7 +78,9 @@ export async function pullThePlug(t: TestContext, point: KillPoint, signal: Plug
   check.assertEnds(night, ends({ state: quarantine ? "QUARANTINED" : "MERGED", park: null, attempts }));
   check.assertOneOfEverything(night);
   check.assertNothingRepeated(night);
-  check.assertFirstAttempt(night, "AZ-1", fixerWasKilled ? "killed" : "running");
+  // A Fixer the crew stopped itself, after SIGHUP, uses no attempt. One that a kill or a crash ended does.
+  const interrupted = signal === "SIGHUP" && !quarantine ? "stopped" : "killed";
+  check.assertFirstAttempt(night, "AZ-1", fixerWasKilled ? interrupted : "running");
   check.assertLogIsWhole(night);
   check.assertRestarts(night, quarantine ? 3 : 1);
   check.assertResumedAt(night, point.resumesAt[signal]);

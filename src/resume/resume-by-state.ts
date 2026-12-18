@@ -2,6 +2,7 @@ import { NoAnswerError } from "../adapters/ask.js";
 import { discardUnstarted } from "../agents/supervisor.js";
 import { candidateIsUnchanged } from "../agents/verifier.js";
 import { isActive } from "../domain/states.js";
+import { isAttemptOver } from "../store/attempts.js";
 import { failedAttempt, passed } from "../domain/step-result.js";
 import { asJobStep, canContinueWith } from "../domain/steps.js";
 import { JobRun } from "../omega/job-run.js";
@@ -37,7 +38,7 @@ function checkpointProblem({ store }: CrewServices, job: Job): string | undefine
   if (saved === undefined) return "there is no checkpoint";
   const next = asJobStep(saved.nextStep);
   const status = job.attemptId === null ? undefined : store.attempts.get(job.attemptId)?.status;
-  const over = status === "failed" || status === "killed";
+  const over = status !== undefined && isAttemptOver(status);
   if (next === undefined || !canContinueWith(job.state, next, over)) return `the checkpoint continues with ${saved.nextStep}`;
   try {
     JSON.parse(saved.body);
@@ -47,13 +48,21 @@ function checkpointProblem({ store }: CrewServices, job: Job): string | undefine
   }
 }
 
-/** The attempt counts as used. Its diff is only kept as evidence. */
-async function killAttempt(services: CrewServices, run: JobRun): Promise<void> {
+/**
+ * After a crash the attempt counts as used. After a stop the crew made itself it does not, because the crew ended the
+ * Fixer, not the Fixer's own work. Its diff is only kept as evidence.
+ */
+async function interruptAttempt(services: CrewServices, run: JobRun, crashed: boolean): Promise<void> {
   const { attempt, job } = run;
   const { patch } = await services.adapters.worktrees.diff(attempt.worktree, attempt.baseSha).catch(() => ({ patch: "" }));
   services.store.attempts.keepDiff(attempt.id, limitText(services.mask(patch), MAX_EVIDENCE_BYTES));
-  const note = `attempt ${attempt.number} was interrupted and counts as used`;
-  const result = passed(note, { attempt: { id: attempt.id, status: "killed", detail: "the crew was interrupted" } });
+  const result = crashed
+    ? passed(`attempt ${attempt.number} was interrupted and counts as used`, {
+        attempt: { id: attempt.id, status: "killed", detail: "the crew was interrupted" },
+      })
+    : passed(`attempt ${attempt.number} was stopped by the crew and does not count as used`, {
+        attempt: { id: attempt.id, status: "stopped", detail: "the crew stopped" },
+      });
   await saveUpdate(services, { job, actor: "supervisor", result });
 }
 
@@ -97,7 +106,7 @@ async function resumeJob(services: CrewServices, found: Job, crashed: boolean): 
   }
   const run = new JobRun(services, job);
   if (job.state === "FIXING") {
-    if (!run.attemptIsOver) await killAttempt(services, run);
+    if (!run.attemptIsOver) await interruptAttempt(services, run, crashed);
   } else if (job.state === "GATE_OK" || job.state === "PR_OPEN") {
     await recheckGate(services, run);
   } else {

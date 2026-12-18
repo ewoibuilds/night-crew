@@ -157,7 +157,12 @@ class Report {
       if (!seen.has(limit)) seen.set(limit, line);
     }
     if (seen.size === 0) return "Limits used up: none.";
-    const named = [...seen].map(([limit, { data }]) => `all ${plain(data?.["max"])} ${plain(LIMIT_NAMES[limit] ?? limit)} at ${this.time(data?.["at"])}`);
+    const named = [...seen].map(([limit, { data }]) => {
+      const name = plain(LIMIT_NAMES[limit] ?? limit);
+      const heldBy = data?.["held_by"];
+      if (heldBy !== undefined) return `${name} at ${this.time(data?.["at"])} (${plain(heldBy)})`;
+      return `all ${plain(data?.["max"])} ${name} at ${this.time(data?.["at"])}`;
+    });
     return `Limits used up: ${named.join(", ")}.`;
   }
 

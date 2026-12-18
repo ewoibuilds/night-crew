@@ -30,7 +30,7 @@ function historyText(history: readonly AttemptHistory[]): string {
   if (last === undefined) return "This is the first attempt.";
   const source = history.findLast(({ findings }) => findings.length > 0);
   const lines =
-    last.attempt.status === "killed"
+    last.attempt.status === "killed" || last.attempt.status === "stopped"
       ? [`Attempt ${last.attempt.number} was interrupted before any check ran.`]
       : [`Attempt ${last.attempt.number} failed.`];
   if (source === undefined) return [...lines, "There are no findings from earlier attempts."].join("\n");

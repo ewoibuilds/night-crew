@@ -3,7 +3,8 @@ import { appendFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { CredentialError } from "../../src/adapters/ask.js";
-import type { CodeHost } from "../../src/adapters/types.js";
+import type { Builder, CodeHost } from "../../src/adapters/types.js";
+import { StopControl } from "../../src/process/stop-control.js";
 import { branchName } from "../../src/domain/job-key.js";
 import { judgeBranch, judgeFoundPullRequest, judgeMerged } from "../../src/omega/side-effects.js";
 import { REVIEWER_MODEL } from "../fakes/adapters.js";
@@ -11,6 +12,7 @@ import { gateKey } from "../fakes/world.js";
 import { assertNothingRepeated, assertOneOfEverything } from "../harness/assertions.js";
 import { assertParked, candidateOf, crash } from "../support/crash.js";
 import { TestNight } from "../support/night.js";
+import { waitUntil } from "../support/wait.js";
 
 const OTHER = "f".repeat(40);
 const MERGED = ["MERGED", null];
@@ -98,6 +100,43 @@ test("a candidate that changed while the crew was down goes back to the Fixer", 
   await night.run();
   assert.deepEqual(firstEnd(night), MERGED);
   assert.equal(night.jobs()[0]?.attempts, 2);
+});
+
+const attemptStatuses = (night: TestNight): string[] =>
+  night.withStore((store) => store.jobs.all().flatMap(({ key }) => store.attempts.ofJob(key).map(({ status }) => status)));
+
+/** A Fixer that the crew's own stop ends, as a real one ends with 143 when the crew stops its process. */
+function stopTheCrewInTheFixer(night: TestNight, stop: StopControl): void {
+  const { builder } = night.adapters;
+  let calls = 0;
+  const fix: Builder["fix"] = async (context, brief) => {
+    calls += 1;
+    if (calls > 1) return builder.fix(context, brief);
+    stop.ask({ reason: "operator_stop", note: "the test stops the crew" }, 0);
+    await waitUntil("the crew cancels its commands", () => stop.cancel.aborted);
+    return { exitCode: 143, classification: "cancelled", sessionId: "", tokens: null, finalText: "" };
+  };
+  night.adapters = { ...night.adapters, builder: { fix } };
+}
+
+test("a Fixer run the crew stopped itself is no used attempt", async (t) => {
+  const night = TestNight.with(t, { 1: { exitCodes: [0] } });
+  const stop = new StopControl();
+  stopTheCrewInTheFixer(night, stop);
+  assert.equal(await night.run({ stop }), "operator_stop");
+  assert.equal(await night.run(), "window_closed");
+  assert.deepEqual(attemptStatuses(night), ["stopped", "running"]);
+  assert.deepEqual(firstEnd(night), MERGED);
+  const briefs = night.world.calls("fixer");
+  assert.equal(briefs.length, 1, "only the second run reached the fake Tirion");
+});
+
+test("a Fixer run that a crash interrupted is a used attempt", async (t) => {
+  const night = TestNight.with(t, { 1: { exitCodes: [1, 1, 0] } });
+  await crash(night, "state:FIXING");
+  assert.equal(await night.run(), "window_closed");
+  assert.deepEqual(attemptStatuses(night), ["killed", "failed", "failed"]);
+  assert.deepEqual(firstEnd(night), ["PARKED", "attempts_exhausted"]);
 });
 
 test("a stored verdict for the same commit is used again", async (t) => {

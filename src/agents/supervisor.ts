@@ -5,7 +5,7 @@ import { settleAttempt } from "../omega/attempt-commands.js";
 import type { JobRun } from "../omega/job-run.js";
 import { askAdapter, timeOf, type CrewServices } from "../omega/services.js";
 import { settle, sideEffect } from "../omega/side-effects.js";
-import { MAX_ATTEMPTS, type Attempt } from "../store/attempts.js";
+import { MAX_ATTEMPTS, usesAnAttempt, type Attempt } from "../store/attempts.js";
 import type { Job } from "../store/jobs.js";
 import { safePath } from "../util/safe-path.js";
 
@@ -76,7 +76,7 @@ export async function beginAttempt(run: JobRun): Promise<StepResult> {
 export async function decide(run: JobRun): Promise<StepResult> {
   const { attempt, job, services } = run;
   if (!run.attemptIsOver) return passed("every check passed");
-  const used = services.store.attempts.ofJob(job.key).filter(({ status }) => status !== "ready").length;
+  const used = services.store.attempts.ofJob(job.key).filter(({ status }) => usesAnAttempt(status)).length;
   if (used >= MAX_ATTEMPTS) return parked("attempts_exhausted", `all ${used} attempts failed, the last one because ${attempt.detail}`);
   return { ...passed(`attempt ${attempt.number} ended because ${attempt.detail}`), again: true };
 }

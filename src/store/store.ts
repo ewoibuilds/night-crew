@@ -7,6 +7,7 @@ import { FindingStore } from "./findings.js";
 import { IntentStore } from "./intents.js";
 import { JobStore } from "./jobs.js";
 import { NightCounts } from "./night-counts.js";
+import { NightHolds } from "./night-holds.js";
 import { Outbox } from "./outbox.js";
 import { ReviewStore } from "./reviews.js";
 import { RoundStore } from "./rounds.js";
@@ -29,6 +30,7 @@ export class CrewStore {
   readonly tokens: TokenStore;
   readonly counts: NightCounts;
   readonly slack: SlackMessageStore;
+  readonly holds: NightHolds;
 
   constructor(readonly db: Database) {
     this.jobs = new JobStore(db);
@@ -45,6 +47,7 @@ export class CrewStore {
     this.tokens = new TokenStore(db);
     this.counts = new NightCounts(db);
     this.slack = new SlackMessageStore(db);
+    this.holds = new NightHolds(db);
   }
 
   static open(file: string): CrewStore {

@@ -43,10 +43,14 @@ async function runOneJob(services: CrewServices, job: Job, unanswered: number): 
 /** Writes each used-up limit once per start, and returns whether any is used up. */
 function noticeLimits(services: CrewServices, noticed: Set<string>): boolean {
   const used = usedUpLimits(services);
-  for (const { limit, count, max, at } of used.filter(({ limit }) => !noticed.has(limit))) {
+  for (const { limit, count, max, at, heldBy } of used.filter(({ limit }) => !noticed.has(limit))) {
     noticed.add(limit);
-    const result = `all ${max} ${LIMIT_NAMES[limit]} are used, no new job starts tonight`;
-    services.journal.write({ agent: "supervisor", event: "limit.reached", result, data: { limit, count, max, at } });
+    const result =
+      heldBy === undefined
+        ? `all ${max} ${LIMIT_NAMES[limit]} are used, no new job starts tonight`
+        : `${heldBy} holds the ${LIMIT_NAMES[limit]}, no new job starts tonight`;
+    const data = { limit, count, max, at, ...(heldBy === undefined ? {} : { held_by: heldBy }) };
+    services.journal.write({ agent: "supervisor", event: "limit.reached", result, data });
   }
   return used.length > 0;
 }

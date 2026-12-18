@@ -1,4 +1,4 @@
-export const SCHEMA_VERSION = 3;
+export const SCHEMA_VERSION = 4;
 
 /** The tables of version 1. A new database gets them and then every migration, so it is the same as a migrated one. */
 export const SCHEMA = `
@@ -185,5 +185,14 @@ CREATE TABLE slack_tries (
   at TEXT NOT NULL
 ) STRICT;
 CREATE INDEX slack_tries_at ON slack_tries (at);
+`,
+  4: `
+CREATE TABLE night_holds (
+  run_id TEXT NOT NULL REFERENCES runs (run_id),
+  what TEXT NOT NULL CHECK (what IN ('fixerRuns')),
+  at TEXT NOT NULL,
+  note TEXT NOT NULL,
+  PRIMARY KEY (run_id, what)
+) STRICT;
 `,
 };

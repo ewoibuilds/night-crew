@@ -1,7 +1,7 @@
-import { crewAction, type TirionResult } from "../adapters/tirion-result.js";
+import { judgeRun, type RunJudgement, type TirionResult } from "../adapters/tirion-result.js";
 import type { WorktreeState } from "../adapters/types.js";
 import { pullRequestTitle } from "../domain/job-key.js";
-import { failedAttempt, passed, skipped, type StepResult } from "../domain/step-result.js";
+import { failedAttempt, parked, passed, skipped, type StepResult } from "../domain/step-result.js";
 import { FatalError } from "../domain/stop-reasons.js";
 import type { JobRun } from "../omega/job-run.js";
 import type { TokenSpend } from "../store/tokens.js";
@@ -26,6 +26,9 @@ interface BuilderRuns {
   readonly spend: readonly TokenSpend[];
 }
 
+const judge = ({ services }: JobRun, result: TirionResult): RunJudgement =>
+  judgeRun(result, { crewStopped: services.stop.cancel.aborted });
+
 /** A lost connection is tried once more, but only when the first call left the worktree as it was. */
 async function callBuilder(run: JobRun): Promise<BuilderRuns> {
   const { builder, worktrees } = run.services.adapters;
@@ -35,7 +38,7 @@ async function callBuilder(run: JobRun): Promise<BuilderRuns> {
     runs.map(({ tokens }) => ({ role: "fixer", attemptId: run.attempt.id, tokens }));
   const before = await worktrees.inspect(context.worktree);
   const first = await builder.fix(context, brief);
-  if (crewAction(first.exitCode) !== "retry_once") return { result: first, spend: spendOf([first]) };
+  if (judge(run, first).action !== "retry_once") return { result: first, spend: spendOf([first]) };
   if (!sameState(before, await worktrees.inspect(context.worktree))) return { result: first, spend: spendOf([first]) };
   const second = await builder.fix(context, brief);
   return { result: second, spend: spendOf([first, second]) };
@@ -47,13 +50,19 @@ export async function fix(run: JobRun): Promise<StepResult> {
   const { worktrees } = services.adapters;
   const { result, spend } = await callBuilder(run);
   services.stop.cancel.throwIfAborted();
-  const data = { attempt: attempt.number, session: result.sessionId, exit: result.exitCode };
-  const action = crewAction(result.exitCode);
-  if (action === "fatal") throw new FatalError(`The Fixer command is wrong: Tirion ended with exit code ${result.exitCode}.`);
-  if (action !== "continue") {
-    const note = `the Fixer ended with exit code ${result.exitCode} (${result.classification})`;
-    return failedAttempt(attempt.id, note, [], { data, spend });
+  const data = { attempt: attempt.number, session: result.sessionId, exit: result.exitCode, classification: result.classification };
+  const { action, reason } = judge(run, result);
+  if (action === "fatal") throw new FatalError(`The Fixer cannot run: ${services.mask(reason)}.`);
+  if (action === "hold_fixer_runs") {
+    const note = `the Fixer was held: ${reason}; no new Fixer run starts tonight`;
+    return parked("fixer_budget_cap", note, {
+      attempt: { id: attempt.id, status: "stopped", detail: "Tirion's budget cap was reached" },
+      hold: { what: "fixerRuns", note: reason },
+      data,
+      spend,
+    });
   }
+  if (action !== "continue") return failedAttempt(attempt.id, `the Fixer ended with ${reason}`, [], { data, spend });
   const { files } = await worktrees.diff(attempt.worktree, attempt.baseSha);
   if (files.length === 0) {
     return failedAttempt(attempt.id, "the Fixer changed nothing", [{ source: "guards", text: "nothing was changed" }], { data, spend });
