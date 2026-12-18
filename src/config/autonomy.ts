@@ -43,6 +43,15 @@ export function kindOf(file: string): ChangeKind {
   return "other";
 }
 
+/** The kind and mode the Planner saved on a job. A job planned before they were saved gets them from its file and the table. */
+export function autonomyOfJob(
+  job: { readonly file: string; readonly changeKind: ChangeKind | null; readonly autonomyMode: AutonomyMode | null },
+  table: AutonomyTable,
+): { readonly kind: ChangeKind; readonly mode: AutonomyMode } {
+  const kind = job.changeKind ?? kindOf(job.file);
+  return { kind, mode: job.autonomyMode ?? table[kind] };
+}
+
 export const isChangeKind = (value: unknown): value is ChangeKind => (CHANGE_KINDS as readonly unknown[]).includes(value);
 
 export const isAutonomyMode = (value: unknown): value is AutonomyMode => (AUTONOMY_MODES as readonly unknown[]).includes(value);

@@ -1,7 +1,9 @@
 import { once } from "node:events";
 import { isFlag, isText, orMissing } from "../adapters/ask.js";
 import { createAttemptId } from "../domain/attempt-id.js";
-import { parked, passed, skipped, type StepResult } from "../domain/step-result.js";
+import { autonomyOfJob } from "../config/autonomy.js";
+import { held, parked, passed, skipped, type StepResult } from "../domain/step-result.js";
+import { HOLD_MERGES_NOTE, holdMergesIsOn } from "../process/hold-merges.js";
 import { settleAttempt } from "../omega/attempt-commands.js";
 import type { JobRun } from "../omega/job-run.js";
 import { usedUpLimits } from "../omega/rounds.js";
@@ -136,14 +138,32 @@ const updatesOf = ({ services, job }: JobRun): number =>
   services.store.intents.ofJob(job.key, "update_branch").filter(({ result }) => result !== null && !result.startsWith("refused")).length;
 
 /**
+ * Why the job must not merge now, or undefined when it may. A pr-only job is held by its policy. Otherwise the merge
+ * switch is read again, so a switch turned on during the night holds the next merge.
+ */
+export function whyHeld({ services, job }: Pick<JobRun, "services" | "job">): StepResult | undefined {
+  const { kind, mode } = autonomyOfJob(job, services.autonomy);
+  const data = { kind, mode };
+  const words = mode === "pr-only" ? "pr-only" : "skipped by policy";
+  if (mode !== "automerge") return held("policy", `held for a person by policy: ${kind} changes are ${words}`, { data });
+  if (holdMergesIsOn(services.folders.state)) return held("switch", HOLD_MERGES_NOTE, { data });
+  return undefined;
+}
+
+/**
  * Before the merge, the branch must hold the head of main. When main moved since the head was tested, GitHub merges
  * main into the branch, only while the branch is still at the tested head. The new head is then tested again.
+ *
+ * A job that must not merge is held here, before any update of its branch. An update that already started is finished
+ * first, and the merge reads the switch again.
  */
 export async function update(run: JobRun): Promise<StepResult> {
   const { services, job } = run;
   const { codeHost } = services.adapters;
-  const main = await askAdapter(services, { what: "the head of main", call: () => codeHost.mainHead(), accept: isText });
   const started = services.store.intents.find(job.key, "update_branch", run.candidateSha);
+  const hold = started === undefined ? whyHeld(run) : undefined;
+  if (hold !== undefined) return hold;
+  const main = await askAdapter(services, { what: "the head of main", call: () => codeHost.mainHead(), accept: isText });
   if (started === undefined && main === run.baseSha) {
     return passed("the branch is based on the head of main", { data: { update: false, main_sha: main } });
   }
@@ -157,10 +177,15 @@ export async function update(run: JobRun): Promise<StepResult> {
 /**
  * Merges only the tested head. When GitHub answers that the head or main moved, nothing is merged and the job goes
  * back to `update`, which updates the branch again or parks the job.
+ *
+ * The switch is read again just before the merge. A merge intent saved before a crash is still settled, because the
+ * merge may already have happened; only a merge that has not started is held, so a held job never uses the merge cap.
  */
 export async function merge(run: JobRun): Promise<StepResult> {
-  const { services, prNumber } = run;
+  const { services, prNumber, job } = run;
   const testedSha = run.candidateSha;
+  const hold = services.store.intents.find(job.key, "merge", testedSha) === undefined ? whyHeld(run) : undefined;
+  if (hold !== undefined) return { ...hold, data: { ...hold.data, tested_sha: testedSha } };
   const settled = await settle(run, sideEffect(run, "merge"));
   if ("refused" in settled) {
     const { reason, note } = settled.refused;

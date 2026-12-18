@@ -30,6 +30,8 @@ const RESUME_AFTER_STATE: Readonly<Record<JobState, KillPoint["resumesAt"]>> = {
   // A stale branch is updated before the merge check.
   PR_OPEN: same("update"),
   MERGED: same("lease"),
+  // The held job's pull request stays open, and the next planned job starts.
+  HELD_FOR_PERSON: same("lease"),
   PARKED: same("round_end"),
   QUARANTINED: same("lease"),
 };

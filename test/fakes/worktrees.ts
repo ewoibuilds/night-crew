@@ -6,10 +6,13 @@ import { BEFORE_THE_NIGHT, type FakeWorld, type Files } from "./world.js";
 
 const HEAD = ".fake-head";
 
-function readFiles(folder: string): Files {
+/** The Python files of a worktree, and every other file its base commit tracks. Caches the checks leave are not files of the commit. */
+function readFiles(folder: string, tracked: Files): Files {
   const names = readdirSync(folder, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile());
   const paths = names.map((entry) => join(entry.parentPath, entry.name).slice(folder.length + 1));
-  const wanted = paths.filter((path) => path !== HEAD && path.endsWith(".py")).sort((a, b) => a.localeCompare(b, "en"));
+  const wanted = paths
+    .filter((path) => path !== HEAD && (path.endsWith(".py") || Object.hasOwn(tracked, path)))
+    .sort((a, b) => a.localeCompare(b, "en"));
   return Object.fromEntries(wanted.map((path) => [path, readFileSync(join(folder, path), "utf8")]));
 }
 
@@ -52,18 +55,20 @@ export class FakeWorktrees implements Worktrees {
 
   async inspect(worktree: string): Promise<WorktreeState | undefined> {
     if (!existsSync(join(worktree, HEAD))) return undefined;
-    return { headSha: this.head(worktree), contentHash: sha256(JSON.stringify(readFiles(worktree))) };
+    const headSha = this.head(worktree);
+    return { headSha, contentHash: sha256(JSON.stringify(readFiles(worktree, this.world.files(headSha)))) };
   }
 
   async diff(worktree: string, baseSha: string): Promise<WorktreeDiff> {
     const before = this.world.files(baseSha);
-    const after = readFiles(worktree);
+    const after = readFiles(worktree, before);
     const files = [...new Set([...Object.keys(before), ...Object.keys(after)])].filter((file) => before[file] !== after[file]);
     return { files, patch: files.map((file) => patchOf(file, before[file] ?? "", after[file] ?? "")).join("\n") };
   }
 
   async commit(worktree: string): Promise<string> {
-    const sha = this.world.addCommit(readFiles(worktree), [this.head(worktree)]);
+    const head = this.head(worktree);
+    const sha = this.world.addCommit(readFiles(worktree, this.world.files(head)), [head]);
     writeFileSync(join(worktree, HEAD), sha);
     return sha;
   }

@@ -13,6 +13,7 @@ export const JOB_STATES = [
   "GATE_OK",
   "PR_OPEN",
   "MERGED",
+  "HELD_FOR_PERSON",
   "PARKED",
   "SUPERSEDED",
   "QUARANTINED",
@@ -20,7 +21,11 @@ export const JOB_STATES = [
 
 export type JobState = (typeof JOB_STATES)[number];
 
-const TERMINAL: ReadonlySet<JobState> = new Set<JobState>(["SKIPPED", "MERGED", "PARKED", "SUPERSEDED", "QUARANTINED"]);
+/**
+ * A job HELD_FOR_PERSON has an open pull request that a person decides on, by the autonomy policy or the merge switch.
+ * The crew never touches it again: it is neither a failure nor a warning.
+ */
+const TERMINAL: ReadonlySet<JobState> = new Set<JobState>(["SKIPPED", "MERGED", "HELD_FOR_PERSON", "PARKED", "SUPERSEDED", "QUARANTINED"]);
 const WAITING: ReadonlySet<JobState> = new Set<JobState>(["DISCOVERED", "PLANNED"]);
 
 export const isTerminal = (state: JobState): boolean => TERMINAL.has(state);
