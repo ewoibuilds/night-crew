@@ -118,6 +118,19 @@ test("inspect covers untracked and ignored files, and a folder that is no worktr
   assert.equal(await worktrees.inspect(join(root, "plain")), undefined);
 });
 
+test("cloneProblem passes a clean clone with its own identity, and names a change or a missing identity", async (t) => {
+  const { fake, clone, worktrees } = await setUp(t);
+  assert.equal(await worktrees.cloneProblem(), undefined);
+  const next = await newOnMain(fake, "next");
+  assert.equal(await worktrees.fetchMain(), next);
+
+  writeFileSync(join(clone, "stray.txt"), "left behind\n");
+  assert.match(String(await worktrees.cloneProblem()), /^the clone has changes of its own: \?\? stray\.txt$/);
+  rmSync(join(clone, "stray.txt"));
+  await git(clone, "config", "--unset", "user.email");
+  assert.equal(await worktrees.cloneProblem(), "the clone's own config has no user.email, so no commit identity");
+});
+
 test("mainFileHash reads the fork's main after a fetch", async (t) => {
   const { fake, worktrees } = await setUp(t);
   await newOnMain(fake, "next");

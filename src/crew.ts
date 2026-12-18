@@ -43,7 +43,8 @@ export interface CrewOptions {
   readonly hooks?: CrewHooks;
   readonly processes?: ProcessLayer;
   readonly stop?: StopControl;
-  readonly preflight?: () => string[];
+  /** Each problem it returns names its check. Any problem stops the night before it starts, as `preflight_failed`. */
+  readonly preflight?: () => string[] | Promise<string[]>;
   /** Sends critical messages and reports to Slack beside the crew. Without it, nothing is sent. */
   readonly slack?: NotifierOptions["slack"];
 }
@@ -139,10 +140,10 @@ async function recordVortex({ adapters, journal }: CrewServices): Promise<void> 
   journal.write({ agent: "supervisor", event: "preflight.vortex", result });
 }
 
-async function work(opened: OpenedCrew, preflight: () => string[]): Promise<StopRequest> {
+async function work(opened: OpenedCrew, preflight: () => string[] | Promise<string[]>): Promise<StopRequest> {
   const { services, last, inCrashLoop } = opened;
   if (inCrashLoop) return { reason: "crash_loop", note: `${CRASH_LOOP} crashes in a row without a new checkpoint` };
-  const problems = preflight();
+  const problems = await preflight();
   if (problems.length > 0) return { reason: "preflight_failed", note: problems.join("; ") };
   await recordVortex(services);
   await resumeCrew(services, last);

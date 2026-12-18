@@ -159,8 +159,24 @@ export class GitWorktrees implements Worktrees, CheckSource {
     }
   }
 
+  /**
+   * Why the clone cannot be the base of a night, or undefined when it can: it must have no change of its own, and its
+   * own config must name the identity that commits use.
+   */
+  async cloneProblem(): Promise<string | undefined> {
+    const { clone } = this.options;
+    const status = (await this.ok(clone, "status", ["status", "--porcelain", "--untracked-files=normal"])).toString("utf8").trim();
+    if (status !== "") return `the clone has changes of its own: ${limitText(status, 256)}`;
+    const missing: string[] = [];
+    for (const key of ["user.name", "user.email"]) {
+      const found = await this.run(clone, ["config", "--local", "--get", key]);
+      if (found.code !== 0 || found.stdout.toString("utf8").trim() === "") missing.push(key);
+    }
+    return missing.length === 0 ? undefined : `the clone's own config has no ${missing.join(" and ")}, so no commit identity`;
+  }
+
   /** Fetches the fork's main into MAIN_REF and returns its commit. The token is only in this git's environment. */
-  private async fetchMain(): Promise<string> {
+  async fetchMain(): Promise<string> {
     const { remote, token, mainBranch, clone, mask } = this.options;
     const { url, config, env } = gitRemoteInvocation(remote, token);
     const refspec = `+refs/heads/${mainBranch}:${MAIN_REF}`;

@@ -2,6 +2,7 @@ import { accessSync, constants, statSync, type Stats } from "node:fs";
 import { isAbsolute } from "node:path";
 import { ROUTES, type RouteName } from "../notify/routes.js";
 import type { Webhooks } from "../notify/slack.js";
+import { HOST_SETTINGS } from "./host.js";
 
 /** The git program the crew runs when NIGHTCREW_GIT is not set. Git is never looked up through PATH. */
 export const DEFAULT_GIT = "/usr/bin/git";
@@ -20,8 +21,8 @@ interface Rule {
   readonly check?: (value: string) => string | undefined;
 }
 
-/** An absolute path to an existing regular file that this process may run. */
-function executableProblem(path: string): string | undefined {
+/** An absolute path to an existing regular file that this process may run. Returns the reason, never the path. */
+export function executableProblem(path: string): string | undefined {
   if (!isAbsolute(path)) return "must be an absolute path";
   let found: Stats | undefined;
   try {
@@ -49,7 +50,15 @@ const webhook = (route: RouteName): Rule => ({
   secret: true,
 });
 
-/** The names are those of .env.example. */
+/** A host path from `config/host.ts`. Left out, its default is used; set, it must be absolute. */
+const hostPath = (name: string): Rule => ({
+  name,
+  required: false,
+  minLength: 1,
+  secret: false,
+  check: (value) => (isAbsolute(value) ? undefined : "must be an absolute path"),
+});
+/** The names are those of .env.example, and the optional host paths, which it leaves out. */
 const RULES: readonly Rule[] = [
   plainSetting("NIGHTCREW_SONAR_URL", /^https:\/\/\S+$/),
   plainSetting("NIGHTCREW_SONAR_ORG", /^\S+$/),
@@ -60,6 +69,7 @@ const RULES: readonly Rule[] = [
   plainSetting("NIGHTCREW_MAIN_BRANCH", /^[\w][\w./-]*$/),
   { name: "NIGHTCREW_GIT", required: false, minLength: 1, secret: false, fallback: DEFAULT_GIT, check: executableProblem },
   ...(Object.keys(ROUTES) as RouteName[]).map(webhook),
+  ...Object.values(HOST_SETTINGS).map(hostPath),
 ];
 
 /** Must be set, because nothing stands in for them. */
