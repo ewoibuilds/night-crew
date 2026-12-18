@@ -3,7 +3,7 @@ import { dirname, join } from "node:path";
 import type { HostPaths } from "../config/host.js";
 import { REVIEWER_TIRION_LIMITS, type TirionLimits } from "../config/limits.js";
 import { REVIEWER_MODEL, type ReviewerModel } from "../config/models.js";
-import { buildReviewBrief, readReviewAnswer, REVIEW_SCHEMA } from "../agents/reviewer-brief.js";
+import { buildReviewBrief, MAX_REVIEW_DIFF_BYTES, readReviewAnswer, REVIEW_SCHEMA, reviewDiffBytes } from "../agents/reviewer-brief.js";
 import { FatalError } from "../domain/stop-reasons.js";
 import { reviewerArgs } from "./tirion-command.js";
 import { runTirion } from "./tirion-process.js";
@@ -35,9 +35,13 @@ export class TirionReviewer implements Reviewer {
 
   async review(context: AttemptContext, commits: { readonly baseSha: string; readonly candidateSha: string }): Promise<ReviewOutcome> {
     const { host, resultFolder, schemaFile, worktrees, model = REVIEWER_MODEL, limits = REVIEWER_TIRION_LIMITS } = this.options;
+    const { files, patch } = await worktrees.diff(context.worktree, commits.baseSha);
+    const bytes = reviewDiffBytes(patch);
+    if (bytes > MAX_REVIEW_DIFF_BYTES) {
+      return { outcome: "undecided", reasons: [`the diff is ${bytes} bytes, over the Reviewer's limit of ${MAX_REVIEW_DIFF_BYTES}`], tokens: null };
+    }
     mkdirSync(dirname(schemaFile), { recursive: true, mode: 0o700 });
     writeFileSync(schemaFile, `${JSON.stringify(REVIEW_SCHEMA, null, 2)}\n`);
-    const { files, patch } = await worktrees.diff(context.worktree, commits.baseSha);
     const brief = buildReviewBrief({ jobKey: context.jobKey, ...commits, files, patch });
     const run = (this.runs.get(context.attemptId) ?? 0) + 1;
     this.runs.set(context.attemptId, run);

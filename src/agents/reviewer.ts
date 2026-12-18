@@ -3,6 +3,7 @@ import { failedAttempt, parked, passed, skipped, type StepResult } from "../doma
 import type { JobRun } from "../omega/job-run.js";
 import type { ReviewVerdict } from "../store/reviews.js";
 import type { TokenSpend } from "../store/tokens.js";
+import { MAX_REVIEW_DIFF_BYTES, reviewDiffBytes } from "./reviewer-brief.js";
 import { candidateIsUnchanged } from "./verifier.js";
 
 const OUTCOMES: ReadonlySet<unknown> = new Set(["approved", "refused", "undecided"]);
@@ -20,6 +21,8 @@ const isOutcome = (answer: Partial<ReviewOutcome> | undefined): answer is Review
 /**
  * The worktree's content hash is read before and after the review. A review that changed it failed, whatever its
  * verdict. Only an approval or a refusal is stored; an undecided review parks the job and is asked again next time.
+ * A diff too large for the Reviewer to see whole parks the job as undecided, and no Reviewer starts. A stop of the
+ * crew during the review decides nothing: the review is asked again after the restart.
  */
 export async function review(run: JobRun): Promise<StepResult> {
   const { services } = run;
@@ -32,8 +35,14 @@ export async function review(run: JobRun): Promise<StepResult> {
   if (stored !== undefined) return { ...toResult(run, stored, "the stored verdict for this commit still holds"), spend: [] };
 
   const context = run.context("reviewer", "review");
+  const bytes = reviewDiffBytes((await worktrees.diff(context.worktree, baseSha)).patch);
+  if (bytes > MAX_REVIEW_DIFF_BYTES) {
+    const note = `the diff is ${bytes} bytes, over the Reviewer's limit of ${MAX_REVIEW_DIFF_BYTES}`;
+    return parked("review_undecided", note, { spend: [] });
+  }
   const before = await worktrees.inspect(context.worktree);
   const answer = await reviewer.review(context, { baseSha, candidateSha: sha });
+  services.stop.cancel.throwIfAborted();
   const after = await worktrees.inspect(context.worktree);
   const spend: TokenSpend[] = [{ role: "reviewer", attemptId: run.attempt.id, tokens: answer?.tokens ?? null }];
   const changed = before === undefined || before.contentHash !== after?.contentHash || before.headSha !== after.headSha;

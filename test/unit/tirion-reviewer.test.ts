@@ -3,13 +3,15 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { TirionReviewer } from "../../src/adapters/tirion-reviewer.js";
-import type { WorktreeDiff } from "../../src/adapters/types.js";
-import { buildReviewBrief, REVIEW_SCHEMA } from "../../src/agents/reviewer-brief.js";
+import type { Reviewer, WorktreeDiff } from "../../src/adapters/types.js";
+import { buildReviewBrief, MAX_REVIEW_DIFF_BYTES, REVIEW_SCHEMA } from "../../src/agents/reviewer-brief.js";
 import { REVIEWER_TIRION_LIMITS } from "../../src/config/limits.js";
 import { REVIEWER_MODEL } from "../../src/config/models.js";
 import { FatalError } from "../../src/domain/stop-reasons.js";
+import { StopControl } from "../../src/process/stop-control.js";
 import { TestNight } from "../support/night.js";
 import { stubTirion, tirionResult, type StubTirion } from "../support/stub-tirion.js";
+import { waitUntil } from "../support/wait.js";
 
 const COMMITS = { baseSha: "a".repeat(40), candidateSha: "b".repeat(40) };
 const PATCH = "--- a/library/core.py\n+++ b/library/core.py\n@@ -1,1 +1,1 @@\n-x = 1\n+y = 1";
@@ -129,5 +131,73 @@ test("an undecided review parks the job, opens no pull request and is not stored
   await night.run();
   assert.deepEqual(night.jobs().map(({ state, park }) => [state, park]), [["PARKED", "review_undecided"]]);
   assert.equal(night.world.state.pullRequests.length, 0);
-  assert.equal(night.withStore((store) => store.db.prepare("SELECT COUNT(*) AS n FROM reviews").get()?.["n"]), 0);
+  assert.equal(storedReviews(night), 0);
+});
+
+const storedReviews = (night: TestNight): unknown =>
+  night.withStore((store) => store.db.prepare("SELECT COUNT(*) AS n FROM reviews").get()?.["n"]);
+
+/** Pads every diff to `bytes` in all with a line outside any hunk, which the guards do not count as changed. */
+function diffOfSize(night: TestNight, bytes: number): void {
+  const { worktrees } = night.adapters;
+  const diff = worktrees.diff.bind(worktrees);
+  worktrees.diff = async (worktree, baseSha) => {
+    const { files, patch } = await diff(worktree, baseSha);
+    return { files, patch: `${patch}\n${"x".repeat(bytes - Buffer.byteLength(patch) - 1)}` };
+  };
+}
+
+test("a diff over the Reviewer's limit parks the job as undecided without starting the Reviewer", async (t) => {
+  const night = TestNight.with(t, { 1: {} });
+  const stub = realReviewerIn(t, night);
+  stub.next(0, answered({ verdict: "APPROVE", reasons: [] }));
+  diffOfSize(night, MAX_REVIEW_DIFF_BYTES + 1);
+  await night.run();
+  assert.deepEqual(night.jobs().map(({ state, park }) => [state, park]), [["PARKED", "review_undecided"]]);
+  assert.equal(stub.ran(), false, "no Reviewer was started");
+  assert.equal(night.world.state.pullRequests.length, 0);
+  assert.equal(storedReviews(night), 0);
+});
+
+test("a diff of exactly the Reviewer's limit is still reviewed", async (t) => {
+  const night = TestNight.with(t, { 1: {} });
+  const stub = realReviewerIn(t, night);
+  stub.next(0, answered({ verdict: "APPROVE", reasons: [] }));
+  diffOfSize(night, MAX_REVIEW_DIFF_BYTES);
+  await night.run();
+  assert.equal(stub.ran(), true);
+  assert.equal(Buffer.byteLength(JSON.parse(`"${/"patch": "((?:[^"\\]|\\.)*)"/.exec(stub.stdin())?.[1] ?? ""}"`) as string), MAX_REVIEW_DIFF_BYTES);
+  assert.deepEqual(night.jobs().map(({ state, park }) => [state, park]), [["MERGED", null]]);
+});
+
+test("the Reviewer alone refuses a diff over its limit without starting Tirion", async (t) => {
+  const stub = stubTirion(t);
+  stub.next(0, answered({ verdict: "APPROVE", reasons: [] }));
+  const patch = `${PATCH}\n${"x".repeat(MAX_REVIEW_DIFF_BYTES)}`;
+  const answer = await reviewerFor(stub, { files: ["library/core.py"], patch }).review(stub.context("reviewer"), COMMITS);
+  assert.deepEqual([answer.outcome, answer.tokens], ["undecided", null]);
+  assert.match(answer.reasons.join(" "), /over the Reviewer's limit of 65536/);
+  assert.equal(stub.ran(), false);
+  assert.throws(() => buildReviewBrief({ jobKey: "AZ-1.key", ...COMMITS, files: ["library/core.py"], patch }), /over the Reviewer's limit/);
+});
+
+test("a crew stop during a review does not park the job, and the review is asked again", async (t) => {
+  const night = TestNight.with(t, { 1: {} });
+  const stop = new StopControl();
+  const { reviewer } = night.adapters;
+  let calls = 0;
+  const review: Reviewer["review"] = async (context, commits) => {
+    calls += 1;
+    if (calls > 1) return reviewer.review(context, commits);
+    stop.ask({ reason: "operator_stop", note: "the test stops the crew" }, 0);
+    await waitUntil("the crew cancels its commands", () => stop.cancel.aborted);
+    return { outcome: "undecided", reasons: ["the Reviewer ended with exit code 143 (cancelled)"], tokens: null };
+  };
+  night.adapters = { ...night.adapters, reviewer: { model: reviewer.model, promptVersion: reviewer.promptVersion, review } };
+  assert.equal(await night.run({ stop }), "operator_stop");
+  assert.deepEqual(night.jobs().map(({ state, park }) => [state, park]), [["REVIEWING", null]]);
+  assert.equal(storedReviews(night), 0);
+  assert.equal(await night.run(), "window_closed");
+  assert.deepEqual(night.jobs().map(({ state, park }) => [state, park]), [["MERGED", null]]);
+  assert.equal(calls, 2);
 });
