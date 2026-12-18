@@ -1,7 +1,7 @@
 #!/usr/bin/env -S node --disable-warning=ExperimentalWarning
 import { resolve } from "node:path";
 import { runWatchdog } from "./agents/watchdog.js";
-import { checkConfig } from "./config/env.js";
+import { checkConfig, slackWebhooks } from "./config/env.js";
 import { DEFAULT_LIMITS } from "./config/limits.js";
 import { disableTelemetry } from "./config/telemetry.js";
 import { stateFiles } from "./crew.js";
@@ -53,7 +53,7 @@ async function watchdog(): Promise<number> {
   const files = stateFiles(STATE_FOLDER);
   const outcome = await runWatchdog(
     {
-      files: { heartbeat: files.heartbeat, lock: files.lock, spell: safePath(STATE_FOLDER, "watchdog.json"), runsFolder: RUNS_FOLDER },
+      files: { heartbeat: files.heartbeat, lock: files.lock, spell: safePath(STATE_FOLDER, "watchdog.json"), runsFolder: RUNS_FOLDER, database: files.database },
       clock: systemClock,
       bootId: readBootId(),
       table: linuxProcTable,
@@ -62,6 +62,7 @@ async function watchdog(): Promise<number> {
       mask: createMask(checkConfig(process.env).secrets),
       heartbeatMs: DEFAULT_LIMITS.heartbeatMs,
       journal: (line) => process.stderr.write(`${line}\n`),
+      slack: { webhooks: slackWebhooks(process.env) },
     },
     process.argv[3] === "--down" ? "down" : "timer",
   );

@@ -3,6 +3,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { RESTART_GRACE_MS, runWatchdog, type WatchdogMode, type WatchdogOptions } from "../../src/agents/watchdog.js";
+import { stateFiles } from "../../src/crew.js";
 import type { Beat } from "../../src/process/heartbeat.js";
 import { InstanceLock } from "../../src/process/lock.js";
 import { nightToResume } from "../../src/process/night-open.js";
@@ -11,9 +12,11 @@ import { createMask } from "../../src/runlog/mask.js";
 import { RunLog } from "../../src/runlog/writer.js";
 import { CrewStore } from "../../src/store/store.js";
 import { writeFileAtomic } from "../../src/util/atomic-file.js";
+import { FakeSlack } from "../fakes/slack-server.js";
 import { ManualClock } from "../support/clock.js";
 import { FakeProcesses } from "../support/fake-processes.js";
 import { tempFolder } from "../support/files.js";
+import { TestNight } from "../support/night.js";
 
 const BOOT = "boot-1";
 const CREW = { pid: 700, startTime: "start-700", bootId: BOOT };
@@ -147,6 +150,7 @@ test("--down never kills, and writes the journal line, the incident, the crew.do
   assert.deepEqual([down.action, down.exitCode], ["crew_down", 0]);
   assert.deepEqual(processes.signals, [], "the heartbeat's process is alive, and still not killed");
   assert.match(journal.at(-1) ?? "", /^CRITICAL Night Crew is down: the crew unit failed and systemd will not restart it/);
+  assert.match(journal.at(-1) ?? "", /Slack: not saved, there is no crew database\.$/);
   assert.equal(incidents().length, 1);
   assert.equal(readEvents(files.runsFolder).at(-1)?.event, "crew.down");
   assert.ok(existsSync(join(files.runsFolder, DATE, "morning-report.md")));
@@ -155,6 +159,54 @@ test("--down never kills, and writes the journal line, the incident, the crew.do
   assert.equal(again.action, "already_down");
   assert.equal(incidents().length, 1, "one record per spell");
   assert.equal((await watch()).action, "already_down", "the timer does not write it a second time either");
+});
+
+/** A Watchdog beside a test night that has run once, with the night's own clock and Slack. */
+async function besideNight(t: TestContext, mode: "ok" | "fail") {
+  const night = TestNight.with(t, { 1: {} });
+  assert.equal(await night.run(), "window_closed");
+  const slack = await FakeSlack.start(t, mode);
+  const journal: string[] = [];
+  const state = stateFiles(night.folders.state);
+  const options: WatchdogOptions = {
+    files: { heartbeat: state.heartbeat, lock: state.lock, spell: join(night.folders.state, "watchdog.json"), runsFolder: night.folders.runs, database: state.database },
+    clock: night.adapters.clock,
+    bootId: BOOT,
+    table: new FakeProcesses([]).table,
+    self: { pid: 500, startTime: "start-500", bootId: BOOT },
+    kill: () => assert.fail("--down never kills"),
+    mask: createMask([]),
+    heartbeatMs: HEARTBEAT_MS,
+    journal: (line) => journal.push(line),
+    slack: { webhooks: slack.webhooks(), allowPlainHttp: true, timeoutMs: 500 },
+  };
+  const downs = (): number => slack.received().filter(({ body }) => body.text === "<!here> Night Crew is down").length;
+  return { night, slack, journal, options, downs };
+}
+
+test("--down sends crew down to the critical route itself, once per spell", async (t) => {
+  const { night, slack, journal, options, downs } = await besideNight(t, "ok");
+  assert.equal((await runWatchdog(options, "down")).action, "crew_down");
+  assert.match(journal.at(-1) ?? "", /Slack: sent to critical\.$/);
+  assert.equal(downs(), 1);
+  assert.deepEqual(slack.received().map(({ route }) => route), ["critical"]);
+  assert.equal((await runWatchdog(options, "down")).action, "already_down");
+  await night.run({ slack: { webhooks: slack.webhooks(), allowPlainHttp: true, pollMs: 5 } });
+  assert.equal(downs(), 1, "the next crew start does not send it again");
+});
+
+test("when Slack is down, the Watchdog tries twice and the next crew start sends crew down exactly once", async (t) => {
+  const { night, slack, journal, options, downs } = await besideNight(t, "fail");
+  assert.equal((await runWatchdog(options, "down")).action, "crew_down");
+  assert.match(journal.at(-1) ?? "", /Slack: not sent \(.*answered 500.*\), so the next crew start sends it\.$/);
+  assert.ok(!(journal.at(-1) ?? "").includes("/services/"), "the webhook is never in the journal");
+  assert.equal(slack.http.requests.length, 2, "one send and one retry");
+  assert.equal(downs(), 0);
+  slack.mode = "ok";
+  await night.run({ slack: { webhooks: slack.webhooks(), allowPlainHttp: true, pollMs: 5 } });
+  assert.equal(downs(), 1);
+  await night.run({ slack: { webhooks: slack.webhooks(), allowPlainHttp: true, pollMs: 5 } });
+  assert.equal(downs(), 1, "and never twice");
 });
 
 test("--down with the lock held writes no log line, and says so", async (t) => {

@@ -1,4 +1,5 @@
 import { ROUTES, type RouteName } from "../notify/routes.js";
+import type { Webhooks } from "../notify/slack.js";
 
 interface Rule {
   readonly name: string;
@@ -69,6 +70,15 @@ export function checkConfig(env: NodeJS.ProcessEnv): ConfigCheck {
     secrets: values.filter(({ rule, value }) => rule.secret && value !== "").map(({ value }) => value),
     problems,
   };
+}
+
+/** The Slack webhooks that are set, by route. Checked by `checkConfig`; the Watchdog uses them without the rest. */
+export function slackWebhooks(env: NodeJS.ProcessEnv): Webhooks {
+  const set = (Object.keys(ROUTES) as RouteName[]).flatMap((route) => {
+    const value = env[ROUTES[route].variable]?.trim() ?? "";
+    return value === "" ? [] : [[route, value] as const];
+  });
+  return Object.fromEntries(set);
 }
 
 export const missingVariables = (env: NodeJS.ProcessEnv): string[] =>
