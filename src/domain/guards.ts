@@ -71,6 +71,9 @@ function changedLines(patch: string): ChangedLines {
   return { changed, readable };
 }
 
+/** The changed lines of a diff, as the guards count them. */
+export const changedLineCount = (patch: string): number => changedLines(patch).changed.length;
+
 /** Returns what is wrong with a diff. An empty list means it may go on to the tests. */
 export function checkDiff({ files, patch }: WorktreeDiff, { allowedFile, maxDiffLines, mask }: GuardRules): string[] {
   const { changed, readable } = changedLines(patch);

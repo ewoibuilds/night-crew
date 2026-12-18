@@ -1,0 +1,159 @@
+import type { BehaviourVerdict } from "../adapters/types.js";
+import type { AutonomyMode, ChangeKind } from "../config/autonomy.js";
+import { hidePaths } from "../notify/blocks.js";
+import { mergeSwitchWords } from "../process/hold-merges.js";
+import { plain } from "../report/plain.js";
+import type { Mask } from "../runlog/mask.js";
+import { limitText } from "../util/limit-text.js";
+
+/** The decision card is the pull request body. GitHub shows it whole; it stays well under its limit. */
+export const MAX_CARD_CHARS = 3_000;
+
+const MAX_CELL_BYTES = 120;
+const MAX_CHECK_ROWS = 12;
+
+export const NOT_RECORDED = "not recorded";
+
+const RULE = /^[A-Za-z0-9:_-]{1,40}$/;
+const ISSUE = /^[A-Za-z0-9_:-]{1,60}$/;
+const FILE = /^[A-Za-z0-9._/-]{1,200}$/;
+const KEY = /^[A-Za-z0-9._-]{1,200}$/;
+const SHA = /^[0-9a-f]{7,64}$/;
+const NAME = /^[A-Za-z0-9._-]{1,40}$/;
+
+/** The facts the crew recorded for one attempt. A fact it could not find is undefined, and its row says so. */
+export interface CardFacts {
+  readonly issueKey: string;
+  readonly rule: string;
+  readonly file: string;
+  /** The file the job was planned for. The card names a file only when it is this one. */
+  readonly jobFile: string;
+  readonly jobKey: string;
+  /** The commit the pull request is opened with. */
+  readonly headSha: string;
+  readonly attempt?: { readonly number: number; readonly of: number };
+  /** Changed lines of the diff the guards passed. */
+  readonly guards?: { readonly diffLines: number | undefined };
+  /** The checks the Verifier ran, in order, with their time when it was recorded. */
+  readonly checks?: readonly { readonly name: string; readonly ms: number | undefined }[];
+  readonly behaviour: BehaviourVerdict | null;
+  /** The gate as read by the gate step, and the commit it was read on. */
+  readonly gate?: { readonly status: string; readonly sha: string };
+  readonly review?: { readonly approved: boolean; readonly model: string; readonly promptVersion: string; readonly reasons: number };
+  readonly kind: ChangeKind;
+  readonly mode: AutonomyMode;
+  /** The merge switch as read when the card was built. */
+  readonly holdMerges: boolean;
+}
+
+export const AUTOMERGE_CLOSING =
+  "Merges only if every floor above passed, every expected check on this commit has completed after the pull request opened, and the branch is up to date with main (updated and retested when it was not).";
+
+export const SWITCH_CLOSING = "Held for a person: merges are switched off for this night.";
+
+export const policyClosing = (kind: ChangeKind): string => `Held for a person by policy: ${kind} changes are pr-only.`;
+
+/** A value that does not match its pattern is replaced by the job id, never printed raw. */
+const checked = (value: string, pattern: RegExp, jobId: string): string => (pattern.test(value) ? value : jobId);
+
+const safeKey = (key: string): string => (KEY.test(key) ? key : "unknown");
+
+function safeFile(facts: CardFacts, jobId: string): string {
+  const { file, jobFile } = facts;
+  const parts = file.split("/");
+  const fits = file === jobFile && FILE.test(file) && !file.startsWith("/") && !parts.includes("..") && !parts.includes("");
+  return fits ? file.replaceAll("`", "") : jobId;
+}
+
+const shortSha = (sha: string): string => (SHA.test(sha) ? sha.slice(0, 7) : NOT_RECORDED);
+
+const seconds = (ms: number | undefined): string =>
+  ms === undefined || !Number.isFinite(ms) || ms < 0 ? `time ${NOT_RECORDED}` : `${(ms / 1000).toFixed(1)} s`;
+
+const lineCount = (count: number | undefined): string =>
+  count === undefined || !Number.isInteger(count) || count < 0 ? `line count ${NOT_RECORDED}` : `${count} ${count === 1 ? "line" : "lines"}`;
+
+type Row = readonly [floor: string, result: string, detail: string];
+
+function behaviourRow(verdict: BehaviourVerdict | null): Row {
+  if (verdict === "held") return ["Behaviour proof", "held", "the same inputs gave the same results"];
+  if (verdict === "broken") return ["Behaviour proof", "broken", "the same inputs gave different results"];
+  if (verdict === "not_covered") return ["Behaviour proof", "warning", "not covered; reported, not a floor today"];
+  return ["Behaviour proof", "warning", "not run; reported, not a floor today"];
+}
+
+/** Escapes a recorded value for the table. The crew's own words are not passed through it. */
+type Value = (value: string) => string;
+
+function checkRows(checks: CardFacts["checks"], v: Value): Row[] {
+  if (checks === undefined || checks.length === 0) return [["Checks", NOT_RECORDED, "the verify facts of this attempt were not found"]];
+  const shown = checks.slice(0, MAX_CHECK_ROWS);
+  const rows: Row[] = shown.map(({ name, ms }, index) => [`Check ${NAME.test(name) ? v(name) : `${index + 1}`}`, "passed", seconds(ms)]);
+  if (checks.length > shown.length) rows.push(["Checks", "passed", `${checks.length - shown.length} more checks passed`]);
+  return rows;
+}
+
+function gateRow(gate: CardFacts["gate"], headSha: string, v: Value): Row {
+  if (gate === undefined || gate.sha !== headSha) return ["SonarQube gate", NOT_RECORDED, "the gate reading of this commit was not found"];
+  return ["SonarQube gate", gate.status === "OK" ? "passed" : "not passed", `${v(gate.status)}, read on ${shortSha(gate.sha)}`];
+}
+
+function reviewerRow(review: CardFacts["review"], v: Value): Row {
+  if (review === undefined) return ["Reviewer", NOT_RECORDED, "the review of this commit was not found"];
+  const who = `model ${v(review.model)}, prompt ${v(review.promptVersion)}`;
+  if (review.approved) return ["Reviewer", "passed", `no objection; ${who}`];
+  const reasons = `${review.reasons} ${review.reasons === 1 ? "reason" : "reasons"}`;
+  return ["Reviewer", "refused", `refused (${reasons}, in the findings); ${who}`];
+}
+
+function rowsOf(facts: CardFacts, v: Value): Row[] {
+  const guards: Row =
+    facts.guards === undefined
+      ? ["Guards", NOT_RECORDED, "the verify facts of this attempt were not found"]
+      : ["Guards", "passed", `one file changed, ${lineCount(facts.guards.diffLines)}, no suppression`];
+  return [
+    guards,
+    ...checkRows(facts.checks, v),
+    behaviourRow(facts.behaviour),
+    gateRow(facts.gate, facts.headSha, v),
+    reviewerRow(facts.review, v),
+    ["Autonomy policy", facts.mode, `${facts.kind} changes`],
+    ["Merge switch", mergeSwitchWords(facts.holdMerges), `state/HOLD_MERGES ${facts.holdMerges ? "present" : "absent"}`],
+  ];
+}
+
+export function closingLine({ mode, kind, holdMerges }: Pick<CardFacts, "mode" | "kind" | "holdMerges">): string {
+  if (mode !== "automerge") return policyClosing(kind);
+  return holdMerges ? SWITCH_CLOSING : AUTOMERGE_CLOSING;
+}
+
+function firstLine(facts: CardFacts, mask: Mask): string {
+  const jobId = safeKey(facts.jobKey);
+  // A value that fails its pattern is shown as the job id, in code, as the crew made it.
+  const shown = (value: string, pattern: RegExp): string =>
+    checked(value, pattern, "") === "" ? `\`${jobId}\`` : plain(hidePaths(mask(value)));
+  const issue = shown(facts.issueKey, ISSUE);
+  const rule = shown(facts.rule, RULE);
+  return `Fixes SonarQube issue ${issue} (${rule}) in \`${mask(safeFile(facts, jobId))}\`.`;
+}
+
+function footer(facts: CardFacts): string {
+  const attempt = facts.attempt === undefined ? `Attempt ${NOT_RECORDED}.` : `Attempt ${facts.attempt.number} of ${facts.attempt.of}.`;
+  return `${attempt} Job key: \`${safeKey(facts.jobKey)}\``;
+}
+
+/** The card when its facts could not be read: the first line, a note and the footer. */
+export function minimalCard(facts: CardFacts, mask: Mask): string {
+  return [firstLine(facts, mask), "", "The facts of this decision were not recorded.", "", closingLine(facts), "", footer(facts)].join("\n");
+}
+
+/**
+ * The pull request body: the issue, one row per floor in the order the crew checked them, a closing line and a footer.
+ * Only the crew's own words carry Markdown. Every value is masked, has its local paths hidden, is escaped and cut.
+ */
+export function pullRequestBody(facts: CardFacts, mask: Mask): string {
+  const value = (text: string): string => plain(limitText(hidePaths(mask(text)), MAX_CELL_BYTES));
+  const table = ["| Floor | Result | Detail |", "|---|---|---|", ...rowsOf(facts, value).map((row) => `| ${row.join(" | ")} |`)];
+  const body = [firstLine(facts, mask), "", ...table, "", closingLine(facts), "", footer(facts)].join("\n");
+  return [...body].length <= MAX_CARD_CHARS ? body : minimalCard(facts, mask);
+}
