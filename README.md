@@ -5,10 +5,11 @@ SonarQube issues of a fork of an open-source Python library, picks the safe ones
 headless to fix. Nothing merges until the tests, the SonarQube quality gate and the crew's own guards pass. A Morning
 Report says what happened, including what went wrong.
 
-**This version holds the durable core and the real services.** The state machine, checkpoints, lock, run log, agents
-and resume are complete. The adapters for SonarQube Cloud, GitHub and Slack are built and tested against local fakes,
-and `night-crew probe` checks them against the live services. The real Tirion adapter and the wiring are not part of it
-yet, so the `run` command checks its configuration and then says that it cannot start.
+**This version runs real nights.** The state machine, checkpoints, lock, run log, agents and resume are complete. The
+adapters for SonarQube Cloud, GitHub, Slack, Tirion, the checks in a bubblewrap sandbox and git worktrees are built
+and tested against local fakes, and `night-crew probe` checks the services against the live ones. `run` checks the
+host in a preflight and starts the night; `run --dry-run` does the same and stops before the first push. The Breaker
+is not built yet: it reports that it did not run, and never claims a proof.
 
 ## What it does
 
@@ -103,7 +104,8 @@ Secrets come only from environment variables. `.env.example` lists every name wi
 | `node dist/src/main.js watchdog --down` | Writes the crew-down record once the crew unit has failed for good, and sends it to Slack. It never kills |
 | `node dist/src/main.js probe` | Reads the live services and prints one `OK` or `FAILED` line per check (see below). Only the owner runs it |
 | `node dist/src/main.js night-open` | Exits 0 only when a reboot should continue an interrupted night |
-| `node dist/src/main.js run` | Checks the configuration. It does not start the crew in this version |
+| `node dist/src/main.js run` | Checks the configuration and the host (see the preflight below), then starts the night with the real services |
+| `node dist/src/main.js run --dry-run` | The same night in folders of its own, stopped before the first push. Nothing reaches the fork or Slack |
 
 Create the file `state/STOP` to stop a running crew after its current step. Ctrl+C and closing the terminal do the same,
 with a limit of 60 seconds for the step.
@@ -173,6 +175,67 @@ services is masked and escaped, so it cannot mention or link anyone, and local p
 - a `git push --dry-run` with the push's own helper and config, from a throwaway repository to an unused name, which
   needs push rights and sends nothing
 - one `probe` message to the `report` route
+
+## A real night
+
+**Host paths.** The crew finds what it uses on the run host by these defaults. Each can be moved with an optional
+setting in the env file, which must then be an absolute path. They are left out of `.env.example`.
+
+| Path | Default | Setting |
+|---|---|---|
+| The crew's folder | `~/night-crew` | `NIGHTCREW_CREW_DIR` |
+| The clone of the fork | `~/arrow` | `NIGHTCREW_ARROW_DIR` |
+| Programs (`tirion`, `claude`, `uv`, `gitleaks`) | `~/.local/bin` | `NIGHTCREW_BIN_DIR` |
+| Tirion | `~/.local/bin/tirion` | `NIGHTCREW_TIRION` |
+| gitleaks | `~/.local/bin/gitleaks` | `NIGHTCREW_GITLEAKS` |
+| The venvs `py310`, `py314` and `verify` | `~/venvs` | `NIGHTCREW_VENVS_DIR` |
+| uv's Python builds | `~/.local/share/uv/python` | `NIGHTCREW_UV_PYTHON_DIR` |
+| Tirion's settings | `~/.tirion` | `NIGHTCREW_TIRION_HOME` |
+
+The venvs are made before the night from a lockfile with hashes. Nothing is installed during a night.
+
+**Preflight.** Before any job, `run` checks the host. Each failure is printed as `<check>: <reason>`, the night stops
+as `preflight_failed`, and the exit code is 2. Every check runs, so one start names every problem.
+
+| Check | What must hold |
+|---|---|
+| `machine` | Linux, Node 22.18 or later, 512 MiB of free disk, 256 MiB of available memory |
+| `limits` | The night window and every per-night limit are above 0 |
+| `worktrees` | The worktree folder is not the home folder and does not hold it or the program folder |
+| `programs` | `tirion`, git, gitleaks, `scripts/sandbox.sh` and `/usr/bin/bwrap` exist and may be run |
+| `venvs` | Each venv has its python (and `verify` has ruff, Bandit and griffe), and each python links into uv's Python builds |
+| `reboot` | No reboot is pending (`/var/run/reboot-required`) |
+| `clock` | `timedatectl` says the clock is synced by NTP |
+| `sandbox` | Each venv's python runs inside the sandbox. This is the smoke run of the real sandbox |
+| `tirion` | `tirion providers show <profile> --json` says each provider profile the crew uses is configured |
+| `github` | The head of the fork's main can be read |
+| `clone` | The clone has no change of its own, its own config names `user.name` and `user.email`, and a fetch of main gives the head GitHub names |
+| `sonarqube` | The gate of main can be read |
+
+A Slack that cannot be reached only gives a warning on stderr: the outbox keeps every message until it can.
+A kill switch present at the start is not a preflight problem: the crew stops as `operator_stop`, as at any other time.
+
+**Tirion.** The Fixer is one headless Tirion session in the attempt worktree, with the brief on stdin. The Reviewer is a
+read-only one with the diff in its brief as data. A diff over 64 KiB is not reviewed and parks the job as
+`review_undecided`. A child gets only `PATH`, `HOME`, `LANG`, `TIRION_HOME` and its attempt id, never a token.
+
+**The checks.** The Verifier runs them cheapest first, and the first failure ends the run: ruff, Bandit (no new
+finding against the base commit), the public API of `arrow` (griffe), gitleaks, then pytest on Python 3.10 and 3.14.
+Each runs in `scripts/sandbox.sh`: bubblewrap with no network, a read-only system, a blank home, and from the host only
+the worktree, a temp folder at `/tmp` and the venv and uv folders read-only. The environment holds only `HOME`,
+`PATH=/usr/bin:/bin`, `LANG`, `TMPDIR` and the values the crew passes, plus `PWD`, which bubblewrap sets to the
+worktree. The script refuses a wrong call with exit 125 before anything starts, and so a path that, after its links are
+resolved, is the home folder or holds it, holds `~/.config/night-crew`, or lies inside it. A refused check stops the
+night as `fatal`.
+
+**The Breaker.** Until it is built, it says that it did not run. A pull request without a behaviour proof says
+"No behaviour proof" in its body.
+
+**Dry run.** `run --dry-run` keeps its state, log and worktrees in `state/dry-run`, `runs/dry-run` and
+`worktrees/dry-run`, and takes the real crew's lock, so the two never run together. It fixes, checks and reviews like a
+real night. At the first push it writes `dry_run.stopped` and stops as `operator_stop` with the note "dry run: stopped
+before the push". No intent is written, nothing is pushed, and nothing is sent to Slack. Started again, it goes on from
+the same place.
 
 ## Run it under systemd
 
@@ -244,9 +307,6 @@ below).
 
 **Limits.** `MemoryHigh=3G`, `MemoryMax=4G`, `MemorySwapMax=512M`, `TasksMax=1024`, `CPUWeight=20`, `IOWeight=20` and
 `Nice=10`. A Fixer killed for memory fails its attempt, and the crew goes on (`OOMPolicy=continue`).
-
-**In this version** `run` exits 2, because the real adapters do not exist yet. The unit therefore retries and then
-fails, and the crew-down record follows.
 
 **Follow-up.** `ProtectSystem=strict` with `ReadWritePaths=`, and `PrivateTmp=`, need user namespaces, which Ubuntu
 restricts for user units on this host. They need a system unit with `User=nightcrew`.
