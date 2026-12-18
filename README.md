@@ -144,14 +144,20 @@ GitHub's update of the pull request branch with `expected_head_sha` set to the t
 branch. The crew never rebases and never force-pushes. `retest` fetches the new head, requires it to be exactly a merge
 of main into the tested head, and runs the guards and the Verifier's checks on it in a fresh worktree. A failure parks
 the job as `retest_failed`, and a conflict with main as `conflict`. `merge_check` waits for the gate on that exact
-commit, then for the check runs: the names to wait for are the check-run names on main's head, read from GitHub. Each
-must have a completed run on the tested head, and every run on it, expected or not, must end with success, neutral or
-skipped, all within `gateTimeoutMs`. A failed, cancelled or timed-out check, one that never appears or never finishes,
-or a main head without check runs parks the job as `checks_not_ok`, naming the check. `merge` sends `sha` set to the
+commit, then for the check runs: the checks to wait for are the (app, name) pairs of the check runs on main's head, read
+from GitHub, so a run with the same name from another app never counts. Each must have a completed run on the tested
+head that started at or after the pull request opened, or, after an update, at or after the committer date of the head
+GitHub made. Both times are GitHub's, never the crew's clock. Every run on the tested head, expected or not, must end
+with success, neutral or skipped. When all of that holds, the crew waits `checksSettleMs` (30 seconds, at most until
+the deadline) and reads the list again; a run that appeared or changed meanwhile is waited for. GitHub creates a pull
+request's own runs a few seconds after it opens, so an earlier push run of the same check never lets a merge through on
+its own. All of this happens within `gateTimeoutMs`. A failed, cancelled or timed-out check, one that never appears,
+has no run started after the pull request opened or the branch was updated, or never finishes, or a main head without
+check runs parks the job as `checks_not_ok`, naming the check. `merge` sends `sha` set to the
 tested head. When GitHub answers that the head moved, or that the branch is not up to date, nothing is merged and the
 job goes back to `update`, at most three times. This works with "require branches to be up to date" on or off. Jobs
 merge one at a time, so the next job sees the new main. The run log records `tested_sha`, `merged_sha`, `updated`, the
-`checks` waited for and `checks_wait_ms`, and the Morning Report says "updated to the latest main and retested" and
+`checks` waited for as `app/name`, `checks_since` and `checks_wait_ms`, and the Morning Report says "updated to the latest main and retested" and
 which candidate was used.
 
 **Analysis runs on GitHub.** The SonarQube scanner is third-party code, so it never runs on this machine. The owner adds
@@ -285,6 +291,8 @@ the same place.
 ## Run it under systemd
 
 The units in `deploy/` are systemd user units of the dedicated `nightcrew` user. Nothing installs them for you.
+
+Deploy a new build only between nights: a checkpoint saved by an older build parks as workflow_changed.
 
 | Unit | What it does |
 |---|---|
