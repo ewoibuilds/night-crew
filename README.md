@@ -5,16 +5,18 @@ SonarQube issues of a fork of an open-source Python library, picks the safe ones
 headless to fix. Nothing merges until the tests, the SonarQube quality gate and the crew's own guards pass. A Morning
 Report says what happened, including what went wrong.
 
-**This version holds the durable core.** The state machine, checkpoints, lock, run log, agents and resume are complete
-and tested against fake services. The adapters for the real SonarQube, GitHub, Tirion and Slack are not part of it yet,
-so the `run` command checks its configuration and then says that it cannot start.
+**This version holds the durable core and the real services.** The state machine, checkpoints, lock, run log, agents
+and resume are complete. The adapters for SonarQube Cloud, GitHub and Slack are built and tested against local fakes,
+and `night-crew probe` checks them against the live services. The real Tirion adapter and the wiring are not part of it
+yet, so the `run` command checks its configuration and then says that it cannot start.
 
 ## What it does
 
 1. The **Scout** reads the open issues, and the **Planner** ranks them by safety and picks this round's jobs.
 2. For each job, the **Fixer** gets its own worktree and a narrow brief.
-3. The **Verifier** runs the guards and the tests, the **Breaker** compares behaviour, the Verifier reads the quality
-   gate for that exact commit, and the **Reviewer** can veto.
+3. The **Verifier** runs the guards and the tests, and the **Breaker** compares behaviour. The candidate is then pushed
+   to a branch of its own, the fork's workflow analyses it, the Verifier reads the quality gate for that exact commit,
+   and the **Reviewer** can veto.
 4. A failed check sends its findings to the next attempt. After three attempts the job is parked.
 5. Just before a merge, the pull request head, its gate and main are checked once more.
 6. The **Reporter** writes the Morning Report on every stop. The **Sentinel** checks invariants while the crew works,
@@ -77,6 +79,8 @@ token count is named, and its tokens are never guessed.
 - Merge without a gate that is exactly `OK` for the exact commit
 - Merge twice, or guess after a crash: a state it cannot explain is parked and reported as critical
 - Stop a process it cannot prove to be its own
+- Run the SonarQube scanner, or any hook of the target repository, on this machine
+- Follow an instruction found in text from SonarQube, GitHub or a test run
 
 ## Setup
 
@@ -96,7 +100,8 @@ Secrets come only from environment variables. `.env.example` lists every name wi
 | `node dist/src/main.js doctor` | Checks Node, the lock, free disk and available memory (`MemAvailable` in `/proc/meminfo`), and names missing variables |
 | `node dist/src/main.js verify-log` | Checks the hash chain of the run log in `runs/` and each file against its pin in `runs/manifest.json`. The crew pins every file when it closes the log, the newest included. After a crash, or while a crew runs, it says that the newest file is not pinned. That is a note, not a broken chain |
 | `node dist/src/main.js watchdog` | Checks the heartbeat. A stale one gets one restart per silent spell (see below) |
-| `node dist/src/main.js watchdog --down` | Writes the crew-down record once the crew unit has failed for good. It never kills |
+| `node dist/src/main.js watchdog --down` | Writes the crew-down record once the crew unit has failed for good, and sends it to Slack. It never kills |
+| `node dist/src/main.js probe` | Reads the live services and prints one `OK` or `FAILED` line per check (see below). Only the owner runs it |
 | `node dist/src/main.js night-open` | Exits 0 only when a reboot should continue an interrupted night |
 | `node dist/src/main.js run` | Checks the configuration. It does not start the crew in this version |
 
@@ -109,6 +114,63 @@ with a limit of 60 seconds for the step.
 | 2 | `preflight_failed`, or another crew is already running |
 | 3 | `circuit_open`, `crash_loop` |
 | 4 | `fatal` |
+
+## The real services
+
+The crew talks only to the configured hosts: the SonarQube URL, `api.github.com`, `github.com` for git, and
+`hooks.slack.com`. A redirect to another host is refused. Every request has a timeout and stops with the crew. A 5xx, a
+timeout or an answer in an unexpected shape is "no answer", never a no and never a guess. `Retry-After` and GitHub's rate
+limit headers make the crew wait. Tokens go only in an `Authorization` header, and answers are masked before they are
+logged.
+
+**Step order.** A job runs lease, worktree, begin_attempt, fix, fingerprint, verify, break, push, analyse, review,
+decide, gate, open_pr, merge_check and merge. Each attempt is pushed to its own branch, `nightcrew/<job key>/attempt-<n>`,
+which never takes another commit. The pull request uses the branch of the attempt that passed, and merges with a merge
+commit. After the merge the crew reads main's head from GitHub.
+
+**Analysis runs on GitHub.** The SonarQube scanner is third-party code, so it never runs on this machine. The owner adds
+a GitHub Actions workflow to the fork that analyses pushes to `master` and to `nightcrew/**`, and pull requests. It uses
+secretless analysis through GitHub OIDC, so no analysis token is stored anywhere, not in Actions secrets either. The
+`analyse` step only waits for the analysis of that commit on that branch. A reading counts only when the branch's newest
+analysis is of exactly that commit. `gateTimeoutMs` (15 minutes) now includes the time the workflow waits in the queue
+and runs.
+
+**GitHub token.** `NIGHTCREW_GITHUB_TOKEN` is a classic token with the `repo` scope only, because fine-grained tokens do
+not work for an outside collaborator. `repo` reaches every repository the account can reach, so give the account write
+access to the fork and nothing else. `git push` gets the token through a credential helper that reads
+`NIGHTCREW_GIT_TOKEN` from the environment of that one git process, so it is never on a command line. The push runs
+with `core.hooksPath=/dev/null`, so no hook of the target repository runs, never forces, and refuses a branch that holds
+another commit.
+
+**A refused credential.** A 401, or a 403 that is not a rate limit, from SonarQube, the GitHub API or git, is a
+configuration error. Waiting cannot fix a wrong or revoked token, so it is never retried and never parks a job: the night
+ends as `fatal`, with a critical Slack message.
+
+**Slack.** Two routes are active: `critical` (`SLACK_WEBHOOK_CRITICAL`, with `@here`) and `report`
+(`SLACK_WEBHOOK_REPORT`). The route table keeps errors, activity, cost and security for later; they are not required.
+
+| Route | Messages |
+|---|---|
+| `critical` | A BLOCKER or CRITICAL issue over the limits or not fixed, a broken invariant, a stop for `crash_loop`, `circuit_open` or `fatal`, safe mode (not built yet), crew down |
+| `report` | The hourly summary, the Morning Report's first sections at every stop, the probe message |
+
+Every other critical line is counted in the hourly summary and is in the Morning Report. Messages are saved in the
+SQLite outbox first and sent beside the crew, so a slow or failing Slack never stops or slows a job: the messages wait,
+retry after 30 s, 1, 2, 5 and then 15 minutes, and go out on the next start. At most 10 go out in any minute, and a
+message key is held back for 30 minutes. Messages use Block Kit without buttons and carry the run id. Text from the
+services is masked and escaped, so it cannot mention or link anyone, and local paths become `[path]`.
+
+**Crew down.** The Watchdog runs when the crew cannot, so it saves crew down in the outbox and sends that one message to
+`critical` itself, with a 5 second timeout and one retry. If that fails, the next crew start sends it, once.
+
+**Probe.** `night-crew probe` reads, prints, and changes nothing. It fails loudly unless every check passes:
+
+- the analysed commit and gate of main, the open issue count, and the head of the fork's main
+- `x-oauth-scopes` is exactly `repo`, the login from `GET /user`, and that login's role on the fork is exactly `write`
+- reading the fork's hooks and Actions secrets is refused
+- a `git push --dry-run` with the push's own helper and config, from a throwaway repository to an unused name, which
+  needs push rights and sends nothing
+- one `probe` message to the `report` route
 
 ## Run it under systemd
 
@@ -175,7 +237,8 @@ silent spell. Still silent 10 minutes after its one restart, the crew is down: t
 writes a critical line in the journal, an incident file in `runs/<date>/`, and, when the lock is free, a critical
 `crew.down` line in the run log and a new Morning Report. `night-crew-down.service` writes the same record when the unit
 has failed for good, unless the crew closed the night itself with `crash_loop`, `circuit_open` or `fatal`. Each spell
-gets one record. The crash-loop guard still applies on top. Slack alerts come with the service adapters.
+gets one record. The crash-loop guard still applies on top. The Watchdog also sends crew down to Slack itself (see
+below).
 
 **Limits.** `MemoryHigh=3G`, `MemoryMax=4G`, `MemorySwapMax=512M`, `TasksMax=1024`, `CPUWeight=20`, `IOWeight=20` and
 `Nice=10`. A Fixer killed for memory fails its attempt, and the crew goes on (`OOMPolicy=continue`).
@@ -239,7 +302,9 @@ The target is the fork of the Python library that the crew works on. Set it up l
 
 - **Quality profile:** Sonar's built-in Python profile "Sonar way comprehensive"
 - **Quality gate:** unchanged. The crew reads the gate and never edits it
-- **Token:** one that can only run analysis on that project
+- **Analysis:** in the fork's GitHub Actions workflow, with secretless analysis through GitHub OIDC. No analysis token is
+  stored anywhere, not in Actions secrets either
+- **Token:** the crew's `NIGHTCREW_SONAR_TOKEN` only reads issues, analyses and the gate
 
 ## Known limits
 
@@ -247,8 +312,12 @@ The target is the fork of the Python library that the crew works on. Set it up l
   the worktree cannot be found.
 - A process that uses a worktree without carrying the id, such as your editor, is left alone. The job is then parked as
   `orphan_alive`, so close editors and terminals in `worktrees/` while the crew works.
-- Main can still move in the moment between the last check and the merge. When the real GitHub adapter is added, set the
-  fork to require branches to be up to date before merging.
+- Main can still move in the moment between the last check and the merge. Set the fork to require branches to be up to
+  date before merging.
+- A push never forces, so it cannot say "create only" atomically. If someone else created a crew branch name between the
+  read and the push, a fast-forward is possible. The names are the crew's own.
+- A Slack message can repeat once, when the process dies between Slack's answer and saving the send. A webhook gives no
+  way to prevent that.
 
 ## AI tools used
 
