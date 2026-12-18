@@ -29,6 +29,9 @@ const LIMIT_NAMES: Readonly<Record<string, string>> = {
 /** Lines after which the crew waited, for pacing or for the window once a limit was used up. */
 const PACING = new Set(["round.wait", "limit.reached"]);
 
+/** Lines after which the crew waited for an outside service to answer the scout or plan. */
+const NO_ANSWER = "scout.wait";
+
 function duration(ms: number): string {
   const minutes = Math.round(ms / 60_000);
   if (minutes >= 60) return `${Math.floor(minutes / 60)} h ${String(minutes % 60).padStart(2, "0")} min`;
@@ -113,6 +116,7 @@ class Report {
     if (start === undefined || end === undefined || times.length < 2) return "Time: too little in the log to measure.";
     let pacing = 0;
     let idle = 0;
+    let noAnswer = 0;
     let down = 0;
     this.events.forEach(({ event, result, data }, index) => {
       const at = times[index] ?? start;
@@ -123,9 +127,16 @@ class Report {
       const length = Math.max(0, (Number.isNaN(until) ? next : Math.min(until, next)) - at);
       if (PACING.has(event)) pacing += length;
       if (event === "crew.idle") idle += length;
+      if (event === NO_ANSWER) noAnswer += length;
     });
-    const worked = Math.max(0, end - start - pacing - idle - down);
-    const parts = [`worked ${duration(worked)}`, `waited for pacing or a used-up limit ${duration(pacing)}`, `idle ${duration(idle)}`, `down ${duration(down)}`];
+    const worked = Math.max(0, end - start - pacing - idle - noAnswer - down);
+    const parts = [
+      `worked ${duration(worked)}`,
+      `waited for pacing or a used-up limit ${duration(pacing)}`,
+      `waited for SonarQube or GitHub to answer the scout or plan ${duration(noAnswer)}`,
+      `idle ${duration(idle)}`,
+      `down ${duration(down)}`,
+    ];
     return `Time: ${parts.join(", ")}.`;
   }
 

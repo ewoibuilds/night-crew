@@ -124,6 +124,7 @@ test("a night with merged and parked jobs gives the token numbers and is worth i
       jobLine("B", "00:20", "job.state", "PARKED(conflict)", { ...WHERE, state: "PARKED", park: "conflict" }),
       line("00:20", "round.start", "round 2", { round: 2 }),
       line("00:21", "sonar.count", "9 open", { when: "before", open: 9, round: 2 }),
+      line("00:22", "scout.wait", "no answer", { round: 2, what: "the open issues", try: 1, until: "2026-12-17T00:27:00.000Z" }),
       line("00:40", "sonar.count", "8 open", { when: "after", open: 8 }),
       line("00:40", "crew.stop", "window_closed"),
     ],
@@ -143,7 +144,7 @@ test("a night with merged and parked jobs gives the token numbers and is worth i
     "- Runs without a token count: none",
   ]);
   assert.match(report, /Rounds: 2\./);
-  assert.match(report, /Time: worked 32 min, waited for pacing or a used-up limit 8 min, idle 0 s, down 0 s\./);
+  assert.match(report, /Time: worked 27 min, waited for pacing or a used-up limit 8 min, waited for SonarQube or GitHub to answer the scout or plan 5 min, idle 0 s, down 0 s\./);
   assert.match(report, /Limits used up: none\./);
 });
 

@@ -26,8 +26,8 @@ leftover processes, asks the outside services what really happened, and goes on 
 ## A night in rounds
 
 A night is a series of rounds of scout, plan and jobs. When the jobs of a round have ended, the next round starts. The
-night ends when its window closes, when the operator stops it, when outside services keep failing, or on an error that
-cannot be explained. Running out of work or of a limit does not end it.
+night ends when its window closes, when the operator stops it, when three jobs in a row get no answer from an outside
+service, or on an error that cannot be explained. Running out of work or of a limit does not end it.
 
 - **One job per file in each round.** After a merge the file has changed, so the other issues in that file are planned
   in a later round, against the new file.
@@ -39,6 +39,9 @@ cannot be explained. Running out of work or of a limit does not end it.
   `ceil(limit * elapsed / window)`, at least 1. A new job starts only when every count is below its share. Otherwise the
   crew writes `round.wait` and waits for the next share.
 - **Nothing to do.** When a round finds no job, the crew writes `crew.idle` and scouts again after `idleRescanMs`.
+- **No answer for the scout or plan.** When SonarQube or GitHub gives no usable answer to the scout or the plan, the
+  crew writes `scout.wait` with the error and the next try, and tries the same round again after 1, 2, 4 and 8 minutes,
+  then every 15 minutes (`scoutRetryMs`), while the window is open. This never ends the night.
 - **Limits.** Once a limit is used up, no new job starts and the crew watches until the window closes. The stop note
   names every used-up limit and when it was reached. The counts come from the database, so a restart resets nothing.
   The window also counts from the start of the run in the database.
@@ -53,9 +56,11 @@ working while the crew waits. All of these live in `src/config/limits.ts`:
 | Pull requests per night | 10 |
 | Merges per night | 5 |
 | `idleRescanMs` | 30 minutes |
+| `scoutRetryMs` | 1, 2, 4, 8, then 15 minutes |
 | `maxWastedShare` | 0.5 |
 
-The Morning Report shows the number of rounds, the time spent working, waiting for pacing, idle and down, and which
+The Morning Report shows the number of rounds, the time spent working, waiting for pacing, waiting for SonarQube or
+GitHub to answer the scout or plan, idle and down, and which
 limits were used up. Its section "Tokens and value" gives the tokens of the Fixer and the Reviewer, the tokens per job
 outcome and per merged fix, SonarQube issues removed per 100,000 tokens, and a verdict. The night is "Worth it" when at
 least one fix merged and at most `maxWastedShare` of the tokens went to jobs that did not merge. A run that reports no

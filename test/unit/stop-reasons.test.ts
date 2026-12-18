@@ -107,14 +107,17 @@ test("three jobs in a row without a gate answer open the circuit", async (t) => 
   assert.deepEqual(night.jobs().map(({ park }) => park), ["gate_unavailable", "gate_unavailable", "gate_unavailable", null]);
 });
 
-test("an issue list that cannot be read stops the night", async (t) => {
+test("an issue list that never answers ends the night only when its window closes", async (t) => {
   const night = TestNight.with(t, { 1: {} });
   const openIssues = async (): Promise<never> => {
     throw new Error("503");
   };
   night.adapters = { ...night.adapters, issues: { ...night.adapters.issues, openIssues } };
-  assert.equal(await night.run(), "circuit_open");
-  assert.match(reportOf(night), /No usable answer about the open issues: 503/);
+  assert.equal(await night.run(), "window_closed");
+  const waits = night.events("scout.wait");
+  assert.ok(waits.length >= 5, `the scout kept trying: ${waits.length} waits`);
+  assert.match(String(waits[0]?.data?.["error"]), /No usable answer about the open issues: 503/);
+  assert.doesNotMatch(reportOf(night), /circuit_open/);
 });
 
 test("three crashes in a row without a checkpoint are a crash loop", async (t) => {

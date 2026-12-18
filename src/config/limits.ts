@@ -31,6 +31,8 @@ export interface CrewLimits {
   readonly adapterPauseMs: number;
   /** Jobs in a row that an outside service left without an answer, before the crew stops for the night. */
   readonly circuitBreaks: number;
+  /** Pauses before the scout and plan try again after an outside service gave no answer. The last one repeats. */
+  readonly scoutRetryMs: readonly number[];
   readonly heartbeatMs: number;
   readonly sentinelMs: number;
   readonly killSwitchPollMs: number;
@@ -55,6 +57,7 @@ export const DEFAULT_LIMITS: CrewLimits = {
   adapterTries: 3,
   adapterPauseMs: 2 * SECOND,
   circuitBreaks: 3,
+  scoutRetryMs: [1 * MINUTE, 2 * MINUTE, 4 * MINUTE, 8 * MINUTE, 15 * MINUTE],
   heartbeatMs: 5 * SECOND,
   sentinelMs: 30 * SECOND,
   killSwitchPollMs: SECOND,
