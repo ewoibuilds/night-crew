@@ -2,9 +2,13 @@ import assert from "node:assert/strict";
 import { appendFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
+import { CredentialError } from "../../src/adapters/ask.js";
 import type { CodeHost } from "../../src/adapters/types.js";
+import { branchName } from "../../src/domain/job-key.js";
 import { judgeBranch, judgeFoundPullRequest, judgeMerged } from "../../src/omega/side-effects.js";
 import { REVIEWER_MODEL } from "../fakes/adapters.js";
+import { gateKey } from "../fakes/world.js";
+import { assertNothingRepeated, assertOneOfEverything } from "../harness/assertions.js";
 import { assertParked, candidateOf, crash } from "../support/crash.js";
 import { TestNight } from "../support/night.js";
 
@@ -39,7 +43,7 @@ test("a merge intent is done only when our commit was merged", () => {
 test("another commit on the remote branch parks the job as a conflict", async (t) => {
   const night = TestNight.with(t, { 1: {} });
   await crash(night, "intent:push");
-  const branch = night.withStore((store) => `night-crew/${store.jobs.all()[0]?.key}`);
+  const branch = night.withStore((store) => branchName(store.jobs.all()[0]?.key ?? "", 1));
   night.world.change(() => ({ branches: { [branch]: { sha: OTHER, pushes: 1 } } }));
   assert.equal(await night.run(), "window_closed");
   assertParked(night, "conflict", true);
@@ -110,10 +114,61 @@ test("a gate that is no longer OK stops a job after a restart", async (t) => {
   const night = TestNight.with(t, { 1: {} });
   await crash(night, "state:GATE_OK");
   const sha = candidateOf(night);
-  night.world.change(() => ({ gates: { [sha]: { sha, status: "ERROR", complete: true, problems: [] } } }));
+  const branch = night.withStore((store) => branchName(store.jobs.all()[0]?.key ?? "", 1));
+  night.world.change(() => ({ gates: { [gateKey({ sha, branch })]: { sha, status: "ERROR", complete: true, problems: [] } } }));
   await night.run();
   assertParked(night, "gate_not_ok", false);
-  assert.deepEqual(night.world.state.branches, {});
+  // The candidate was pushed before its analysis, but no pull request is opened.
+  assert.deepEqual(night.world.state.pullRequests, []);
+});
+
+for (const point of ["intent:push", "effect:push"]) {
+  test(`a crash at ${point} resumes without pushing or analysing twice`, async (t) => {
+    const night = TestNight.with(t, { 1: {} });
+    await crash(night, point);
+    assert.equal(night.world.calls("analyse").length, point === "effect:push" ? 1 : 0);
+    assert.equal(await night.run(), "window_closed");
+    assert.deepEqual(firstEnd(night), MERGED);
+    assert.deepEqual(Object.values(night.world.state.branches).map(({ pushes }) => pushes), [1]);
+    assert.equal(night.world.calls("analyse").length, 1);
+    assertOneOfEverything(night);
+    assertNothingRepeated(night);
+  });
+}
+
+test("a failed attempt keeps its branch, and the next attempt pushes to its own", async (t) => {
+  const night = TestNight.with(t, { 1: { gate: ["ERROR", "OK"] } });
+  assert.equal(await night.run(), "window_closed");
+  assert.deepEqual(firstEnd(night), MERGED);
+  const key = night.withStore((store) => store.jobs.all()[0]?.key ?? "");
+  const { branches, pullRequests } = night.world.state;
+  assert.deepEqual(Object.keys(branches).sort(), [branchName(key, 1), branchName(key, 2)]);
+  const [first, second] = night.withStore((store) => store.attempts.ofJob(key));
+  assert.ok(first !== undefined && second !== undefined);
+  assert.equal(branches[branchName(key, 1)]?.pushes, 1);
+  assert.notEqual(branches[branchName(key, 1)]?.sha, branches[branchName(key, 2)]?.sha);
+  assert.deepEqual(pullRequests.map(({ branch }) => branch), [branchName(key, 2)]);
+  assertOneOfEverything(night);
+});
+
+test("a refused credential ends the night as fatal, at once and without an incident", async (t) => {
+  const night = TestNight.with(t, { 1: {} });
+  let pushes = 0;
+  const real = night.adapters.codeHost;
+  const push = async (): Promise<never> => {
+    pushes += 1;
+    throw new CredentialError({ variable: "NIGHTCREW_GITHUB_TOKEN", host: "github.com", method: "POST", path: "/git-receive-pack", status: 403 });
+  };
+  night.adapters = { ...night.adapters, codeHost: Object.assign(Object.create(real) as CodeHost, { push }) };
+  assert.equal(await night.run(), "fatal");
+  assert.equal(pushes, 1);
+  const [stop] = night.events("crew.stop");
+  assert.equal(stop?.result, "fatal");
+  assert.equal(stop?.critical, true);
+  assert.match(String(stop?.data?.["note"]), /refused NIGHTCREW_GITHUB_TOKEN/);
+  assert.deepEqual(night.events("crew.incident"), []);
+  const day = join(night.folders.runs, night.events()[0]?.time.slice(0, 10) ?? "");
+  assert.deepEqual(readdirSync(day).filter((name) => name.startsWith("incident-")), []);
 });
 
 for (const point of ["state:DISCOVERED", "state:PLANNED", "state:LEASED"]) {

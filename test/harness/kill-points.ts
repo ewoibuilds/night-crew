@@ -23,9 +23,10 @@ const RESUME_AFTER_STATE: Readonly<Record<JobState, KillPoint["resumesAt"]>> = {
   CANDIDATE: same("fingerprint"),
   VERIFYING: same("verify"),
   BREAKING: same("break"),
-  ANALYSING: same("analyse"),
+  // The candidate is pushed first, because the fork's CI analyses what was pushed.
+  ANALYSING: same("push"),
   REVIEWING: same("review"),
-  GATE_OK: same("push"),
+  GATE_OK: same("open_pr"),
   PR_OPEN: same("merge_check"),
   MERGED: same("lease"),
   PARKED: same("round_end"),
@@ -33,7 +34,7 @@ const RESUME_AFTER_STATE: Readonly<Record<JobState, KillPoint["resumesAt"]>> = {
 };
 
 const EFFECTS: Readonly<Record<string, KillPoint["resumesAt"]>> = {
-  push: { SIGKILL: "push", SIGHUP: "open_pr" },
+  push: { SIGKILL: "push", SIGHUP: "analyse" },
   open_pr: { SIGKILL: "open_pr", SIGHUP: "merge_check" },
   merge: { SIGKILL: "merge", SIGHUP: "lease" },
 };

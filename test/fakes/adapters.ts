@@ -7,7 +7,7 @@ import type { Clock } from "../../src/util/clock.js";
 import { hiddenCommand } from "../support/hidden-command.js";
 import { SkipClock } from "../support/skip-clock.js";
 import { FakeCodeHost } from "./code-host.js";
-import { answer, type FakeWorld, type Script } from "./world.js";
+import { answer, gateKey, type FakeWorld, type Script } from "./world.js";
 import { FakeWorktrees } from "./worktrees.js";
 
 const STUB = fileURLToPath(new URL("./stub-command.js", import.meta.url));
@@ -52,19 +52,13 @@ export function fakeAdapters(world: FakeWorld, options: FakeOptions = {}): CrewA
     issues: {
       openIssues: async () => {
         world.count("scout", "all");
-        return world.analysedIssues();
+        return { ...world.analysedIssues(), skipped: 0 };
       },
       isOpen: async (issueKey) => world.state.issues.some((issue) => issue.issueKey === issueKey) && world.script(issueKey).open,
     },
     gate: {
-      analyse: async (context, sha) => {
-        world.count("analyse", `${issueOf(context.jobKey)} ${context.attemptId}`);
-        const number = new Set(world.calls("analyse").map(({ subject }) => subject).filter((subject) => subject.startsWith(`${issueOf(context.jobKey)} `))).size;
-        const status = answer(world.script(issueOf(context.jobKey)).gate, number);
-        const problems = status === "OK" ? [] : ["SonarQube: a new issue appeared"];
-        world.change(({ gates }) => ({ gates: { ...gates, [sha]: { sha, status, complete: true, problems } } }));
-      },
-      read: async (sha) => world.state.gates[sha],
+      // The analysis itself runs when the fake code host takes a push, as the fork's CI does.
+      read: async (target) => world.state.gates[gateKey(target)],
       countOpenIssues: async () => world.state.issues.length,
     },
     builder: {

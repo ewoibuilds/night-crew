@@ -27,6 +27,8 @@ export class FakeCodeHost implements CodeHost {
     if (current !== undefined && current.sha !== sha) throw new Error("The branch has another commit. A push never forces.");
     this.world.files(sha);
     this.world.change(({ branches }) => ({ branches: { ...branches, [branch]: { sha, pushes: (current?.pushes ?? 0) + 1 } } }));
+    // A push that changes nothing starts no analysis.
+    if (current === undefined) this.world.analysePush(branch, sha);
   }
 
   async findPullRequest(branch: string): Promise<PullRequest | undefined> {

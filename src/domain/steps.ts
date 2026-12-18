@@ -8,11 +8,11 @@ export const JOB_STEPS = [
   "fingerprint",
   "verify",
   "break",
+  "push",
   "analyse",
   "review",
   "decide",
   "gate",
-  "push",
   "open_pr",
   "merge_check",
   "merge",
@@ -59,7 +59,10 @@ export const STEP_ROLES: Readonly<Record<CrewStep, CrewRole>> = {
   merge: "supervisor",
 };
 
-/** The state a job enters when a step passes. The state names what comes next, so it is what a crash interrupts. */
+/**
+ * The state a job enters when a step passes. The state names what comes next, so it is what a crash interrupts.
+ * `push` changes no state: the analysis runs on GitHub, so the candidate is pushed while the job is ANALYSING.
+ */
 export const STATE_AFTER: Readonly<Partial<Record<JobStep, JobState>>> = {
   lease: "LEASED",
   worktree: "WORKTREE_READY",
@@ -82,13 +85,13 @@ export const NEXT_STEPS: Readonly<Partial<Record<JobState, readonly JobStep[]>>>
   CANDIDATE: ["fingerprint"],
   VERIFYING: ["verify"],
   BREAKING: ["break"],
-  ANALYSING: ["analyse"],
+  ANALYSING: ["push", "analyse"],
   REVIEWING: ["review", "decide", "gate"],
-  GATE_OK: ["push", "open_pr"],
+  GATE_OK: ["open_pr"],
   PR_OPEN: ["merge_check", "merge"],
 };
 
-const CHECKS: readonly JobStep[] = ["fix", "fingerprint", "verify", "break", "analyse", "review", "decide", "begin_attempt"];
+const CHECKS: readonly JobStep[] = ["fix", "fingerprint", "verify", "break", "push", "analyse", "review", "decide", "begin_attempt"];
 
 /** After a failed check the state stays where it is while the remaining checks pass the failure on. */
 export function canContinueWith(state: JobState, next: JobStep, attemptFailed: boolean): boolean {

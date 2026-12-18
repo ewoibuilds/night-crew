@@ -1,4 +1,5 @@
 import type { ParkReason } from "../domain/states.js";
+import { FatalError } from "../domain/stop-reasons.js";
 import type { Clock } from "../util/clock.js";
 import type { PullRequest } from "./types.js";
 
@@ -12,6 +13,20 @@ export class NoAnswerError extends Error {
     cause: unknown,
   ) {
     super(`No usable answer about ${what}: ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
+  }
+}
+
+/**
+ * A service refused the crew's credential (401, or a 403 that is not a rate limit). Waiting cannot fix a wrong or
+ * revoked token, so it is never retried and the night ends as fatal. The message never holds a value.
+ */
+export class CredentialError extends FatalError {
+  override readonly name = "CredentialError";
+
+  constructor(where: { readonly variable: string; readonly host: string; readonly method: string; readonly path: string; readonly status: number | string }) {
+    super(
+      `${where.host} refused ${where.variable} (${where.method} ${where.path}: ${where.status}). The token is wrong, revoked or lacks access; fix the setting and start again.`,
+    );
   }
 }
 
@@ -39,6 +54,7 @@ export async function ask<T>(question: Question<T>, options: AskOptions): Promis
       if (question.accept(answer)) return answer;
       problem = new Error("the answer was not recognised");
     } catch (error) {
+      if (error instanceof CredentialError) throw error;
       problem = error;
     }
   }

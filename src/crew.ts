@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { CredentialError } from "./adapters/ask.js";
 import type { CrewAdapters } from "./adapters/types.js";
 import { report } from "./agents/reporter.js";
 import { startSentinel } from "./agents/sentinel.js";
@@ -220,6 +221,9 @@ async function runOpened(options: CrewOptions, opened: OpenedCrew, self: HostPro
       const asked = services.stop.request;
       if (services.stop.cancel.aborted && asked !== undefined) {
         request = asked;
+      } else if (error instanceof CredentialError) {
+        // An explained stop, not a bug: the owner has to fix a setting. No incident file is written.
+        request = { reason: "fatal", note: error.message };
       } else {
         handleIncident(error, lastResortFor(services, () => true));
         request = { reason: "fatal", note: error instanceof Error ? error.message : String(error) };

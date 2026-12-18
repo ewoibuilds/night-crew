@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
-import { HeadChangedError, type CodeHost, type PullRequest } from "../../src/adapters/types.js";
+import { HeadChangedError, type AttemptContext, type CodeHost, type PullRequest } from "../../src/adapters/types.js";
 
 export interface CodeHostCase {
   readonly host: CodeHost;
-  readonly worktree: string;
+  /** The attempt whose worktree holds both commits. A real host pushes through its `run`. */
+  readonly context: AttemptContext;
   readonly branch: string;
   readonly sha: string;
   /** Another commit that the host also knows. */
@@ -16,8 +17,8 @@ export interface CodeHostRule {
   readonly check: (given: CodeHostCase) => Promise<void>;
 }
 
-async function openPullRequest({ host, worktree, branch, sha }: CodeHostCase): Promise<PullRequest> {
-  await host.push({ worktree, branch, sha });
+async function openPullRequest({ host, context, branch, sha }: CodeHostCase): Promise<PullRequest> {
+  await host.push({ context, branch, sha });
   return host.openPullRequest({ branch, title: "title [key]", body: "" });
 }
 
@@ -33,10 +34,10 @@ export const CODE_HOST_RULES: readonly CodeHostRule[] = [
   {
     name: "a push never replaces another commit",
     check: async (given) => {
-      const { host, worktree, branch, otherSha } = given;
+      const { host, context, branch, otherSha } = given;
       await openPullRequest(given);
       const before = await host.branchHead(branch);
-      await assert.rejects(host.push({ worktree, branch, sha: otherSha }));
+      await assert.rejects(host.push({ context, branch, sha: otherSha }));
       assert.equal(await host.branchHead(branch), before);
     },
   },

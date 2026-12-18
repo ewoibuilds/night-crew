@@ -6,7 +6,7 @@ import {
 } from "@future-agi/omega-core";
 import { assertAttemptId, ATTEMPT_ID_VARIABLE, containsWholeValue } from "../domain/attempt-id.js";
 
-export type CommandRole = "fixer" | "verifier" | "breaker" | "reviewer";
+export type CommandRole = "fixer" | "verifier" | "breaker" | "reviewer" | "supervisor";
 
 export interface OutsideCommand {
   readonly attemptId: string;

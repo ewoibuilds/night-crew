@@ -1,6 +1,6 @@
 import { isFlag, isText, orMissing } from "../adapters/ask.js";
 import { createAttemptId } from "../domain/attempt-id.js";
-import { parked, passed, type StepResult } from "../domain/step-result.js";
+import { parked, passed, skipped, type StepResult } from "../domain/step-result.js";
 import { settleAttempt } from "../omega/attempt-commands.js";
 import type { JobRun } from "../omega/job-run.js";
 import { askAdapter, timeOf, type CrewServices } from "../omega/services.js";
@@ -81,7 +81,9 @@ export async function decide(run: JobRun): Promise<StepResult> {
   return { ...passed(`attempt ${attempt.number} ended because ${attempt.detail}`), again: true };
 }
 
+/** Pushes the candidate to its attempt branch. The push starts the analysis in the fork's CI. */
 export async function push(run: JobRun): Promise<StepResult> {
+  if (run.attemptIsOver) return skipped(run.attempt.detail);
   const settled = await settle(run, sideEffect(run, "push"));
   if ("refused" in settled) return parked(settled.refused.reason, settled.refused.note);
   return passed("the branch holds the candidate");

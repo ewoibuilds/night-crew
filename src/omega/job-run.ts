@@ -1,4 +1,5 @@
-import type { AttemptContext } from "../adapters/types.js";
+import type { AttemptContext, GateTarget } from "../adapters/types.js";
+import { branchName } from "../domain/job-key.js";
 import type { JobStep } from "../domain/steps.js";
 import type { Attempt } from "../store/attempts.js";
 import type { Job } from "../store/jobs.js";
@@ -38,6 +39,16 @@ export class JobRun {
 
   get baseSha(): string {
     return required(this.job.baseSha, "base commit");
+  }
+
+  /** The branch of the current attempt. Each attempt pushes to its own. */
+  get branch(): string {
+    return branchName(this.job.key, this.attempt.number);
+  }
+
+  /** The candidate on its attempt branch, where the fork's CI analyses it. */
+  get gateTarget(): GateTarget {
+    return { sha: this.candidateSha, branch: this.branch };
   }
 
   get prNumber(): number {

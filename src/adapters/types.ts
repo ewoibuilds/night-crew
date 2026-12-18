@@ -32,6 +32,8 @@ export type FoundIssue = Omit<IssueFacts, "fileHash">;
 export interface AnalysedIssues {
   readonly commit: string;
   readonly issues: readonly FoundIssue[];
+  /** Open issues that were left out because they have no line, such as file-level issues. */
+  readonly skipped: number;
 }
 
 export interface IssueSource {
@@ -39,10 +41,16 @@ export interface IssueSource {
   isOpen(issueKey: string): Promise<boolean>;
 }
 
+/** A commit on a branch. Without a branch it is main. */
+export interface GateTarget {
+  readonly sha: string;
+  readonly branch?: string;
+}
+
+/** The analysis runs in the fork's CI after a push, so the gate is only read, never started. */
 export interface QualityGate {
-  /** Asks for an analysis of exactly this commit. */
-  analyse(context: AttemptContext, sha: string): Promise<void>;
-  read(sha: string): Promise<GateReading | undefined>;
+  /** Complete only when the newest analysis of the branch is of exactly this commit. */
+  read(target: GateTarget): Promise<GateReading | undefined>;
   /** For the before and after numbers in the Morning Report. */
   countOpenIssues(): Promise<number>;
 }
@@ -61,8 +69,8 @@ export class HeadChangedError extends Error {
 export interface CodeHost {
   mainHead(): Promise<string>;
   branchHead(branch: string): Promise<string | undefined>;
-  /** Never forces: a branch that already has another commit is an error. */
-  push(request: { readonly worktree: string; readonly branch: string; readonly sha: string }): Promise<void>;
+  /** Never forces: a branch that already has another commit is an error. Git runs through `context.run`. */
+  push(request: { readonly context: AttemptContext; readonly branch: string; readonly sha: string }): Promise<void>;
   findPullRequest(branch: string): Promise<PullRequest | undefined>;
   openPullRequest(request: { readonly branch: string; readonly title: string; readonly body: string }): Promise<PullRequest>;
   pullRequest(number: number): Promise<PullRequest>;

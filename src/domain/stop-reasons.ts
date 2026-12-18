@@ -14,5 +14,5 @@ export const endsNight = (reason: StopReason): boolean => reason === "window_clo
 
 /** A broken invariant. It stops the crew and is never turned into a job result. */
 export class FatalError extends Error {
-  override readonly name = "FatalError";
+  override readonly name: string = "FatalError";
 }

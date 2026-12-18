@@ -1,6 +1,6 @@
-import { isPullRequest, isText, NoAnswerError, orMissing } from "../adapters/ask.js";
+import { CredentialError, isPullRequest, isText, NoAnswerError, orMissing } from "../adapters/ask.js";
 import { HeadChangedError, type PullRequest } from "../adapters/types.js";
-import { branchName, pullRequestTitle } from "../domain/job-key.js";
+import { pullRequestTitle } from "../domain/job-key.js";
 import { refuseMerge, type MergeRefusal } from "../domain/merge-check.js";
 import type { Intent, IntentKind } from "../store/intents.js";
 import type { JobRun } from "./job-run.js";
@@ -50,7 +50,8 @@ export async function checkMerge(run: JobRun): Promise<MergeRefusal | undefined>
     call: () => codeHost.pullRequest(run.prNumber),
     accept: isPullRequest,
   });
-  const gate = await readGate(services, head.headSha);
+  // The analysis of the attempt branch. The pull request analysis is never waited for.
+  const gate = await readGate(services, { sha: head.headSha, branch: run.branch });
   const mainSha = await askAdapter(services, { what: "the head of main", call: () => codeHost.mainHead(), accept: isText });
   return refuseMerge({ verifiedSha: run.candidateSha, verifiedMainSha: run.baseSha, headSha: head.headSha, mainSha, gate });
 }
@@ -58,7 +59,7 @@ export async function checkMerge(run: JobRun): Promise<MergeRefusal | undefined>
 export function sideEffect(run: JobRun, kind: IntentKind): SideEffect {
   const { services, job, candidateSha: sha } = run;
   const { codeHost } = services.adapters;
-  const branch = branchName(job.key);
+  const { branch } = run;
   if (kind === "push") {
     return {
       kind,
@@ -68,7 +69,7 @@ export function sideEffect(run: JobRun, kind: IntentKind): SideEffect {
           sha,
         ),
       check: NO_CHECK,
-      act: () => codeHost.push({ worktree: run.attempt.worktree, branch, sha }),
+      act: () => codeHost.push({ context: run.context("supervisor", "push"), branch, sha }),
     };
   }
   if (kind === "open_pr") {
@@ -168,6 +169,7 @@ export async function settle(run: JobRun, effect: SideEffect): Promise<Settled> 
       called = true;
     } catch (error) {
       stop.cancel.throwIfAborted();
+      if (error instanceof CredentialError) throw error;
       if (error instanceof HeadChangedError) {
         resolveIntent(run, intent, "refused: head_changed");
         return { refused: { reason: "head_changed", note: error.message } };

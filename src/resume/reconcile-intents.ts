@@ -6,7 +6,7 @@ import type { CrewServices } from "../omega/services.js";
 import { resolveIntent, sideEffect } from "../omega/side-effects.js";
 import type { Intent, IntentKind } from "../store/intents.js";
 
-const STATE_OF: Readonly<Record<IntentKind, JobState>> = { push: "GATE_OK", open_pr: "GATE_OK", merge: "PR_OPEN" };
+const STATE_OF: Readonly<Record<IntentKind, JobState>> = { push: "ANALYSING", open_pr: "GATE_OK", merge: "PR_OPEN" };
 
 async function reconcile(services: CrewServices, intent: Intent): Promise<void> {
   const { store, journal } = services;
