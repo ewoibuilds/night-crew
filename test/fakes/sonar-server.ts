@@ -2,6 +2,10 @@ import type { TestContext } from "node:test";
 import { FakeHttp, sendJson, TEST_TOKEN, type Recorded } from "../support/fake-http.js";
 
 export const PROJECT = "owner_library";
+/** The main branch's name in SonarQube. The empty name in the state is main. */
+export const SONAR_MAIN = "master";
+/** The analysis date the branch list gives every analysed branch. */
+export const ANALYSIS_DATE = "2026-12-18T11:13:52+0000";
 
 export interface FakeSonarIssue {
   readonly key: string;
@@ -70,9 +74,14 @@ export class FakeSonar {
     const branch = params.get("branch") ?? "";
     if (url.pathname === "/api/issues/search") return respond(200, this.issues(params));
     if (url.pathname === "/api/project_analyses/search") {
-      const analyses = this.state.analyses[branch];
+      if (branch !== "" && branch !== SONAR_MAIN) return respond(400, { errors: [{ msg: `Branch '${branch}' is not of type LONG` }] });
+      const analyses = this.state.analyses[""];
       if (analyses === undefined) return respond(404, { errors: [{ msg: `Branch '${branch}' not found` }] });
       return respond(200, { paging: { pageIndex: 1, pageSize: 1, total: analyses.length }, analyses: analyses.slice(-1).map((revision) => ({ key: `A-${revision}`, revision })) });
+    }
+    if (url.pathname === "/api/project_branches/list") {
+      if (params.get("project") !== PROJECT) return respond(404, { errors: [{ msg: `Project '${params.get("project") ?? ""}' not found` }] });
+      return respond(200, { branches: this.branches() });
     }
     if (url.pathname === "/api/qualitygates/project_status") {
       const gate = this.state.gates[branch];
@@ -80,6 +89,22 @@ export class FakeSonar {
       return respond(200, { projectStatus: gate });
     }
     respond(404, { errors: [{ msg: "unknown" }] });
+  }
+
+  /** Main first, as LONG, then every other analysed branch as SHORT, merged into main. */
+  private branches(): unknown[] {
+    const entry = (name: string, key: string): Record<string, unknown> => {
+      const newest = this.state.analyses[key]?.at(-1);
+      const gate = this.state.gates[key];
+      return {
+        name,
+        ...(key === "" ? { isMain: true, type: "LONG" } : { isMain: false, type: "SHORT", mergeBranch: SONAR_MAIN }),
+        ...(gate === undefined ? {} : { status: { qualityGateStatus: gate.status, bugs: 0, vulnerabilities: 0, codeSmells: 0 } }),
+        ...(newest === undefined ? {} : { analysisDate: ANALYSIS_DATE, commit: { sha: newest } }),
+      };
+    };
+    const others = Object.keys(this.state.analyses).filter((key) => key !== "" && key !== SONAR_MAIN);
+    return [entry(SONAR_MAIN, ""), ...others.map((key) => entry(key, key))];
   }
 
   private issues(params: URLSearchParams): unknown {
