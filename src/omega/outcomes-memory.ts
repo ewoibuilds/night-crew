@@ -1,5 +1,22 @@
 import { FileMemoryStore, type MemoryRecord } from "@future-agi/omega-memory";
+import { usesAnAttempt, type Attempt } from "../store/attempts.js";
 import type { Job } from "../store/jobs.js";
+
+/** Whether a job ran a second candidate after its first one failed, and whether that one merged. */
+export type SecondCandidate = "won" | "failed" | "none";
+
+export interface SecondCandidateCount {
+  /** Jobs of the rule that ran a second candidate. */
+  readonly ran: number;
+  /** Those whose second candidate merged. */
+  readonly won: number;
+}
+
+function secondCandidateOf(job: Job, attempts: readonly Attempt[]): SecondCandidate {
+  const [first, second] = attempts;
+  if (first?.status !== "failed" || second === undefined || !usesAnAttempt(second.status)) return "none";
+  return job.state === "MERGED" ? "won" : "failed";
+}
 
 const REMEMBERED = new Set(["MERGED", "PARKED", "QUARANTINED"]);
 /** Reasons that say something about the rule, and not about the night. */
@@ -16,7 +33,7 @@ export class OutcomesMemory {
     this.memory = new FileMemoryStore(file);
   }
 
-  async remember(jobs: readonly Job[]): Promise<void> {
+  async remember(jobs: readonly Job[], attemptsOf: (jobKey: string) => readonly Attempt[]): Promise<void> {
     for (const job of jobs) {
       if (!REMEMBERED.has(job.state)) continue;
       const known = (await this.outcomesOf(job.rule)).some(({ metadata }) => metadata?.["jobKey"] === job.key);
@@ -29,7 +46,11 @@ export class OutcomesMemory {
           content: `${job.rule} ended ${outcome} for job ${job.key}`,
           tags: [ruleTag(job.rule)],
           importance: 0.5,
-          metadata: { jobKey: job.key, failed: job.state === "QUARANTINED" || FAILED.has(job.parkReason ?? "") },
+          metadata: {
+            jobKey: job.key,
+            failed: job.state === "QUARANTINED" || FAILED.has(job.parkReason ?? ""),
+            secondCandidate: secondCandidateOf(job, attemptsOf(job.key)),
+          },
         },
         { deduplicate: true },
       );
@@ -43,6 +64,16 @@ export class OutcomesMemory {
       failures.set(rule, outcomes.filter(({ metadata }) => metadata?.["failed"] === true).length);
     }
     return failures;
+  }
+
+  /** Per rule, how many jobs ran a second candidate and how many of those merged, so the Planner sees whether it pays off. */
+  async secondCandidateByRule(rules: readonly string[]): Promise<Map<string, SecondCandidateCount>> {
+    const counts = new Map<string, SecondCandidateCount>();
+    for (const rule of new Set(rules)) {
+      const second = (await this.outcomesOf(rule)).map(({ metadata }) => metadata?.["secondCandidate"]);
+      counts.set(rule, { ran: second.filter((value) => value === "won" || value === "failed").length, won: second.filter((value) => value === "won").length });
+    }
+    return counts;
   }
 
   private async outcomesOf(rule: string): Promise<MemoryRecord[]> {
