@@ -88,6 +88,27 @@ export function stubTirion(t: TestContext): StubTirion {
   };
 }
 
+/** A result file in Tirion 0.5.0's shape, with made-up numbers. */
+export const SESSION_RESULT = {
+  exit_code: 0,
+  exit_classification: "success",
+  session_id: "s",
+  final_text: "ok",
+  usage: {
+    pricing_status: [{ provider: "anthropic", status: "known" }],
+    session: {
+      input_tokens: 9_000,
+      output_tokens: 700,
+      reasoning_output_tokens: 300,
+      cached_input_tokens: 2_000,
+      cache_write_input_tokens: 6_000,
+      estimated_usd_micros: 42_000,
+      subscription_covered_usd_micros: 42_000,
+    },
+    provider_requests: [{ input_tokens: 9_000, output_tokens: 700 }],
+  },
+};
+
 /** A result file as Tirion writes it. */
 export const tirionResult = (exitCode: number, classification: string, more: object = {}): object => ({
   exit_code: exitCode,

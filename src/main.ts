@@ -95,7 +95,7 @@ async function run(): Promise<number> {
     builder: new TirionBuilder({ host, resultFolder: tirionResults }),
     tests: new SandboxedChecks({ host, sandbox, verifyScripts: join(SCRIPTS, "verify"), scratch, apiPackage: API_PACKAGE, source: worktrees, mask }),
     behaviour: new NotRunBehaviour(),
-    reviewer: new TirionReviewer({ host, resultFolder: tirionResults, schemaFile: join(folders.state, "review.schema.json"), worktrees }),
+    reviewer: new TirionReviewer({ host, resultFolder: tirionResults, worktrees }),
     worktrees,
     clock,
   };

@@ -14,7 +14,6 @@ export interface FixerCall extends TirionCall {
 }
 
 export interface ReviewerCall extends TirionCall {
-  readonly schemaFile: string;
   readonly model: ModelChoice;
 }
 
@@ -63,7 +62,5 @@ export const reviewerArgs = (call: ReviewerCall): string[] => [
   "ask",
   "--access",
   "manual",
-  "--output-schema",
-  `@${call.schemaFile}`,
   ...modelArgs(call.model),
 ];

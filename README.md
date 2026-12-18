@@ -219,7 +219,8 @@ A kill switch present at the start is not a preflight problem: the crew stops as
 
 **Tirion.** The Fixer is one headless Tirion session in the attempt worktree, with the brief on stdin. The Reviewer is a
 read-only one with the diff in its brief as data. A diff over 64 KiB is not reviewed and parks the job as
-`review_undecided`. A child gets only `PATH`, `HOME`, `LANG`, `TIRION_HOME` and its attempt id, never a token.
+`review_undecided`. The Reviewer's whole final answer must be one JSON object with its verdict and reasons, bare or in
+one fenced block; anything else parks the job as `review_undecided`. A child gets only `PATH`, `HOME`, `LANG`, `TIRION_HOME` and its attempt id, never a token.
 
 **The checks.** The Verifier runs them cheapest first, and the first failure ends the run: ruff, Bandit (no new
 finding against the base commit), the public API of `arrow` (griffe), gitleaks, then pytest on Python 3.10 and 3.14.
