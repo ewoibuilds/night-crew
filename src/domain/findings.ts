@@ -1,4 +1,4 @@
-export const FINDING_SOURCES = ["tests", "guards", "breaker", "sonarqube", "reviewer"] as const;
+export const FINDING_SOURCES = ["tests", "guards", "breaker", "sonarqube", "reviewer", "fixer"] as const;
 
 export type FindingSource = (typeof FINDING_SOURCES)[number];
 

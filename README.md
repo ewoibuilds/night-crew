@@ -217,10 +217,18 @@ as `preflight_failed`, and the exit code is 2. Every check runs, so one start na
 A Slack that cannot be reached only gives a warning on stderr: the outbox keeps every message until it can.
 A kill switch present at the start is not a preflight problem: the crew stops as `operator_stop`, as at any other time.
 
-**Tirion.** The Fixer is one headless Tirion session in the attempt worktree, with the brief on stdin. The Reviewer is a
+**Tirion.** The Fixer is one headless Tirion session in the attempt worktree, with the brief on stdin. Its brief lets
+it read files and run read-only commands inside the worktree and edit only the file of the issue; it runs no git,
+Python, tests or installs, since the crew runs every check afterwards. The Reviewer is a
 read-only one with the diff in its brief as data. It may read files and run read-only commands inside its worktree
 only. A run that Tirion ends with a denied permission parks its job as `permission_denied`, which is critical, with no
-retry that night. A diff over 64 KiB is not reviewed and parks the job as
+retry that night. Each run writes its JSONL event stream, capped at 4 MiB and without the text and reasoning deltas,
+to `state/tirion/<attempt>-<fix|review>-<run>.jsonl` (mode 600) beside its result file. The denied asks are read from
+it: up to five lines of the tool and the first 80 characters of the command or path, masked, with paths outside the
+worktree shown as `<outside>`, or "the asks were not recorded". They go to the park note and the attempt's findings.
+Notes, the log, Slack and the Morning Report hold only text the crew built: the exit code and classification, Tirion's
+counts and the recorded asks. The model's final text and the Reviewer's reasons go only to the attempt's findings,
+which the next attempt reads as data. A diff over 64 KiB is not reviewed and parks the job as
 `review_undecided`. The Reviewer's whole final answer must be one JSON object with its verdict and reasons, bare or in
 one fenced block; anything else parks the job as `review_undecided`. A child gets only `PATH`, `HOME`, `LANG`, `TIRION_HOME` and its attempt id, never a token.
 

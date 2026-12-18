@@ -9,6 +9,8 @@ export interface AttemptCommand {
   readonly stdin?: string;
   readonly env?: Readonly<Record<string, string>>;
   readonly timeoutMs: number;
+  /** The most bytes of stdout, and of stderr, that are kept: the head and the tail, with a marker between. */
+  readonly maxOutputBytes?: number;
 }
 
 export interface CommandOutcome {
@@ -133,7 +135,13 @@ export interface Reviewer {
 export interface ReviewOutcome {
   /** `undecided`: NEEDS_DISCUSSION, or no usable answer at all. `permission_denied`: Tirion denied a permission. */
   readonly outcome: "approved" | "refused" | "undecided" | "permission_denied";
+  /**
+   * The model's own reasons from an answer that matched the schema, or the denied asks of `permission_denied`. They go
+   * to the attempt's findings only, never to a note, the log or Slack.
+   */
   readonly reasons: readonly string[];
+  /** Why, in words the crew built alone; safe for a note, the log and Slack. */
+  readonly cause: string;
   readonly tokens?: number | null;
   readonly usdMicros?: number | null;
 }

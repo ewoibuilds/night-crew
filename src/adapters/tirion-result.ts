@@ -1,5 +1,5 @@
 import { readFileSync, statSync } from "node:fs";
-import { limitText } from "../util/limit-text.js";
+import { asksText, type DeniedAsks } from "./tirion-stream.js";
 
 export const EXIT_CLASSIFICATIONS = [
   "success",
@@ -30,6 +30,8 @@ export interface TirionResult {
   readonly toolCalls?: number | null;
   /** `tools.successes` from the result file. Missing or null when the run reported no count. */
   readonly toolSuccesses?: number | null;
+  /** The asks Tirion denied, read from the run's event stream. Missing when the stream recorded none. */
+  readonly deniedAsks?: DeniedAsks;
 }
 
 /**
@@ -46,19 +48,16 @@ export type CrewAction = "continue" | "count_attempt" | "retry_once" | "fatal" |
 
 export interface RunJudgement {
   readonly action: CrewAction;
-  /** Why, in words for the log. Masked and kept short by the caller. */
+  /**
+   * Why, in words for the log, Slack and the Morning Report. Built by the crew alone: the exit code, the classification,
+   * Tirion's counts and the recorded asks, never the model's own text. Masked by the caller.
+   */
   readonly reason: string;
 }
 
 const KILLED: ReadonlySet<number> = new Set([130, 143]);
-const FINAL_TEXT_BYTES = 300;
 
 const ended = ({ exitCode, classification }: TirionResult): string => `exit code ${exitCode} (${classification})`;
-
-function withText(result: TirionResult): string {
-  const text = result.finalText.replace(/\s+/gu, " ").trim();
-  return text === "" ? ended(result) : `${ended(result)}: ${limitText(text, FINAL_TEXT_BYTES)}`;
-}
 
 const countText = (count: number | null | undefined): string => (count === null || count === undefined ? "not reported" : String(count));
 
@@ -69,16 +68,18 @@ export const permissionCounts = ({ permissionsDenied, toolCalls, toolSuccesses }
 /**
  * Judges a run by its exit code and the classification in its result file. A wrong command stops the night, so it can
  * never use up the attempts of every job. A denied permission parks only its own job: the denial already protected the
- * crew. `crewStopped` is true when the crew's own stop ended the run.
+ * crew. `crewStopped` is true when the crew's own stop ended the run. The final text never reaches the reason: it can
+ * carry text planted in the repository or an issue, and the reason goes to Slack.
  */
 export function judgeRun(result: TirionResult, { crewStopped }: { readonly crewStopped: boolean }): RunJudgement {
   const { exitCode, classification } = result;
   if (exitCode === 0) return { action: "continue", reason: ended(result) };
-  if (exitCode === 2 || exitCode === 3) return { action: "fatal", reason: `the Tirion command is wrong: ${withText(result)}` };
+  if (exitCode === 2 || exitCode === 3) return { action: "fatal", reason: `the Tirion command is wrong: ${ended(result)}` };
   if (classification === "permission_fail") {
-    return { action: "park_denied", reason: `Tirion denied a permission (${permissionCounts(result)}): ${withText(result)}` };
+    const reason = `Tirion denied a permission (${permissionCounts(result)}), ${ended(result)}; ${asksText(result.deniedAsks)}`;
+    return { action: "park_denied", reason };
   }
-  if (classification === "budget_cap") return { action: "hold_fixer_runs", reason: `Tirion's budget cap was reached: ${withText(result)}` };
+  if (classification === "budget_cap") return { action: "hold_fixer_runs", reason: `Tirion's budget cap was reached: ${ended(result)}` };
   if (KILLED.has(exitCode) && crewStopped) return { action: "crew_stopped", reason: `the crew stopped the run: ${ended(result)}` };
   if (exitCode === 75 || classification === "connection_lost") return { action: "retry_once", reason: `the connection was lost: ${ended(result)}` };
   return { action: "count_attempt", reason: ended(result) };

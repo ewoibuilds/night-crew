@@ -19,6 +19,8 @@ export interface StepResult {
   readonly details?: Partial<JobDetails>;
   readonly attempt?: { readonly id: string; readonly status: AttemptStatus; readonly detail: string };
   readonly findings?: readonly Finding[];
+  /** Saves `findings` against this attempt without changing its status. `attempt` wins when both are set. */
+  readonly findingsAttemptId?: string;
   readonly park?: ParkReason;
   readonly data?: Readonly<Record<string, string | number | boolean | null>>;
   /** One entry per model run of the step, saved with the step. A step that ran no model leaves it empty. */
