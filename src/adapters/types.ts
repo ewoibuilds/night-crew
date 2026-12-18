@@ -96,11 +96,18 @@ export interface Reviewer {
   /** Together with the commit, these decide whether a stored verdict may be used again. */
   readonly model: string;
   readonly promptVersion: string;
-  /** `tokens` is the count the run reported. Missing or null means it reported none. */
-  review(
-    context: AttemptContext,
-    candidateSha: string,
-  ): Promise<{ readonly approved: boolean; readonly reason: string; readonly tokens?: number | null }>;
+  /**
+   * Approved only for exit 0, an answer that matches the schema and APPROVE. Anything else is never approval.
+   * A Tirion setup error throws `FatalError`. `tokens` is the count the run reported; missing or null means none.
+   */
+  review(context: AttemptContext, commits: { readonly baseSha: string; readonly candidateSha: string }): Promise<ReviewOutcome>;
+}
+
+export interface ReviewOutcome {
+  /** `undecided`: NEEDS_DISCUSSION, or no usable answer at all. */
+  readonly outcome: "approved" | "refused" | "undecided";
+  readonly reasons: readonly string[];
+  readonly tokens?: number | null;
 }
 
 export interface WorktreeState {

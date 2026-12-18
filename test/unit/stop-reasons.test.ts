@@ -214,7 +214,7 @@ test("a review that changes files parks the job", async (t) => {
       ...reviewer,
       review: async (context) => {
         appendFileSync(join(context.worktree, "library/module_1.py"), "x = 1\n");
-        return { approved: true, reason: "" };
+        return { outcome: "approved", reasons: [] };
       },
     },
   };

@@ -11,7 +11,8 @@ export interface AttemptHistory {
 }
 
 /** JSON in which no text can close the data block it stands in. */
-const asData = (value: unknown): string => JSON.stringify(value, null, 1).replaceAll("<", String.raw`\u003c`);
+/** JSON with every `<` escaped, so that no text inside an untrusted-data block can close it. */
+export const asData = (value: unknown): string => JSON.stringify(value, null, 1).replaceAll("<", String.raw`\u003c`);
 
 function fitting(findings: readonly Finding[]): Finding[] {
   const kept: Finding[] = [];
