@@ -12,6 +12,8 @@ import type { WorktreeDiff, Worktrees, WorktreeState } from "./types.js";
 
 /** The crew's own copy of the fork's main, so that no branch of the clone is ever moved. */
 export const MAIN_REF = "refs/nightcrew/main";
+/** Where a crew branch is fetched to, so that no branch of the clone is ever moved. */
+export const BRANCH_REFS = "refs/nightcrew/pr";
 
 const LOCAL_TIMEOUT_MS = 60_000;
 const FETCH_TIMEOUT_MS = 120_000;
@@ -177,16 +179,32 @@ export class GitWorktrees implements Worktrees, CheckSource {
 
   /** Fetches the fork's main into MAIN_REF and returns its commit. The token is only in this git's environment. */
   async fetchMain(): Promise<string> {
-    const { remote, token, mainBranch, clone, mask } = this.options;
+    return this.fetchInto(this.options.mainBranch, MAIN_REF);
+  }
+
+  /** Fetches a crew branch into its own ref under BRANCH_REFS and returns its head. No local branch moves. */
+  async fetchBranch(branch: string): Promise<string> {
+    if (!branch.startsWith("nightcrew/") || /[\s+:~^?*[\\]|\.\.|@\{/u.test(branch)) throw new Error("Only the crew's own branches are fetched.");
+    return this.fetchInto(branch, `${BRANCH_REFS}/${branch}`);
+  }
+
+  async parents(sha: string): Promise<readonly string[]> {
+    await this.assertCommit(sha);
+    const line = (await this.ok(this.options.clone, "rev-list", ["rev-list", "--parents", "-n", "1", sha])).toString("utf8").trim();
+    return line.split(" ").slice(1);
+  }
+
+  private async fetchInto(branch: string, ref: string): Promise<string> {
+    const { remote, token, clone, mask } = this.options;
     const { url, config, env } = gitRemoteInvocation(remote, token);
-    const refspec = `+refs/heads/${mainBranch}:${MAIN_REF}`;
+    const refspec = `+refs/heads/${branch}:${ref}`;
     const fetched = await this.run(clone, [...config, "fetch", "--no-tags", "--no-write-fetch-head", "-q", url, refspec], { env, timeoutMs: FETCH_TIMEOUT_MS });
     if (fetched.code !== 0) {
       const refused = gitRefusal(remote, fetched.stderr, "git fetch");
       if (refused !== undefined) throw refused;
-      throw new Error(`git fetch of ${mainBranch} ended with exit code ${fetched.code}: ${limitText(mask(fetched.stderr).trim(), 512)}`);
+      throw new Error(`git fetch of ${branch} ended with exit code ${fetched.code}: ${limitText(mask(fetched.stderr).trim(), 512)}`);
     }
-    return (await this.ok(clone, "rev-parse", ["rev-parse", "--verify", `${MAIN_REF}^{commit}`])).toString("utf8").trim();
+    return (await this.ok(clone, "rev-parse", ["rev-parse", "--verify", `${ref}^{commit}`])).toString("utf8").trim();
   }
 
   private async hasCommit(sha: string): Promise<boolean> {

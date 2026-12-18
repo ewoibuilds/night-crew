@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import type { FoundIssue, GateTarget, PullRequest } from "../../src/adapters/types.js";
+import type { CheckRun, FoundIssue, GateTarget, PullRequest } from "../../src/adapters/types.js";
 import type { GateReading } from "../../src/domain/gate.js";
 import { writeFileAtomic } from "../../src/util/atomic-file.js";
 import { sha256 } from "../../src/util/hash.js";
@@ -23,6 +23,8 @@ export interface Script {
   readonly fixerUsd?: readonly (number | null)[];
   /** The checks the Verifier runs, in order. A failure fails the last one. */
   readonly checks?: readonly string[];
+  /** The gate of each update of a branch with main, in order. Without it, an update gets the gate of its branch. */
+  readonly updateGate?: readonly string[];
 }
 
 export interface FakePullRequest extends PullRequest {
@@ -30,6 +32,8 @@ export interface FakePullRequest extends PullRequest {
   readonly title: string;
   readonly body?: string;
   readonly merges: number;
+  /** The commit main moved to when the pull request merged. */
+  readonly mergeSha?: string;
 }
 
 /** What SonarQube last analysed. It answers for that commit until it has been read `analysisLag` times after main moved on. */
@@ -49,7 +53,22 @@ export interface WorldState {
   readonly branches: Readonly<Record<string, { readonly sha: string; readonly pushes: number }>>;
   readonly pullRequests: readonly FakePullRequest[];
   readonly gates: Readonly<Record<string, GateReading>>;
+  /** The parents of each commit that has them. */
+  readonly parents?: Readonly<Record<string, readonly string[]>>;
+  /**
+   * The check runs GitHub lists, keyed by a sha, or `main` for main's head and `head` for any other commit when the
+   * sha has none. The nth read of a commit gets the nth list; the last list answers later reads.
+   */
+  readonly checks?: Readonly<Record<string, readonly (readonly CheckRun[])[]>>;
+  /** The ruleset "require branches to be up to date before merging". */
+  readonly requireUpToDate?: boolean;
 }
+
+/** What a commit's checks are when a test names none: the fork's CI passed. */
+export const PASSING_CHECKS: readonly CheckRun[] = [
+  { name: "SonarCloud Code Analysis", status: "completed", conclusion: "success" },
+  { name: "tests", status: "completed", conclusion: "success" },
+];
 
 export const GOOD: Script = {
   open: true,
@@ -138,6 +157,86 @@ export class FakeWorld {
     const status = answer(this.script(issue).gate, number);
     const problems = status === "OK" ? [] : ["SonarQube: a new issue appeared"];
     this.change(({ gates }) => ({ gates: { ...gates, [gateKey({ sha, branch })]: { sha, status, complete: true, problems } } }));
+  }
+
+  /** An update of a branch with main is analysed by the fork's CI, as a push is. */
+  analyseUpdate(branch: string, sha: string): void {
+    const prefix = "nightcrew/";
+    if (!branch.startsWith(prefix)) return;
+    const issue = branch.slice(prefix.length, branch.indexOf("."));
+    if (this.state.scripts[issue] === undefined) return;
+    this.count("analyse_update", `${issue} ${sha}`);
+    const pushed = [...new Set(this.calls("analyse").map(({ subject }) => subject).filter((subject) => subject.startsWith(`${issue} `)))];
+    const updates = this.calls("analyse_update").filter(({ subject }) => subject.startsWith(`${issue} `)).length;
+    const script = this.script(issue);
+    const status = script.updateGate === undefined ? answer(script.gate, pushed.indexOf(`${issue} ${branch}`) + 1) : answer(script.updateGate, updates);
+    const problems = status === "OK" ? [] : ["SonarQube: a new issue appeared"];
+    this.change(({ gates }) => ({ gates: { ...gates, [gateKey({ sha, branch })]: { sha, status, complete: true, problems } } }));
+  }
+
+  /** A commit with its parents. Its id depends on both, as a commit's does. */
+  addCommit(files: Files, parents: readonly string[]): string {
+    const sha = commitId(files, parents.join(" "));
+    this.change((state) => ({ commits: { ...state.commits, [sha]: files }, parents: { ...state.parents, [sha]: parents } }));
+    return sha;
+  }
+
+  /** Somebody else's change lands on main. */
+  commitOnMain(change: (files: Files) => Files): string {
+    const { mainSha } = this.state;
+    const sha = this.addCommit(change(this.files(mainSha)), [mainSha]);
+    this.change(() => ({ mainSha: sha }));
+    return sha;
+  }
+
+  parentsOf(sha: string): readonly string[] {
+    return this.state.parents?.[sha] ?? [];
+  }
+
+  /** The commit itself and every commit it comes from, nearest first. */
+  ancestors(sha: string): string[] {
+    const seen: string[] = [];
+    const queue = [sha];
+    for (let next = queue.shift(); next !== undefined; next = queue.shift()) {
+      if (seen.includes(next)) continue;
+      seen.push(next);
+      queue.push(...this.parentsOf(next));
+    }
+    return seen;
+  }
+
+  isAncestor(ancestor: string, sha: string): boolean {
+    return this.ancestors(sha).includes(ancestor);
+  }
+
+  /**
+   * Main's files with the changes `head` made since the commit both come from. Undefined when both changed the same file.
+   * Without a common commit, head's files win.
+   */
+  mergeFiles(main: string, head: string): Files | undefined {
+    const onMain = new Set(this.ancestors(main));
+    const base = this.ancestors(head).find((sha) => onMain.has(sha));
+    const ours = this.files(main);
+    const theirs = this.files(head);
+    if (base === undefined) return { ...ours, ...theirs };
+    const before = this.files(base);
+    const merged: Record<string, string> = { ...ours };
+    for (const file of new Set([...Object.keys(before), ...Object.keys(theirs)])) {
+      if (before[file] === theirs[file]) continue;
+      if (before[file] !== ours[file] && ours[file] !== theirs[file]) return undefined;
+      if (theirs[file] === undefined) delete merged[file];
+      else merged[file] = theirs[file];
+    }
+    return merged;
+  }
+
+  /** The check runs of a commit as GitHub lists them now. Each read counts. */
+  checkRuns(sha: string): readonly CheckRun[] {
+    this.count("check_runs", sha);
+    const reads = this.calls("check_runs").filter(({ subject }) => subject === sha).length;
+    const { checks, mainSha } = this.state;
+    const answers = checks?.[sha] ?? checks?.[sha === mainSha ? "main" : "head"] ?? [PASSING_CHECKS];
+    return answer(answers, reads);
   }
 
   script(issueKey: string): Script {

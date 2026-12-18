@@ -1,4 +1,11 @@
-import { HeadChangedError, type CodeHost, type PullRequest } from "../../src/adapters/types.js";
+import {
+  HeadChangedError,
+  MainMovedError,
+  UpdateConflictError,
+  type CheckRun,
+  type CodeHost,
+  type PullRequest,
+} from "../../src/adapters/types.js";
 import type { FakePullRequest, FakeWorld } from "./world.js";
 
 const publicPart = ({ number, status, headSha }: FakePullRequest): PullRequest => ({ number, status, headSha });
@@ -49,16 +56,54 @@ export class FakeCodeHost implements CodeHost {
     return publicPart(this.find(number));
   }
 
+  /** A head that already holds main moves main to it. Otherwise GitHub makes a merge commit of main and the head. */
   async merge({ number, expectedHeadSha }: { readonly number: number; readonly expectedHeadSha: string }): Promise<void> {
+    this.world.count("merge", `${number} ${expectedHeadSha}`);
     const found = this.find(number);
     if (found.headSha !== expectedHeadSha) throw new HeadChangedError(`the pull request head is ${found.headSha}`);
     if (found.status !== "open") throw new Error("The pull request is not open.");
+    const { mainSha, requireUpToDate } = this.world.state;
+    const upToDate = this.world.isAncestor(mainSha, found.headSha);
+    if (requireUpToDate === true && !upToDate) throw new MainMovedError("the branch is not up to date with main");
+    let merged = found.headSha;
+    if (!upToDate) {
+      const files = this.world.mergeFiles(mainSha, found.headSha);
+      if (files === undefined) throw new Error("The pull request has a conflict with main.");
+      merged = this.world.addCommit(files, [mainSha, found.headSha]);
+    }
     const key = keyAtEnd(found.title);
     this.world.change(({ pullRequests, issues }) => ({
-      pullRequests: pullRequests.map((item) => (item.number === number ? { ...item, status: "merged", merges: item.merges + 1 } : item)),
+      pullRequests: pullRequests.map((item) => (item.number === number ? { ...item, status: "merged", merges: item.merges + 1, mergeSha: merged } : item)),
       issues: issues.filter(({ issueKey }) => !key.startsWith(`${issueKey}.`)),
-      mainSha: found.headSha,
+      mainSha: merged,
     }));
+  }
+
+  async mergeCommit(number: number): Promise<string | undefined> {
+    const found = this.find(number);
+    return found.status === "merged" ? (found.mergeSha ?? found.headSha) : undefined;
+  }
+
+  async checkRuns(sha: string): Promise<readonly CheckRun[]> {
+    return this.world.checkRuns(sha);
+  }
+
+  /** GitHub's update of a pull request branch: a merge of main into it, never a rebase or a force. */
+  async updateBranch({ number, expectedHeadSha }: { readonly number: number; readonly expectedHeadSha: string }): Promise<void> {
+    this.world.count("update_branch", `${number} ${expectedHeadSha}`);
+    const found = this.find(number);
+    if (found.status !== "open") throw new Error("The pull request is not open.");
+    if (found.headSha !== expectedHeadSha) throw new HeadChangedError(`the pull request head is ${found.headSha}`);
+    const { mainSha } = this.world.state;
+    if (this.world.isAncestor(mainSha, found.headSha)) throw new Error("There are no new commits on the base branch.");
+    const files = this.world.mergeFiles(found.headSha, mainSha);
+    if (files === undefined) throw new UpdateConflictError("main cannot be merged without a conflict");
+    const sha = this.world.addCommit(files, [found.headSha, mainSha]);
+    this.world.change(({ pullRequests, branches }) => ({
+      pullRequests: pullRequests.map((item) => (item.number === number ? { ...item, headSha: sha } : item)),
+      branches: { ...branches, [found.branch]: { sha, pushes: branches[found.branch]?.pushes ?? 0 } },
+    }));
+    this.world.analyseUpdate(found.branch, sha);
   }
 
   private find(number: number): FakePullRequest {

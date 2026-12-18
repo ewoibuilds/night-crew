@@ -68,6 +68,23 @@ export class HeadChangedError extends Error {
   override readonly name = "HeadChangedError";
 }
 
+/** `merge` throws this when GitHub says the branch is not up to date with main. Nothing is merged. */
+export class MainMovedError extends Error {
+  override readonly name = "MainMovedError";
+}
+
+/** `updateBranch` throws this when main cannot be merged into the branch without a conflict. Nothing changes. */
+export class UpdateConflictError extends Error {
+  override readonly name = "UpdateConflictError";
+}
+
+/** One check run on a commit, as GitHub lists it. `conclusion` is null until the run has completed. */
+export interface CheckRun {
+  readonly name: string;
+  readonly status: string;
+  readonly conclusion: string | null;
+}
+
 export interface CodeHost {
   mainHead(): Promise<string>;
   branchHead(branch: string): Promise<string | undefined>;
@@ -77,6 +94,15 @@ export interface CodeHost {
   openPullRequest(request: { readonly branch: string; readonly title: string; readonly body: string }): Promise<PullRequest>;
   pullRequest(number: number): Promise<PullRequest>;
   merge(request: { readonly number: number; readonly expectedHeadSha: string }): Promise<void>;
+  /** The merge commit of a merged pull request, or undefined while it is not merged. */
+  mergeCommit(number: number): Promise<string | undefined>;
+  /** Every check run on a commit, whatever its state. */
+  checkRuns(sha: string): Promise<readonly CheckRun[]>;
+  /**
+   * Merges main into the pull request's branch, only while its head is `expectedHeadSha`. Never rebases and never
+   * forces. GitHub may take a moment: the new head shows on the pull request afterwards.
+   */
+  updateBranch(request: { readonly number: number; readonly expectedHeadSha: string }): Promise<void>;
 }
 
 export interface Builder {
@@ -167,6 +193,10 @@ export interface Worktrees {
   inspect(worktree: string): Promise<WorktreeState | undefined>;
   diff(worktree: string, baseSha: string): Promise<WorktreeDiff>;
   commit(worktree: string, message: string): Promise<string>;
+  /** Fetches a crew branch from the fork, and returns its head. */
+  fetchBranch(branch: string): Promise<string>;
+  /** The parents of a commit the clone has, in order. */
+  parents(sha: string): Promise<readonly string[]>;
 }
 
 export interface CrewAdapters {

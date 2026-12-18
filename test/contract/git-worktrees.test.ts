@@ -59,6 +59,23 @@ test("create fetches a base commit the clone lacks, with the token, and checks i
   await assert.rejects(worktrees.create(join(root, "worktrees", "attempt-2"), "c".repeat(40)), /neither in the clone nor on master/);
 });
 
+test("fetchBranch fetches a crew branch into its own ref, moves no branch of the clone, and parents reads a merge in order", async (t) => {
+  const { fake, worktrees, clone, base } = await setUp(t);
+  const candidate = await fake.commit("the candidate");
+  await git(fake.work, "push", "-q", fake.bare, `${candidate}:refs/heads/nightcrew/key/attempt-1`);
+  const main = await fake.advanceMain("somebody else's change");
+  const tree = (await git(fake.bare, "merge-tree", "--write-tree", candidate, main)).split("\n", 1)[0] ?? "";
+  const merged = await git(fake.bare, "commit-tree", tree, "-p", candidate, "-p", main, "-m", "update");
+  await git(fake.bare, "update-ref", "refs/heads/nightcrew/key/attempt-1", merged);
+  assert.equal(await worktrees.fetchBranch("nightcrew/key/attempt-1"), merged);
+  assert.equal(await git(clone, "rev-parse", "refs/nightcrew/pr/nightcrew/key/attempt-1"), merged);
+  assert.equal(await git(clone, "rev-parse", MAIN), base, "no branch of the clone moved");
+  assert.deepEqual(await worktrees.parents(merged), [candidate, main]);
+  assert.deepEqual(await worktrees.parents(candidate), [base]);
+  await assert.rejects(worktrees.fetchBranch(MAIN), /crew's own branches/);
+  await assert.rejects(worktrees.parents("c".repeat(40)), /neither in the clone nor on master/);
+});
+
 test("diff stages everything, reads as the guards expect, and shows a rename as a removal and an addition", async (t) => {
   const { root, worktrees, base } = await setUp(t);
   const worktree = join(root, "worktrees", "attempt-1");

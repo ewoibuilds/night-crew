@@ -12,7 +12,7 @@ import { FakeGitHub, git, MAIN, OWNER, READ_ONLY_TOKEN, REPO } from "../fakes/gi
 import { ManualClock } from "../support/clock.js";
 import { TEST_TOKEN } from "../support/fake-http.js";
 import { GIT, recordingGit } from "../support/git.js";
-import { CODE_HOST_RULES, type CodeHostCase } from "./code-host.js";
+import { CODE_HOST_RULES, CODE_HOST_UPDATE_RULES, type CodeHostCase, type UpdateCase } from "./code-host.js";
 
 const BRANCH = "nightcrew/key/attempt-1";
 
@@ -81,6 +81,30 @@ for (const { name, check } of CODE_HOST_RULES) {
     // What the rule leaves on the fork: the candidate on the branch, or no branch at all, and never the other commit.
     assert.ok([undefined, given.sha].includes(await fake.head(given.branch)), "the branch holds the candidate or nothing");
     assert.deepEqual(commands.filter(({ command }) => command !== GIT), [], "only the configured git ran");
+  });
+}
+
+for (const { name, check } of CODE_HOST_UPDATE_RULES) {
+  test(`the GitHub code host: ${name}`, async (t) => {
+    const { fake, commands, given } = await createCase(t);
+    const update: UpdateCase = {
+      ...given,
+      moveMain: () => fake.advanceMain("somebody else's change"),
+      addCheckRun: (sha, run) => {
+        fake.options.checkRuns[sha] = [...(fake.options.checkRuns[sha] ?? []), run];
+      },
+      requireUpToDate: () => {
+        fake.options.requireUpToDate = true;
+      },
+      parentsOf: (sha) => fake.parents(sha),
+    };
+    await check(update);
+    // The branch holds the candidate, an update of it with main, or nothing; never the other commit.
+    const head = await fake.head(given.branch);
+    assert.ok(head === undefined || head === given.sha || (await fake.parents(head))[0] === given.sha, "the branch holds the candidate or its update");
+    assert.deepEqual(commands.filter(({ command }) => command !== GIT), [], "only the configured git ran");
+    const writes = fake.http.requests.filter(({ method }) => method !== "GET").map(({ method, url }) => `${method} ${new URL(url, fake.origin).pathname}`);
+    assert.ok(writes.every((write) => /^(POST \/repos\/[^/]+\/[^/]+\/pulls|PUT \/repos\/[^/]+\/[^/]+\/pulls\/\d+\/(merge|update-branch)|POST \/[^/]+\/[^/]+\.git\/git-receive-pack)$/u.test(write)), writes.join(", "));
   });
 }
 

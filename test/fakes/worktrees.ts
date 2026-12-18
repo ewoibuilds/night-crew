@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync
 import { dirname, join } from "node:path";
 import type { WorktreeDiff, Worktrees, WorktreeState } from "../../src/adapters/types.js";
 import { sha256 } from "../../src/util/hash.js";
-import { commitId, type FakeWorld, type Files } from "./world.js";
+import type { FakeWorld, Files } from "./world.js";
 
 const HEAD = ".fake-head";
 
@@ -63,11 +63,21 @@ export class FakeWorktrees implements Worktrees {
   }
 
   async commit(worktree: string): Promise<string> {
-    const files = readFiles(worktree);
-    const sha = commitId(files, this.head(worktree));
-    this.world.change(({ commits }) => ({ commits: { ...commits, [sha]: files } }));
+    const sha = this.world.addCommit(readFiles(worktree), [this.head(worktree)]);
     writeFileSync(join(worktree, HEAD), sha);
     return sha;
+  }
+
+  async fetchBranch(branch: string): Promise<string> {
+    this.world.count("fetch_branch", branch);
+    const found = this.world.state.branches[branch];
+    if (found === undefined) throw new Error(`The branch ${branch} does not exist.`);
+    return found.sha;
+  }
+
+  async parents(sha: string): Promise<readonly string[]> {
+    this.world.files(sha);
+    return this.world.parentsOf(sha);
   }
 
   private head(worktree: string): string {
