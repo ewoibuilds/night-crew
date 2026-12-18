@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CredentialError } from "../adapters/ask.js";
 import { GIT_TOKEN_VARIABLE, GitHub, gitRefusal, gitRemoteInvocation, type GitHubSettings } from "../adapters/github.js";
-import { isObject, isString } from "../adapters/http.js";
+import { isCount, isObject, isString } from "../adapters/http.js";
 import { SonarQube, type SonarSettings } from "../adapters/sonarqube.js";
 import { buildBlocks } from "../notify/blocks.js";
 import { SlackWebhook, type SlackSettings } from "../notify/slack.js";
@@ -15,6 +15,15 @@ import { limitText } from "../util/limit-text.js";
 
 const GIT_TIMEOUT_MS = 60_000;
 const REFUSED = new Set([403, 404]);
+
+interface SecretList {
+  readonly total_count: number;
+  readonly secrets: readonly unknown[];
+}
+
+/** A count, and never more listed secrets than it counts, so a count of 0 beside a listed secret is no answer. */
+const isSecretList = (value: unknown): value is SecretList =>
+  isObject(value) && isCount(value["total_count"]) && Array.isArray(value["secrets"]) && value["secrets"].length <= value["total_count"];
 
 export interface ProbeSettings {
   readonly sonar: SonarSettings;
@@ -94,6 +103,7 @@ export class Probe {
       return `${login} has the role write on the fork`;
     });
     await this.check("Admin reads", () => this.adminReads());
+    await this.check("Actions secrets", () => this.actionsSecrets());
     await this.check("Receive-pack", () => this.receivePack());
     await this.check("Slack", () => this.slack());
     return this.result();
@@ -120,16 +130,29 @@ export class Probe {
     return login;
   }
 
-  /** An account with write access cannot read hooks or Actions secrets. One that can is more than the crew needs. */
+  /** Only an admin can read hooks and deploy keys. A token that can is more than the crew needs. */
   private async adminReads(): Promise<string> {
     const repo = `/repos/${this.options.settings.github.repo}`;
     const readable: string[] = [];
-    for (const path of [`${repo}/hooks`, `${repo}/actions/secrets`]) {
+    for (const path of [`${repo}/hooks`, `${repo}/keys`]) {
       const answer = await this.github.http.request({ path, accept: [...REFUSED] });
       if (!REFUSED.has(answer.status)) readable.push(`${path} answered ${answer.status}`);
     }
     if (readable.length > 0) return this.failed(`admin reads are allowed: ${readable.join(", ")}`);
-    return "hooks and Actions secrets are refused";
+    return "hooks and deploy keys are refused";
+  }
+
+  /**
+   * Any write collaborator can list and overwrite Actions secrets, so the fork must hold none: its workflow gets its
+   * SonarQube token through OIDC and reads no stored secret. Only a 200 with a count of 0 passes.
+   */
+  private async actionsSecrets(): Promise<string> {
+    const path = `/repos/${this.options.settings.github.repo}/actions/secrets`;
+    const answer = await this.github.http.request({ path, accept: [...REFUSED] });
+    if (REFUSED.has(answer.status)) return this.failed(`${path} answered ${answer.status}, so the fork's Actions secrets cannot be counted`);
+    const { total_count: count } = this.github.http.parse(answer, isSecretList, "the fork's Actions secrets");
+    if (count > 0) return this.failed(`the fork holds ${count} Actions secrets; its workflow needs none, and a write account can overwrite them`);
+    return "the fork holds no Actions secrets";
   }
 
   /**
