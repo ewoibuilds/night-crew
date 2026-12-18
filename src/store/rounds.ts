@@ -51,6 +51,12 @@ export class RoundStore {
     return Number(row?.["taken"]);
   }
 
+  /** The jobs of the whole run, by the state they are in now. */
+  runJobCounts(runId: string): Record<string, number> {
+    const rows = this.db.prepare("SELECT state, COUNT(*) AS jobs FROM jobs WHERE planned_run = ? GROUP BY state ORDER BY state").all(runId);
+    return Object.fromEntries(rows.map((row) => [String(row["state"]), Number(row["jobs"])]));
+  }
+
   /** The jobs this round planned, by the state they are in now. */
   jobCounts(runId: string, number: number): Record<string, number> {
     const rows = this.db

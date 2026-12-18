@@ -1,9 +1,11 @@
 import { randomBytes } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { CredentialError } from "./adapters/ask.js";
 import type { CrewAdapters } from "./adapters/types.js";
 import { report } from "./agents/reporter.js";
 import { startSentinel } from "./agents/sentinel.js";
 import { DEFAULT_LIMITS, type CrewLimits } from "./config/limits.js";
+import { Notifier, reportHeadline, type NotifierOptions } from "./notify/notifier.js";
 import { disableTelemetry } from "./config/telemetry.js";
 import { machineProblems } from "./doctor/machine.js";
 import { FatalError, STOP_EXIT_CODES, type StopReason } from "./domain/stop-reasons.js";
@@ -42,6 +44,8 @@ export interface CrewOptions {
   readonly processes?: ProcessLayer;
   readonly stop?: StopControl;
   readonly preflight?: () => string[];
+  /** Sends critical messages and reports to Slack beside the crew. Without it, nothing is sent. */
+  readonly slack?: NotifierOptions["slack"];
 }
 
 export const stateFiles = (folder: string) => ({
@@ -59,6 +63,7 @@ interface OpenedCrew {
   readonly start: Start;
   readonly last: LastStop | undefined;
   readonly inCrashLoop: boolean;
+  readonly notifier: Notifier | undefined;
 }
 
 const newRunId = (now: Date): string => `${now.toISOString().slice(0, 19).replaceAll(":", "-")}Z-${randomBytes(3).toString("hex")}`;
@@ -84,6 +89,9 @@ function openCrew(options: CrewOptions, self: HostProcess, mask: Mask, stop: Sto
     const unfinished = store.runs.unfinished();
     const runId = unfinished ?? newRunId(clock.now());
     const journal = new Journal(store.outbox, log, clock, runId);
+    // Listens before the catch-up, so a line a crash left out still becomes its message.
+    const notifier = options.slack === undefined ? undefined : new Notifier({ store, mask, clock, runId, limits, slack: options.slack });
+    if (notifier !== undefined) journal.observe((line) => notifier.take(line));
     const missing = journal.catchUp();
     const last = lastStop(store, log, unfinished);
     const recent = store.runs.recent(CRASH_LOOP);
@@ -117,7 +125,7 @@ function openCrew(options: CrewOptions, self: HostProcess, mask: Mask, stop: Sto
       journal.write({ agent: "supervisor", event: "mailbox.locked", result: `waited ${waitedMs} ms` }),
     );
     const services = { runId, startId: start.id, folders, store, journal, mailbox, adapters, limits, mask, stop, processes, hooks };
-    return { services, log, start, last, inCrashLoop };
+    return { services, log, start, last, inCrashLoop, notifier };
   } catch (error) {
     store.close();
     throw error;
@@ -144,8 +152,9 @@ async function work(opened: OpenedCrew, preflight: () => string[]): Promise<Stop
 }
 
 /** Starts everything that runs beside the job loop, and returns a function that ends all of it. */
-function startWatches({ services, start }: OpenedCrew, self: HostProcess): () => void {
+function startWatches({ services, start, notifier }: OpenedCrew, self: HostProcess): () => void {
   const { stop, limits, folders, adapters, journal, store } = services;
+  notifier?.start((facts) => journal.write(facts));
   const files = stateFiles(folders.state);
   const operatorStop = (note: string, graceMs?: number): void => {
     journal.write({ agent: "supervisor", event: "stop.asked", result: note });
@@ -189,12 +198,21 @@ function lastResortFor({ journal, folders, mask, adapters, runId }: CrewServices
   };
 }
 
+function headlineOf(runsFolder: string, file: string): string | undefined {
+  try {
+    return reportHeadline(readFileSync(safePath(runsFolder, file), "utf8"));
+  } catch {
+    return undefined;
+  }
+}
+
 const CRITICAL_STOPS: ReadonlySet<StopReason> = new Set<StopReason>(["fatal", "crash_loop", "circuit_open", "preflight_failed"]);
 
-async function finish({ services, log, start }: OpenedCrew, { reason, note }: StopRequest): Promise<void> {
+async function finish({ services, log, start, notifier }: OpenedCrew, { reason, note }: StopRequest): Promise<void> {
   const { journal, store, folders, mask, runId, adapters } = services;
   // Recorded first, so nothing beside the loop writes after the stop's own lines.
   services.stop.ask({ reason, note });
+  notifier?.quiet();
   journal.publish();
   journal.write({
     agent: "supervisor",
@@ -204,7 +222,8 @@ async function finish({ services, log, start }: OpenedCrew, { reason, note }: St
     data: { note, exit: STOP_EXIT_CODES[reason] },
   });
   journal.flush();
-  await report({ runsFolder: folders.runs, runId, mask });
+  const reportFile = await report({ runsFolder: folders.runs, runId, mask });
+  if (notifier !== undefined) await notifier.finish(headlineOf(folders.runs, reportFile));
   store.runs.end(start, reason, adapters.clock.now().toISOString());
   log.close();
   store.close();

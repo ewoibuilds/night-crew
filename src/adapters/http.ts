@@ -46,6 +46,8 @@ export interface HttpClientOptions {
   /** The longest wait for a rate limit or `Retry-After`. A longer one is no answer. */
   readonly maxWaitMs?: number;
   readonly maxBodyBytes?: number;
+  /** False returns a limited answer to the caller, which schedules its own retry. Slack's sender uses this. */
+  readonly waitForLimits?: boolean;
 }
 
 const SECOND = 1_000;
@@ -238,6 +240,7 @@ export class HttpClient {
 
   /** How long a limited answer asks the crew to wait, or undefined when it is not a limit. */
   private pauseFor({ status, headers, text }: HttpAnswer): number | undefined {
+    if (this.options.waitForLimits === false) return undefined;
     if (status !== 429 && status !== 403 && status !== 503) return undefined;
     const retryAfter = this.retryAfterMs(headers.get("retry-after"));
     if (retryAfter !== undefined) return retryAfter;

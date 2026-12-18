@@ -1,0 +1,199 @@
+import assert from "node:assert/strict";
+import { join } from "node:path";
+import { test, type TestContext } from "node:test";
+import { CredentialError } from "../../src/adapters/ask.js";
+import type { CodeHost } from "../../src/adapters/types.js";
+import { buildBlocks, hidePaths } from "../../src/notify/blocks.js";
+import { CLAIM_MS, enqueueMessage, OutboxSender, webhooksFor } from "../../src/notify/notifier.js";
+import { webhookProblem } from "../../src/notify/slack.js";
+import { createMask } from "../../src/runlog/mask.js";
+import { CrewStore } from "../../src/store/store.js";
+import { GOOD } from "../fakes/world.js";
+import { FakeSlack, sectionOf, type SlackMode } from "../fakes/slack-server.js";
+import { ManualClock } from "../support/clock.js";
+import { tempFolder } from "../support/files.js";
+import { issue, TestNight } from "../support/night.js";
+
+const MINUTE = 60_000;
+const mask = createMask();
+
+function openStore(t: TestContext): { store: CrewStore; file: string } {
+  const file = join(tempFolder(t, "slack"), "crew.sqlite");
+  const store = CrewStore.open(file);
+  t.after(() => store.close());
+  return { store, file };
+}
+
+function senderFor(store: CrewStore, slack: FakeSlack, clock: ManualClock, by = "test"): OutboxSender {
+  const webhooks = webhooksFor({ webhooks: slack.webhooks(), allowPlainHttp: true, timeoutMs: 500 }, { mask, clock, signal: new AbortController().signal });
+  return new OutboxSender(store.slack, webhooks, clock, by);
+}
+
+const put = (store: CrewStore, key: string, clock: ManualClock, kind: "summary" | "crew_down" = "summary"): boolean =>
+  enqueueMessage(store.slack, { kind, key, text: `message ${key}` }, { runId: "run-1", mask, at: clock.now() });
+
+test("the outbox keeps a message across a close and a reopen, and it is sent once", async (t) => {
+  const clock = new ManualClock();
+  const file = join(tempFolder(t, "slack"), "crew.sqlite");
+  const first = CrewStore.open(file);
+  assert.ok(put(first, "crew_down:1", clock, "crew_down"));
+  first.close();
+  const store = CrewStore.open(file);
+  t.after(() => store.close());
+  assert.equal(store.slack.backlog(), 1);
+  const slack = await FakeSlack.start(t);
+  const sender = senderFor(store, slack, clock);
+  assert.equal(await sender.sendDue(), 1);
+  assert.equal(await sender.sendDue(), 0);
+  assert.deepEqual(slack.received().map(({ route }) => route), ["critical"]);
+  assert.equal(store.slack.backlog(), 0);
+});
+
+test("a message key is held back for 30 minutes", (t) => {
+  const { store } = openStore(t);
+  const clock = new ManualClock();
+  assert.ok(put(store, "summary:a", clock));
+  clock.advance(29 * MINUTE);
+  assert.equal(put(store, "summary:a", clock), false);
+  assert.ok(put(store, "summary:b", clock), "another key is not held back");
+  clock.advance(2 * MINUTE);
+  assert.ok(put(store, "summary:a", clock));
+});
+
+test("at most 10 messages go out in any minute", async (t) => {
+  const { store } = openStore(t);
+  const clock = new ManualClock();
+  const slack = await FakeSlack.start(t);
+  for (let number = 0; number < 15; number += 1) put(store, `summary:${number}`, clock);
+  const sender = senderFor(store, slack, clock);
+  assert.equal(await sender.sendDue(), 10);
+  clock.advance(59_000);
+  assert.equal(await senderFor(store, slack, clock, "another process").sendDue(), 0, "the count is shared through the database");
+  clock.advance(2_000);
+  assert.equal(await sender.sendDue(), 5);
+  assert.equal(slack.received().length, 15);
+});
+
+test("a failing send waits 30 s, then longer, and Retry-After is respected", async (t) => {
+  const { store } = openStore(t);
+  const clock = new ManualClock();
+  const slack = await FakeSlack.start(t, "fail");
+  put(store, "summary:a", clock);
+  const sender = senderFor(store, slack, clock);
+  assert.equal(await sender.sendDue(), 0);
+  const [failed] = store.slack.all();
+  assert.equal(failed?.tries, 1);
+  assert.match(failed?.lastError ?? "", /answered 500/);
+  assert.ok(!(failed?.lastError ?? "").includes("/services/"), "the webhook's path is never in an error");
+  clock.advance(29_000);
+  assert.equal(await sender.sendDue(), 0);
+  assert.equal(slack.http.requests.length, 1, "nothing is tried before the wait is over");
+  slack.mode = "slow";
+  clock.advance(1_000);
+  assert.equal(await sender.sendDue(), 0);
+  slack.mode = "ok";
+  clock.advance(89_000);
+  assert.equal(await sender.sendDue(), 0, "Retry-After asked for 90 s");
+  clock.advance(1_000);
+  assert.equal(await sender.sendDue(), 1);
+});
+
+test("a claimed message is not taken by another process until its claim runs out", (t) => {
+  const { store } = openStore(t);
+  const clock = new ManualClock();
+  put(store, "summary:a", clock);
+  const at = (): string => clock.now().toISOString();
+  assert.ok(store.slack.claimNext("crew", at(), CLAIM_MS));
+  assert.equal(store.slack.claimNext("watchdog", at(), CLAIM_MS), undefined);
+  clock.advance(CLAIM_MS + 1);
+  assert.ok(store.slack.claimNext("watchdog", at(), CLAIM_MS));
+});
+
+test("messages are masked, hide local paths, cannot mention anyone, and only critical ones say @here", () => {
+  const secret = "a-secret-value-of-the-crew";
+  const text = `<!channel> <@U123> & <https://x.example|click> in /home/owner/crew/state/crew.sqlite with ${secret}`;
+  const critical = JSON.parse(buildBlocks({ kind: "crew_stop", text, runId: "run-1", time: "2026-12-18T00:00:00.000Z" }, createMask([secret]))) as {
+    blocks: { type: string; text?: { text: string } }[];
+  };
+  const section = critical.blocks.find(({ type }) => type === "section")?.text?.text ?? "";
+  assert.ok(section.startsWith("<!here> "));
+  assert.equal((section.match(/<[!@]/gu) ?? []).length, 1, "only the crew's own <!here>");
+  assert.match(section, /&lt;!channel&gt; &lt;@U123&gt; &amp; &lt;https:\/\/x\.example\|click&gt;/u);
+  assert.match(section, /in \[path\] with \[masked\]/u);
+  assert.deepEqual(critical.blocks.map(({ type }) => type), ["header", "section", "context"]);
+  const report = buildBlocks({ kind: "summary", text: "x".repeat(5_000), runId: "run-1", time: "t" }, mask);
+  assert.ok(!report.includes("<!here>"));
+  assert.ok(report.includes(" [cut]"));
+  assert.equal(hidePaths("see https://github.com/owner/repo/pull/1 and library/module.py"), "see https://github.com/owner/repo/pull/1 and library/module.py");
+});
+
+test("only Slack's own webhooks are accepted", () => {
+  const slackHook = ["https://hooks.", "slack.com/services/", "T0/B0/x"].join("");
+  assert.equal(webhookProblem(slackHook), undefined);
+  assert.match(webhookProblem("https://evil.example/services/T0/B0/x") ?? "", /not on/);
+  assert.match(webhookProblem(["https://hooks.", "slack.com/other/x"].join("")) ?? "", /not an incoming webhook/);
+  assert.match(webhookProblem("http://127.0.0.1:9/services/x") ?? "", /not on/);
+  assert.equal(webhookProblem("http://127.0.0.1:9/services/x", true), undefined);
+});
+
+/** The parts of a night that show its pacing: the job steps in order, the rounds and the stop. */
+function pacing(night: TestNight): unknown {
+  return {
+    jobs: night.jobs(),
+    states: night.events("job.state").map(({ job_id, result }) => [job_id, result]),
+    rounds: night.events("round.start").length,
+    stop: night.events("crew.stop").map(({ result }) => result),
+  };
+}
+
+for (const mode of ["fail", "hang"] as const satisfies readonly SlackMode[]) {
+  test(`a Slack that ${mode === "fail" ? "answers 500" : "never answers"} slows no job`, async (t) => {
+    const quiet = TestNight.with(t, { 1: {}, 2: { testsPass: [false, true] } });
+    assert.equal(await quiet.run(), "window_closed");
+    const slack = await FakeSlack.start(t, mode);
+    const night = TestNight.with(t, { 1: {}, 2: { testsPass: [false, true] } });
+    const started = Date.now();
+    assert.equal(await night.run({ slack: { webhooks: slack.webhooks(), allowPlainHttp: true, timeoutMs: 200, pollMs: 5, flushMs: 300 } }), "window_closed");
+    assert.deepEqual(pacing(night), pacing(quiet));
+    assert.ok(Date.now() - started < 30_000);
+    assert.ok(slack.http.requests.length > 0, "the crew did try to send");
+    assert.equal(night.events("slack.failing").length, 1, "one line for the outage");
+    assert.equal(night.events("crew.stop").at(-1)?.event, night.events().at(-1)?.event, "nothing is written after the stop");
+    night.withStore((store) => assert.ok(store.slack.backlog() > 0, "the messages wait for the next start"));
+  });
+}
+
+test("a critical issue that is not fixed is sent to critical with @here, and the report goes to report", async (t) => {
+  const slack = await FakeSlack.start(t);
+  const night = new TestNight(tempFolder(t, "night"));
+  night.world.create([
+    { issue: issue(1, "CRITICAL"), script: { ...GOOD, testsPass: [false, false, false] } },
+    { issue: issue(2, "MINOR"), script: { ...GOOD, testsPass: [false, false, false] } },
+  ]);
+  await night.run({ slack: { webhooks: slack.webhooks(), allowPlainHttp: true, pollMs: 5 } });
+  const parked = night.jobs().filter(({ state }) => state === "PARKED" || state === "QUARANTINED");
+  assert.equal(parked.length, 2);
+  const received = slack.received();
+  const critical = received.filter(({ route }) => route === "critical");
+  assert.equal(critical.length, 1, "the MINOR issue is only in the reports");
+  assert.match(sectionOf(critical[0] ?? { route: "", body: { text: "", blocks: [] } }), /^<!here> CRITICAL python:S1481 in library\/module_1\.py was not fixed/u);
+  const reports = received.filter(({ route }) => route === "report").map(({ body }) => body.text);
+  assert.ok(reports.includes("Morning Report"));
+  assert.ok(received.every(({ body }) => !JSON.stringify(body).includes(night.root)), "no local path reaches Slack");
+});
+
+test("a night that ends on a refused credential sends one crew_stop critical message", async (t) => {
+  const slack = await FakeSlack.start(t);
+  const night = TestNight.with(t, { 1: {} });
+  const real = night.adapters.codeHost;
+  const push = async (): Promise<never> => {
+    throw new CredentialError({ variable: "NIGHTCREW_GITHUB_TOKEN", host: "github.com", method: "POST", path: "/git-receive-pack", status: 401 });
+  };
+  night.adapters = { ...night.adapters, codeHost: Object.assign(Object.create(real) as CodeHost, { push }) };
+  assert.equal(await night.run({ slack: { webhooks: slack.webhooks(), allowPlainHttp: true, pollMs: 5 } }), "fatal");
+  const critical = slack.received().filter(({ route }) => route === "critical");
+  assert.equal(critical.length, 1);
+  assert.equal(critical[0]?.body.text, "<!here> Night Crew stopped");
+  assert.match(sectionOf(critical[0] ?? { route: "", body: { text: "", blocks: [] } }), /The crew stopped: fatal: .*refused NIGHTCREW_GITHUB_TOKEN/u);
+  night.withStore((store) => assert.equal(store.slack.backlog(), 0));
+});
