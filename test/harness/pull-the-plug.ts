@@ -14,11 +14,14 @@ const CREW = new URL("./crew-child.js", import.meta.url);
 export const startCrew = (t: Cleanup, night: TestNight, options: ChildOptions = {}): ChildHandle =>
   startChild(t, CREW, [night.root, JSON.stringify(options)]);
 
-/** One job that merges, one too risky, one that always fails the gate and one whose issue is gone. */
+/**
+ * One job that merges after its branch is updated with main, one too risky, one that always fails the gate and one
+ * whose issue is gone.
+ */
 export function plugNight(root: string): TestNight {
   const night = new TestNight(root);
   night.world.create([
-    { issue: issue(1), script: GOOD },
+    { issue: issue(1), script: { ...GOOD, mainMovesWhenOpened: true } },
     { issue: issue(2, "BLOCKER"), script: GOOD },
     { issue: issue(3), script: { ...GOOD, gate: ["ERROR"] } },
     { issue: issue(4), script: { ...GOOD, open: false } },

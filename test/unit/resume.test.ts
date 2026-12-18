@@ -6,7 +6,7 @@ import { CredentialError } from "../../src/adapters/ask.js";
 import type { Builder, CodeHost } from "../../src/adapters/types.js";
 import { StopControl } from "../../src/process/stop-control.js";
 import { branchName } from "../../src/domain/job-key.js";
-import { judgeBranch, judgeFoundPullRequest, judgeMerged } from "../../src/omega/side-effects.js";
+import { judgeBranch, judgeFoundPullRequest, judgeMerged, judgeUpdated } from "../../src/omega/side-effects.js";
 import { REVIEWER_MODEL } from "../fakes/adapters.js";
 import { gateKey } from "../fakes/world.js";
 import { assertNothingRepeated, assertOneOfEverything } from "../harness/assertions.js";
@@ -41,6 +41,30 @@ test("a merge intent is done only when our commit was merged", () => {
     assert.equal(seen.kind === "refused" && seen.reason, "unexplained");
   }
 });
+
+test("an update intent is done once the pull request has another head", () => {
+  assert.deepEqual(judgeUpdated({ number: 7, status: "open", headSha: "b" }, "a"), { kind: "done", result: "b" });
+  assert.deepEqual(judgeUpdated({ number: 7, status: "open", headSha: "a" }, "a"), { kind: "not_done" });
+  for (const status of ["merged", "closed"] as const) {
+    const seen = judgeUpdated({ number: 7, status, headSha: "b" }, "a");
+    assert.equal(seen.kind === "refused" && seen.reason, "unexplained");
+  }
+});
+
+for (const point of ["intent:update_branch", "effect:update_branch"]) {
+  test(`a crash at ${point} updates the branch once, retests it and merges the new head`, async (t) => {
+    const night = TestNight.with(t, { 1: { mainMovesWhenOpened: true } });
+    await crash(night, point);
+    const tested = candidateOf(night);
+    assert.equal(await night.run(), "window_closed");
+    assert.deepEqual(firstEnd(night), MERGED);
+    const merged = candidateOf(night);
+    assert.deepEqual(night.world.calls("update_branch").map(({ subject }) => subject), [`1 ${tested}`], "updated once");
+    assert.deepEqual(night.world.parentsOf(merged)[0], tested);
+    assert.deepEqual(night.world.calls("merge").map(({ subject }) => subject), [`1 ${merged}`]);
+    assertOneOfEverything(night);
+  });
+}
 
 test("another commit on the remote branch parks the job as a conflict", async (t) => {
   const night = TestNight.with(t, { 1: {} });

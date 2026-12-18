@@ -46,7 +46,9 @@ test("candidate 2 starts from candidate 1's base in a new worktree, and is told 
   assert.equal(first?.baseSha, base);
   assert.equal(second?.baseSha, base, "the same base, not main's new head");
   assert.notEqual(second?.worktree, first?.worktree);
-  assert.equal(night.world.calls("worktree").length, 2, "each candidate has its own worktree");
+  // Main moved, so the branch that reaches the merge is also retested, in a worktree of its own.
+  const candidateWorktrees = night.world.calls("worktree").filter(({ subject }) => !subject.includes("-retest-"));
+  assert.equal(candidateWorktrees.length, 2, "each candidate has its own worktree");
 
   const briefs = briefsOf(night);
   assert.equal(briefs.length, 2);

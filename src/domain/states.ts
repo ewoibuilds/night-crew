@@ -30,6 +30,7 @@ export const isActive = (state: JobState): boolean => !TERMINAL.has(state) && !W
 
 export const PARK_REASONS = [
   "attempts_exhausted",
+  "checks_not_ok",
   "conflict",
   "fixer_budget_cap",
   "fixer_runs_used",
@@ -39,6 +40,7 @@ export const PARK_REASONS = [
   "main_moved",
   "orphan_alive",
   "permission_denied",
+  "retest_failed",
   "review_changed_files",
   "review_undecided",
   "unexplained",

@@ -28,7 +28,7 @@ test("every message is acknowledged once its step is committed", async (t) => {
   const mailbox = JSON.parse(readFileSync(join(night.folders.state, "mailbox.json"), "utf8")) as { deliveries: { status: string }[] };
   const rounds = night.events("round.start").length;
   assert.ok(rounds >= 2, "the night goes on after its first round");
-  assert.equal(mailbox.deliveries.length, 2 * rounds + 15, "a scout and a plan in each round, and 15 job steps");
+  assert.equal(mailbox.deliveries.length, 2 * rounds + 17, "a scout and a plan in each round, and 17 job steps");
   assert.ok(mailbox.deliveries.every(({ status }) => status === "acknowledged"));
 });
 

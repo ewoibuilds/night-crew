@@ -42,6 +42,8 @@ const STEP_WORK: Readonly<Record<JobStep, (run: JobRun) => Promise<StepResult>>>
   gate: verifier.gate,
   push: supervisor.push,
   open_pr: supervisor.openPr,
+  update: supervisor.update,
+  retest: verifier.retest,
   merge_check: verifier.mergeCheck,
   merge: supervisor.merge,
 };
@@ -64,6 +66,12 @@ export function defineJobWorkflow(roles: readonly RoleAgent[]): AgentWorkflow {
       workflowLoopEdge("decide", "begin_attempt", {
         id: "next-attempt",
         maxPasses: MAX_ATTEMPTS,
+        until: { path: "output.toolResults.0.content.again", equals: false },
+      }),
+      // A merge that finds the head or main moved merges nothing and goes back to update the branch.
+      workflowLoopEdge("merge", "update", {
+        id: "merge-again",
+        maxPasses: supervisor.MERGE_PASSES,
         until: { path: "output.toolResults.0.content.again", equals: false },
       }),
     ],

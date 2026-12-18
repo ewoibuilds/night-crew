@@ -25,6 +25,8 @@ export interface Script {
   readonly checks?: readonly string[];
   /** The gate of each update of a branch with main, in order. Without it, an update gets the gate of its branch. */
   readonly updateGate?: readonly string[];
+  /** Somebody else's change lands on main right after the pull request opens, so its branch is stale. */
+  readonly mainMovesWhenOpened?: boolean;
 }
 
 export interface FakePullRequest extends PullRequest {

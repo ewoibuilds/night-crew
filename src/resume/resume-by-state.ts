@@ -71,8 +71,11 @@ async function recheckGate(services: CrewServices, run: JobRun): Promise<void> {
   const { job } = run;
   if (mergeIsDone(services, job)) return;
   if (job.state === "PR_OPEN") {
+    // After an update the head is new and not tested yet. The retest step checks it.
+    if (job.candidateSha !== null && services.store.intents.find(job.key, "update_branch", job.candidateSha) !== undefined) return;
     const refusal = await checkMerge(run);
-    if (refusal !== undefined) await parkJob(services, job, refusal.reason, refusal.note);
+    // When only main moved, the job updates its branch and tests it again.
+    if (refusal !== undefined && refusal.reason !== "main_moved") await parkJob(services, job, refusal.reason, refusal.note);
     return;
   }
   const { verdict, reading } = await waitForGate(services, run.gateTarget);

@@ -27,7 +27,8 @@ const RESUME_AFTER_STATE: Readonly<Record<JobState, KillPoint["resumesAt"]>> = {
   ANALYSING: same("push"),
   REVIEWING: same("review"),
   GATE_OK: same("open_pr"),
-  PR_OPEN: same("merge_check"),
+  // A stale branch is updated before the merge check.
+  PR_OPEN: same("update"),
   MERGED: same("lease"),
   PARKED: same("round_end"),
   QUARANTINED: same("lease"),
@@ -35,7 +36,8 @@ const RESUME_AFTER_STATE: Readonly<Record<JobState, KillPoint["resumesAt"]>> = {
 
 const EFFECTS: Readonly<Record<string, KillPoint["resumesAt"]>> = {
   push: { SIGKILL: "push", SIGHUP: "analyse" },
-  open_pr: { SIGKILL: "open_pr", SIGHUP: "merge_check" },
+  open_pr: { SIGKILL: "open_pr", SIGHUP: "update" },
+  update_branch: { SIGKILL: "update", SIGHUP: "retest" },
   merge: { SIGKILL: "merge", SIGHUP: "lease" },
 };
 

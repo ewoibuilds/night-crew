@@ -91,6 +91,26 @@ test("a database of schema version 1 is migrated in place and keeps its jobs", (
   assert.deepEqual(store.tokens.ofRound("night-1", 1), { tokens: 5, runs: 1, runsWithoutTokens: 0, usdMicros: 7, runsWithoutUsd: 0 });
 });
 
+test("migration 6 keeps every intent and allows an update of a branch", (t) => {
+  const file = join(tempFolder(t, "schema"), "crew.sqlite");
+  const old = new DatabaseSync(file);
+  old.exec(SCHEMA);
+  old.prepare("INSERT INTO meta (name, value) VALUES ('schema_version', '1')").run();
+  const v1 = new CrewStore(old);
+  v1.jobs.insert(JOB_KEY, FACTS, "scout", AT);
+  const merge = v1.intents.write({ jobKey: JOB_KEY, kind: "merge", sha: "a".repeat(40), mainSha: "b".repeat(40) }, AT, () => undefined);
+  v1.intents.resolve(merge.id, "a".repeat(40), AT, () => undefined);
+  assert.throws(() => v1.intents.write({ jobKey: JOB_KEY, kind: "update_branch", sha: "c".repeat(40), mainSha: null }, AT, () => undefined));
+  old.close();
+  const store = CrewStore.open(file);
+  t.after(() => store.close());
+  assert.deepEqual(store.intents.find(JOB_KEY, "merge", "a".repeat(40)), { ...merge, result: "a".repeat(40) });
+  const update = store.intents.write({ jobKey: JOB_KEY, kind: "update_branch", sha: "c".repeat(40), mainSha: "b".repeat(40) }, AT, () => undefined);
+  assert.ok(update.id > merge.id, "ids go on from the old table");
+  assert.deepEqual(store.intents.ofJob(JOB_KEY, "update_branch"), [update]);
+  assert.deepEqual(store.intents.open(), [update]);
+});
+
 test("rounds count up within a night, and the jobs of a round are counted by state", (t) => {
   const store = storeWithJob(t);
   store.runs.begin("night-1", 1, AT);

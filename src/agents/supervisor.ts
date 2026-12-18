@@ -128,8 +128,54 @@ export async function openPr(run: JobRun): Promise<StepResult> {
   return passed(`pull request ${settled.done} is open`, { details: { prNumber: Number(settled.done) } });
 }
 
-export async function merge(run: JobRun): Promise<StepResult> {
-  const settled = await settle(run, sideEffect(run, "merge"));
+/** How often a job may reach the merge: the first time, and after each update when main moved again. */
+export const MERGE_PASSES = 3;
+
+/** The updates GitHub made to the job's branch. A refused one parked the job. */
+const updatesOf = ({ services, job }: JobRun): number =>
+  services.store.intents.ofJob(job.key, "update_branch").filter(({ result }) => result !== null && !result.startsWith("refused")).length;
+
+/**
+ * Before the merge, the branch must hold the head of main. When main moved since the head was tested, GitHub merges
+ * main into the branch, only while the branch is still at the tested head. The new head is then tested again.
+ */
+export async function update(run: JobRun): Promise<StepResult> {
+  const { services, job } = run;
+  const { codeHost } = services.adapters;
+  const main = await askAdapter(services, { what: "the head of main", call: () => codeHost.mainHead(), accept: isText });
+  const started = services.store.intents.find(job.key, "update_branch", run.candidateSha);
+  if (started === undefined && main === run.baseSha) {
+    return passed("the branch is based on the head of main", { data: { update: false, main_sha: main } });
+  }
+  const settled = await settle(run, sideEffect(run, "update_branch", main));
   if ("refused" in settled) return parked(settled.refused.reason, settled.refused.note);
-  return passed(`pull request ${run.prNumber} is merged`);
+  return passed(`the branch was updated with main ${main}, its head is now ${settled.done}`, {
+    data: { update: true, main_sha: main, head_sha: settled.done },
+  });
+}
+
+/**
+ * Merges only the tested head. When GitHub answers that the head or main moved, nothing is merged and the job goes
+ * back to `update`, which updates the branch again or parks the job.
+ */
+export async function merge(run: JobRun): Promise<StepResult> {
+  const { services, prNumber } = run;
+  const testedSha = run.candidateSha;
+  const settled = await settle(run, sideEffect(run, "merge"));
+  if ("refused" in settled) {
+    const { reason, note } = settled.refused;
+    if (reason !== "main_moved" && reason !== "head_changed") return parked(reason, note);
+    const passes = updatesOf(run) + 1;
+    if (passes >= MERGE_PASSES) return parked(reason, `${note}; it moved again after ${passes - 1} update(s)`);
+    return { ...skipped(`nothing was merged because ${note}; the branch is updated again`), again: true, data: { tested_sha: testedSha } };
+  }
+  const mergedSha = await askAdapter(services, {
+    what: "the merge commit",
+    call: () => services.adapters.codeHost.mergeCommit(prNumber),
+    accept: orMissing(isText),
+  });
+  const updates = updatesOf(run);
+  return passed(`pull request ${prNumber} is merged`, {
+    data: { tested_sha: testedSha, merged_sha: mergedSha ?? null, updated: updates > 0, updates },
+  });
 }

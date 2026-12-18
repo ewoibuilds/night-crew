@@ -49,6 +49,10 @@ export class FakeCodeHost implements CodeHost {
     if (head === undefined) throw new Error("The branch does not exist.");
     const opened: FakePullRequest = { number: pullRequests.length + 1, status: "open", headSha: head.sha, branch, title, body, merges: 0 };
     this.world.change(() => ({ pullRequests: [...pullRequests, opened] }));
+    const issue = branch.slice("nightcrew/".length, branch.indexOf("."));
+    if (this.world.state.scripts[issue]?.mainMovesWhenOpened === true) {
+      this.world.commitOnMain((files) => ({ ...files, "elsewhere.py": `# changed by somebody else after ${branch}\n` }));
+    }
     return publicPart(opened);
   }
 
