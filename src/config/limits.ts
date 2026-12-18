@@ -54,6 +54,17 @@ export const FIXER_TIRION_LIMITS: TirionLimits = { maxModelRequests: 60, timeout
 
 export const REVIEWER_TIRION_LIMITS: TirionLimits = { maxModelRequests: 10, timeoutSeconds: 5 * 60 };
 
+/** Seconds each Verifier check may run. Bandit and pytest run twice, and together they stay inside one step's time. */
+export interface CheckTimeouts {
+  readonly ruff: number;
+  readonly bandit: number;
+  readonly api: number;
+  readonly gitleaks: number;
+  readonly pytest: number;
+}
+
+export const CHECK_TIMEOUT_SECONDS: CheckTimeouts = { ruff: 60, bandit: 120, api: 120, gitleaks: 60, pytest: 10 * 60 };
+
 /** How long the crew waits past Tirion's own timeout before it stops the process itself. */
 export const TIRION_GRACE_MS = MINUTE;
 

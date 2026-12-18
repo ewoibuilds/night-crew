@@ -78,7 +78,8 @@ export function fakeAdapters(world: FakeWorld, options: FakeOptions = {}): CrewA
     tests: {
       run: async (context) => {
         const { script, number } = await enter("verifier", context);
-        return { passed: answer(script.testsPass, number), output: "tests: 1 failed" };
+        const green = answer(script.testsPass, number);
+        return { passed: green, check: "pytest-3.14", output: green ? "" : "tests: 1 failed" };
       },
     },
     behaviour: {

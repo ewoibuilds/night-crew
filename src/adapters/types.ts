@@ -81,8 +81,22 @@ export interface Builder {
   fix(context: AttemptContext, brief: string): Promise<TirionResult>;
 }
 
+/** The change the checks look at: the commit it starts from, and the files it changed. */
+export interface CheckedChange {
+  readonly baseSha: string;
+  readonly files: readonly string[];
+}
+
+export interface SuiteResult {
+  readonly passed: boolean;
+  /** The check that failed, or the last one that ran when all passed. */
+  readonly check: string;
+  /** The failed check's output, masked and cut short. Empty when all passed. */
+  readonly output: string;
+}
+
 export interface TestSuite {
-  run(context: AttemptContext): Promise<{ readonly passed: boolean; readonly output: string }>;
+  run(context: AttemptContext, change: CheckedChange): Promise<SuiteResult>;
 }
 
 /**
