@@ -134,14 +134,15 @@ export function readResultFile(path: string): string | undefined {
   }
 }
 
-/**
- * The process exit code decides. The file adds detail, and a missing or broken file never turns into a success.
- * `resultText` is the JSON text of the result file, never its path: read it with `readResultFile` first.
- */
 function countOf(fields: Record<string, unknown> | undefined, group: string, name: string): number | null {
   const value = fieldsOf(fields?.[group])?.[name];
   return isCount(value) ? value : null;
 }
+
+/**
+ * The process exit code decides. The file adds detail, and a missing or broken file never turns into a success.
+ * `resultText` is the JSON text of the result file, never its path: read it with `readResultFile` first.
+ */
 
 export function readTirionResult(exitCode: number, resultText: string | undefined): TirionResult {
   const fields = parseFields(resultText);
