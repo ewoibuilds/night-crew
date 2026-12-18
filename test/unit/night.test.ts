@@ -51,6 +51,23 @@ for (const [source, script] of Object.entries(SOURCES)) {
   });
 }
 
+test("the verify step logs the checks that ran, in order, with the time of each, and a failure keeps its note", async (t) => {
+  const checks = ["ruff", "bandit", "api", "gitleaks", "pytest-3.10", "pytest-3.14"];
+  const night = TestNight.with(t, { 1: { testsPass: [false, true], checks } });
+  await night.run();
+  assert.deepEqual(night.jobs(), [{ issue: "AZ-1", state: "MERGED", park: null, attempts: 2 }]);
+  const verified = night
+    .events("step.done")
+    .filter(({ data }) => data?.["step"] === "verify")
+    .map(({ result, data }) => [result, data?.["note"], data?.["checks"], data?.["check_ms"]]);
+  assert.deepEqual(verified, [
+    ["verify: failed", "the pytest-3.14 check failed", checks.join(","), "10,20,30,40,50,60"],
+    ["verify: passed", "the guards and the tests passed", checks.join(","), "10,20,30,40,50,60"],
+  ]);
+  const briefs = readLines(join(night.world.folder, "briefs.jsonl")).map((line) => (JSON.parse(line) as { brief: string }).brief);
+  assert.ok(briefs[1]?.includes("pytest-3.14: tests: 1 failed"), "the failed check's name and output still reach attempt 2");
+});
+
 test("a Fixer that fails before it commits is a used attempt", async (t) => {
   const night = TestNight.with(t, { 1: { exitCodes: [1, 0] } });
   assert.equal(await night.run(), "window_closed");

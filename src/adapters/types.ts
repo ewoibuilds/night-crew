@@ -93,6 +93,10 @@ export interface SuiteResult {
   readonly check: string;
   /** The failed check's output, masked and cut short. Empty when all passed. */
   readonly output: string;
+  /** The checks that ran, in order. After a failure, the failed check is the last. */
+  readonly checks: readonly string[];
+  /** How long each of `checks` took, in whole milliseconds, in the same order. */
+  readonly checkMs: readonly number[];
 }
 
 export interface TestSuite {

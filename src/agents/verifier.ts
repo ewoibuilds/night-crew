@@ -32,9 +32,11 @@ export async function verify(run: JobRun): Promise<StepResult> {
     return failedAttempt(attempt.id, "the guards refused the diff", problems.map((text) => ({ source: "guards", text })));
   }
   const change = { baseSha: attempt.baseSha, files: diff.files };
-  const { passed: green, check, output } = await tests.run(run.context("verifier", "verify"), change);
-  if (green === true) return passed("the guards and the tests passed");
-  return failedAttempt(attempt.id, `the ${check} check failed`, [{ source: "tests", text: `${check}: ${output}` }]);
+  const { passed: green, check, output, checks, checkMs } = await tests.run(run.context("verifier", "verify"), change);
+  // The checks that ran, in order, and how long each took, so the log shows what the verdict rests on.
+  const data = { checks: checks.join(","), check_ms: checkMs.join(",") };
+  if (green === true) return passed("the guards and the tests passed", { data });
+  return failedAttempt(attempt.id, `the ${check} check failed`, [{ source: "tests", text: `${check}: ${output}` }], { data });
 }
 
 /** The push started the analysis in the fork's CI. This only waits for its result. */

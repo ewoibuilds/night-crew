@@ -80,7 +80,9 @@ export function fakeAdapters(world: FakeWorld, options: FakeOptions = {}): CrewA
       run: async (context) => {
         const { script, number } = await enter("verifier", context);
         const green = answer(script.testsPass, number);
-        return { passed: green, check: "pytest-3.14", output: green ? "" : "tests: 1 failed" };
+        const checks = script.checks ?? ["pytest-3.14"];
+        const check = checks.at(-1) ?? "";
+        return { passed: green, check, output: green ? "" : "tests: 1 failed", checks, checkMs: checks.map((_, index) => 10 * (index + 1)) };
       },
     },
     behaviour: {

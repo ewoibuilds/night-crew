@@ -21,6 +21,8 @@ export interface Script {
   readonly reviewerTokens?: readonly (number | null)[];
   /** The Fixer's cost estimate per run, in millionths of a dollar. None when the script names none. */
   readonly fixerUsd?: readonly (number | null)[];
+  /** The checks the Verifier runs, in order. A failure fails the last one. */
+  readonly checks?: readonly string[];
 }
 
 export interface FakePullRequest extends PullRequest {
