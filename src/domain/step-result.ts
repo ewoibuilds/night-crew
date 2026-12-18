@@ -25,6 +25,8 @@ export interface StepResult {
   readonly data?: Readonly<Record<string, string | number | boolean | null>>;
   /** One entry per model run of the step, saved with the step. A step that ran no model leaves it empty. */
   readonly spend?: readonly TokenSpend[];
+  /** The candidate's diff, masked and cut, kept as evidence for the next candidate's brief. */
+  readonly diff?: { readonly attemptId: string; readonly patch: string };
   /** A limit an outside cap used up for the rest of the night, saved with the step. */
   readonly hold?: { readonly what: HeldLimit; readonly note: string };
 }

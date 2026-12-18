@@ -135,7 +135,7 @@ test("a Fixer run that a crash interrupted is a used attempt", async (t) => {
   const night = TestNight.with(t, { 1: { exitCodes: [1, 1, 0] } });
   await crash(night, "state:FIXING");
   assert.equal(await night.run(), "window_closed");
-  assert.deepEqual(attemptStatuses(night), ["killed", "failed", "failed"]);
+  assert.deepEqual(attemptStatuses(night), ["killed", "failed"], "the interrupted run is candidate 1 of 2");
   assert.deepEqual(firstEnd(night), ["PARKED", "attempts_exhausted"]);
 });
 

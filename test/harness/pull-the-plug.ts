@@ -29,7 +29,7 @@ export function plugNight(root: string): TestNight {
 const ends = (first: Omit<JobEnd, "issue">): JobEnd[] => [
   { issue: "AZ-1", ...first },
   { issue: "AZ-2", state: "SKIPPED", park: null, attempts: 0 },
-  { issue: "AZ-3", state: "PARKED", park: "attempts_exhausted", attempts: 3 },
+  { issue: "AZ-3", state: "PARKED", park: "attempts_exhausted", attempts: 2 },
   { issue: "AZ-4", state: "SUPERSEDED", park: null, attempts: 0 },
 ];
 

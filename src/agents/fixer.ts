@@ -7,6 +7,7 @@ import { failedAttempt, parked, passed, skipped, type StepResult } from "../doma
 import { FatalError } from "../domain/stop-reasons.js";
 import type { JobRun } from "../omega/job-run.js";
 import type { TokenSpend } from "../store/tokens.js";
+import { limitText, MAX_EVIDENCE_BYTES } from "../util/limit-text.js";
 import { buildBrief } from "./fixer-brief.js";
 
 function briefFor({ job, attempt, services }: JobRun): string {
@@ -82,7 +83,7 @@ export async function fix(run: JobRun): Promise<StepResult> {
     });
   }
   if (action !== "continue") return failedAttempt(attempt.id, `the Fixer ended with ${reason}`, closingText(result), { data, spend });
-  const { files } = await worktrees.diff(attempt.worktree, attempt.baseSha);
+  const { files, patch } = await worktrees.diff(attempt.worktree, attempt.baseSha);
   if (files.length === 0) {
     return failedAttempt(attempt.id, "the Fixer changed nothing", [{ source: "guards", text: "nothing was changed" }], { data, spend });
   }
@@ -92,6 +93,7 @@ export async function fix(run: JobRun): Promise<StepResult> {
   return passed(`attempt ${attempt.number} made a candidate`, {
     details: { candidateSha, fingerprint: state.contentHash },
     data: { ...data, sha: candidateSha },
+    diff: { attemptId: attempt.id, patch: limitText(services.mask(patch), MAX_EVIDENCE_BYTES) },
     spend,
   });
 }

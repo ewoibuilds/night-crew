@@ -1,4 +1,4 @@
-import { isActive, type JobState } from "../domain/states.js";
+import { isActive, isTerminal, type JobState } from "../domain/states.js";
 import { stateCounts } from "../omega/rounds.js";
 import { runRole } from "../omega/runtime.js";
 import type { CrewServices } from "../omega/services.js";
@@ -14,7 +14,8 @@ function problemsOf(store: CrewStore, job: Job): string[] {
   if ((job.state === "PR_OPEN" || job.state === "MERGED") && job.prNumber === null) problems.push(`${job.key} is ${job.state} without a pull request`);
   const merged = job.candidateSha === null ? undefined : store.intents.find(job.key, "merge", job.candidateSha)?.result;
   if (job.state === "MERGED" && merged !== job.candidateSha) problems.push(`${job.key} is MERGED without a confirmed merge`);
-  if (store.attempts.ofJob(job.key).length > MAX_ATTEMPTS) problems.push(`${job.key} has more than ${MAX_ATTEMPTS} attempts`);
+  // A finished job can make no new attempt, and one finished under an earlier, higher limit is no problem.
+  if (!isTerminal(job.state) && store.attempts.ofJob(job.key).length > MAX_ATTEMPTS) problems.push(`${job.key} has more than ${MAX_ATTEMPTS} attempts`);
   return problems;
 }
 

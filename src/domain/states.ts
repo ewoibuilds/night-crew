@@ -32,6 +32,7 @@ export const PARK_REASONS = [
   "attempts_exhausted",
   "conflict",
   "fixer_budget_cap",
+  "fixer_runs_used",
   "gate_not_ok",
   "gate_unavailable",
   "head_changed",

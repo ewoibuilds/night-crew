@@ -12,10 +12,9 @@ import { parkJob, saveUpdate } from "../omega/save-step.js";
 import type { CrewServices } from "../omega/services.js";
 import { checkMerge } from "../omega/side-effects.js";
 import type { Job } from "../store/jobs.js";
-import { limitText } from "../util/limit-text.js";
+import { limitText, MAX_EVIDENCE_BYTES } from "../util/limit-text.js";
 
 const MAX_CRASHES = 2;
-const MAX_EVIDENCE_BYTES = 64 * 1024;
 
 const mergeIsDone = ({ store }: CrewServices, job: Job): boolean =>
   job.candidateSha !== null && store.intents.find(job.key, "merge", job.candidateSha)?.result === job.candidateSha;

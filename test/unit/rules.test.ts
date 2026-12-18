@@ -361,6 +361,17 @@ test("the Sentinel sees a merged job without a confirmed merge", (t) => {
   assert.match(brokenInvariants(store).join(), /without a confirmed merge/);
 });
 
+test("the Sentinel sees an active job with more attempts than allowed, and leaves a finished one from an earlier limit alone", (t) => {
+  const store = storeWithJob(t);
+  for (const number of [1, 2, 3]) {
+    store.attempts.add({ id: `a-${number}`, jobKey: JOB_KEY, number, worktree: `/w/${number}`, baseSha: "main" }, AT);
+  }
+  store.db.prepare("UPDATE jobs SET state = 'PARKED', park_reason = 'attempts_exhausted' WHERE job_key = ?").run(JOB_KEY);
+  assert.deepEqual(brokenInvariants(store), []);
+  store.db.prepare("UPDATE jobs SET state = 'FIXING', park_reason = NULL WHERE job_key = ?").run(JOB_KEY);
+  assert.match(brokenInvariants(store).join(), /has more than 2 attempts/);
+});
+
 test("the Sentinel sees two jobs on the same file that are planned or active at once", (t) => {
   const store = storeWithJob(t);
   store.transaction(() => store.jobs.insert("other", { ...FACTS, issueKey: "AZ-2" }, "scout", AT));

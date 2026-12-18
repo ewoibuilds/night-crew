@@ -1,5 +1,8 @@
 export const MAX_FINDING_BYTES = 4 * 1024;
 
+/** The most bytes of an attempt's diff kept as evidence. */
+export const MAX_EVIDENCE_BYTES = 64 * 1024;
+
 /** Cuts text to a number of UTF-8 bytes, never inside a character, and says how much was cut. */
 export function limitText(text: string, maxBytes: number): string {
   const bytes = Buffer.from(text, "utf8");

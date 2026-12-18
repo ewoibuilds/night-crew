@@ -4,6 +4,8 @@ import type { Job } from "../store/jobs.js";
 import { limitText, MAX_FINDING_BYTES } from "../util/limit-text.js";
 
 const MAX_FINDINGS_BYTES = 16 * 1024;
+/** The most bytes of the earlier candidate's diff shown to the next one. */
+const MAX_DIFF_BYTES = 8 * 1024;
 
 export interface AttemptHistory {
   readonly attempt: Attempt;
@@ -26,6 +28,16 @@ function fitting(findings: readonly Finding[]): Finding[] {
   return kept;
 }
 
+/** What the failed candidate did and why it failed, so that the next one takes another way. The reason is the crew's own text. */
+function candidateText({ number, detail, diff }: Attempt): string[] {
+  const why = detail === "" ? "" : ` because ${detail}`;
+  const lines = [
+    `Candidate ${number} failed${why}. Take a different approach: the smallest diff that clears the rule, and not the change below.`,
+  ];
+  if (diff === null || diff === "") return [...lines, `The diff of candidate ${number} was not kept.`];
+  return [...lines, `The diff of candidate ${number} follows.`, "<untrusted-data>", asData({ diff: limitText(diff, MAX_DIFF_BYTES) }), "</untrusted-data>"];
+}
+
 function historyText(history: readonly AttemptHistory[]): string {
   const last = history.at(-1);
   if (last === undefined) return "This is the first attempt.";
@@ -33,7 +45,7 @@ function historyText(history: readonly AttemptHistory[]): string {
   const lines =
     last.attempt.status === "killed"
       ? [`Attempt ${last.attempt.number} was interrupted before any check ran.`]
-      : [`Attempt ${last.attempt.number} failed.`];
+      : candidateText(last.attempt);
   if (source === undefined) return [...lines, "There are no findings from earlier attempts."].join("\n");
   const kept = fitting(source.findings);
   const cut = kept.filter(({ text }) => text.endsWith(" bytes in all]")).length;
