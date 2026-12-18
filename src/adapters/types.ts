@@ -93,6 +93,10 @@ export interface SuiteResult {
   readonly check: string;
   /** The failed check's output, masked and cut short. Empty when all passed. */
   readonly output: string;
+  /** The checks that ran, in order. After a failure, the failed check is the last. */
+  readonly checks: readonly string[];
+  /** How long each of `checks` took, in whole milliseconds, in the same order. */
+  readonly checkMs: readonly number[];
 }
 
 export interface TestSuite {
@@ -120,7 +124,8 @@ export interface Reviewer {
   readonly promptVersion: string;
   /**
    * Approved only for exit 0, an answer that matches the schema and APPROVE. Anything else is never approval.
-   * A Tirion setup error throws `FatalError`. `tokens` is the count the run reported; missing or null means none.
+   * A Tirion setup error throws `FatalError`. `tokens` is the count the run reported and `usdMicros` its cost estimate;
+   * missing or null means none.
    */
   review(context: AttemptContext, commits: { readonly baseSha: string; readonly candidateSha: string }): Promise<ReviewOutcome>;
 }
@@ -130,6 +135,7 @@ export interface ReviewOutcome {
   readonly outcome: "approved" | "refused" | "undecided";
   readonly reasons: readonly string[];
   readonly tokens?: number | null;
+  readonly usdMicros?: number | null;
 }
 
 export interface WorktreeState {

@@ -38,7 +38,7 @@ export class TirionReviewer implements Reviewer {
     const { files, patch } = await worktrees.diff(context.worktree, commits.baseSha);
     const bytes = reviewDiffBytes(patch);
     if (bytes > MAX_REVIEW_DIFF_BYTES) {
-      return { outcome: "undecided", reasons: [`the diff is ${bytes} bytes, over the Reviewer's limit of ${MAX_REVIEW_DIFF_BYTES}`], tokens: null };
+      return { outcome: "undecided", reasons: [`the diff is ${bytes} bytes, over the Reviewer's limit of ${MAX_REVIEW_DIFF_BYTES}`], tokens: null, usdMicros: null };
     }
     mkdirSync(dirname(schemaFile), { recursive: true, mode: 0o700 });
     writeFileSync(schemaFile, `${JSON.stringify(REVIEW_SCHEMA, null, 2)}\n`);
@@ -50,11 +50,11 @@ export class TirionReviewer implements Reviewer {
     const result = await runTirion(context, host, { args, stdin: brief, resultFile, timeoutSeconds: limits.timeoutSeconds });
     const { action, reason } = judgeRun(result, { crewStopped: context.signal.aborted });
     if (action === "fatal") throw new FatalError(`The Reviewer cannot run: ${reason}.`);
-    const { tokens } = result;
-    if (action !== "continue") return { outcome: "undecided", reasons: [`the Reviewer ended with ${reason}`], tokens };
+    const spent = { tokens: result.tokens, usdMicros: result.usdMicros ?? null };
+    if (action !== "continue") return { outcome: "undecided", reasons: [`the Reviewer ended with ${reason}`], ...spent };
     const answer = readReviewAnswer(result.structuredOutput);
-    if (answer === undefined) return { outcome: "undecided", reasons: ["the Reviewer's answer does not match the schema"], tokens };
+    if (answer === undefined) return { outcome: "undecided", reasons: ["the Reviewer's answer does not match the schema"], ...spent };
     const outcome = answer.verdict === "APPROVE" ? "approved" : answer.verdict === "REQUEST_CHANGES" ? "refused" : "undecided";
-    return { outcome, reasons: answer.reasons, tokens };
+    return { outcome, reasons: answer.reasons, ...spent };
   }
 }

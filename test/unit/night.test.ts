@@ -51,6 +51,23 @@ for (const [source, script] of Object.entries(SOURCES)) {
   });
 }
 
+test("the verify step logs the checks that ran, in order, with the time of each, and a failure keeps its note", async (t) => {
+  const checks = ["ruff", "bandit", "api", "gitleaks", "pytest-3.10", "pytest-3.14"];
+  const night = TestNight.with(t, { 1: { testsPass: [false, true], checks } });
+  await night.run();
+  assert.deepEqual(night.jobs(), [{ issue: "AZ-1", state: "MERGED", park: null, attempts: 2 }]);
+  const verified = night
+    .events("step.done")
+    .filter(({ data }) => data?.["step"] === "verify")
+    .map(({ result, data }) => [result, data?.["note"], data?.["checks"], data?.["check_ms"]]);
+  assert.deepEqual(verified, [
+    ["verify: failed", "the pytest-3.14 check failed", checks.join(","), "10,20,30,40,50,60"],
+    ["verify: passed", "the guards and the tests passed", checks.join(","), "10,20,30,40,50,60"],
+  ]);
+  const briefs = readLines(join(night.world.folder, "briefs.jsonl")).map((line) => (JSON.parse(line) as { brief: string }).brief);
+  assert.ok(briefs[1]?.includes("pytest-3.14: tests: 1 failed"), "the failed check's name and output still reach attempt 2");
+});
+
 test("a Fixer that fails before it commits is a used attempt", async (t) => {
   const night = TestNight.with(t, { 1: { exitCodes: [1, 0] } });
   assert.equal(await night.run(), "window_closed");
@@ -59,13 +76,15 @@ test("a Fixer that fails before it commits is a used attempt", async (t) => {
 
 test("every Fixer and Reviewer run is saved with its own token count, and a missing count stays missing", async (t) => {
   // Attempt 1 loses its connection twice, once without a count. Attempt 2 succeeds, and its review reports no count.
-  const night = TestNight.with(t, { 1: { exitCodes: [75, 0], fixerTokens: [100, null, 300], reviewerTokens: [null] } });
+  // The Fixer's cost estimates follow the same runs; the second run reports none.
+  const script = { exitCodes: [75, 0], fixerTokens: [100, null, 300], fixerUsd: [20, null, 50], reviewerTokens: [null] };
+  const night = TestNight.with(t, { 1: script });
   assert.equal(await night.run(), "window_closed");
   assert.deepEqual(night.jobs(), [{ issue: "AZ-1", state: "MERGED", park: null, attempts: 2 }]);
-  const rows = night.withStore((store) => store.db.prepare("SELECT role, round, tokens FROM token_use ORDER BY id").all());
+  const rows = night.withStore((store) => store.db.prepare("SELECT role, round, tokens, usd_micros FROM token_use ORDER BY id").all());
   assert.deepEqual(
-    rows.map((row) => [row["role"], row["round"], row["tokens"]]),
-    [["fixer", 1, 100], ["fixer", 1, null], ["fixer", 1, 300], ["reviewer", 1, null]],
+    rows.map((row) => [row["role"], row["round"], row["tokens"], row["usd_micros"]]),
+    [["fixer", 1, 100, 20], ["fixer", 1, null, null], ["fixer", 1, 300, 50], ["reviewer", 1, null, null]],
   );
   const spent = (step: string): unknown[] =>
     night
@@ -80,6 +99,14 @@ test("every Fixer and Reviewer run is saved with its own token count, and a miss
   assert.deepEqual(spent("review"), [[0, 1, 1, "library/module_1.py", "python:S1481"]]);
   const [end] = night.events("round.end");
   assert.deepEqual([end?.data?.["tokens"], end?.data?.["runs"], end?.data?.["runs_without_tokens"]], [400, 4, 2]);
+  const usd = (step: string): unknown[] =>
+    night
+      .events("step.done")
+      .filter(({ data }) => data?.["step"] === step && data["runs"] !== undefined)
+      .map(({ data }) => [data?.["usd_micros"], data?.["runs_without_usd"]]);
+  assert.deepEqual(usd("fix"), [[20, 1], [50, 0]]);
+  assert.deepEqual(usd("review"), [[0, 1]]);
+  assert.deepEqual([end?.data?.["usd_micros"], end?.data?.["runs_without_usd"]], [70, 2]);
 });
 
 test("a job that fails three times is parked, and the next job still runs", async (t) => {

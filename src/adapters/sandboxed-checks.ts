@@ -114,15 +114,18 @@ export class SandboxedChecks implements TestSuite {
       ["pytest-3.10", () => this.pytest(context, folders, this.options.host.venvs.py310)],
       ["pytest-3.14", () => this.pytest(context, folders, this.options.host.venvs.py314)],
     );
-    let last = "";
+    const ran: string[] = [];
+    const checkMs: number[] = [];
     for (const [check, run] of checks) {
-      last = check;
+      ran.push(check);
+      const started = performance.now();
       const failure = await run();
+      checkMs.push(Math.round(performance.now() - started));
       if (failure !== undefined) {
-        return { passed: false, check, output: limitText(this.options.mask(failure), MAX_CHECK_OUTPUT_BYTES) };
+        return { passed: false, check, output: limitText(this.options.mask(failure), MAX_CHECK_OUTPUT_BYTES), checks: ran, checkMs };
       }
     }
-    return { passed: true, check: last, output: "" };
+    return { passed: true, check: ran.at(-1) ?? "", output: "", checks: ran, checkMs };
   }
 
   private get timeouts(): CheckTimeouts {

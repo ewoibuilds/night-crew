@@ -42,11 +42,11 @@ function saveSpend(services: CrewServices, job: Job, spend: readonly TokenSpend[
   const { store, runId } = services;
   const round = store.rounds.latest(runId)?.number ?? 0;
   for (const item of spend) store.tokens.add({ runId, round, jobKey: job.key }, item, at);
-  const { tokens, runs, runsWithoutTokens } = sumOf(spend);
+  const { tokens, runs, runsWithoutTokens, usdMicros, runsWithoutUsd } = sumOf(spend);
   const [first] = spend;
   const attempt = first === undefined ? undefined : store.attempts.get(first.attemptId)?.number;
   const where = { file: job.file, rule: job.rule, ...(attempt === undefined ? {} : { attempt }) };
-  return { tokens, runs, runs_without_tokens: runsWithoutTokens, ...where };
+  return { tokens, runs, runs_without_tokens: runsWithoutTokens, usd_micros: usdMicros, runs_without_usd: runsWithoutUsd, ...where };
 }
 
 function saveInTransaction(services: CrewServices, update: JobUpdate, to: JobState | undefined): Job {

@@ -20,6 +20,8 @@ export interface TirionResult {
   readonly sessionId: string;
   /** Null when the run reported no count. A missing count is never read as 0. */
   readonly tokens: number | null;
+  /** Tirion's cost estimate in millionths of a dollar, at API prices. Missing or null when the run reported none. */
+  readonly usdMicros?: number | null;
   readonly finalText: string;
   readonly structuredOutput?: unknown;
 }
@@ -70,12 +72,29 @@ export function judgeRun(result: TirionResult, { crewStopped }: { readonly crewS
 
 const isCount = (value: unknown): value is number => typeof value === "number" && Number.isInteger(value) && value >= 0;
 
-/** The total, or input plus output when both are given. Anything less is no count, so nothing is guessed. */
+const fieldsOf = (value: unknown): Record<string, unknown> | undefined =>
+  typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
+
+/**
+ * Tirion 0.5.0 puts the counts under `usage.session`: input plus output when both are given. Reasoning tokens are part
+ * of the output there and cache tokens part of the input, so neither is added again. Else the older shape at the top of
+ * `usage`: the total, or input plus output. Anything less is no count, so nothing is guessed.
+ */
 function totalTokens(usage: unknown): number | null {
-  if (typeof usage !== "object" || usage === null) return null;
-  const { total_tokens: total, input_tokens: input, output_tokens: output } = usage as Record<string, unknown>;
+  const top = fieldsOf(usage);
+  if (top === undefined) return null;
+  const session: Record<string, unknown> = fieldsOf(top["session"]) ?? {};
+  const { input_tokens: sessionInput, output_tokens: sessionOutput } = session;
+  if (isCount(sessionInput) && isCount(sessionOutput)) return sessionInput + sessionOutput;
+  const { total_tokens: total, input_tokens: input, output_tokens: output } = top;
   if (isCount(total)) return total;
   return isCount(input) && isCount(output) ? input + output : null;
+}
+
+/** `usage.session.estimated_usd_micros`, the only source of cost. Anything else is no estimate. */
+function estimatedUsdMicros(usage: unknown): number | null {
+  const estimate = fieldsOf(fieldsOf(usage)?.["session"])?.["estimated_usd_micros"];
+  return isCount(estimate) ? estimate : null;
 }
 
 function parseFields(text: string | undefined): Record<string, unknown> | undefined {
@@ -113,6 +132,7 @@ export function readTirionResult(exitCode: number, resultText: string | undefine
     classification,
     sessionId: typeof fields?.["session_id"] === "string" ? fields["session_id"] : "",
     tokens: totalTokens(fields?.["usage"]),
+    usdMicros: estimatedUsdMicros(fields?.["usage"]),
     finalText: typeof fields?.["final_text"] === "string" ? fields["final_text"] : "",
     ...(fields?.["structured_output"] === undefined ? {} : { structuredOutput: fields["structured_output"] }),
   };

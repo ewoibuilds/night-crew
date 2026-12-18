@@ -123,13 +123,22 @@ export async function endRound(services: CrewServices, round: Round): Promise<vo
   const nextAt = idle ? iso(nowMs(services) + limits.idleRescanMs) : at;
   store.transaction(() => {
     store.rounds.end(runId, round.number, at, nextAt);
-    const { tokens, runs, runsWithoutTokens } = store.tokens.ofRound(runId, round.number);
+    const { tokens, runs, runsWithoutTokens, usdMicros, runsWithoutUsd } = store.tokens.ofRound(runId, round.number);
     const counts = Object.fromEntries(Object.entries(store.rounds.jobCounts(runId, round.number)).map(([state, n]) => [state.toLowerCase(), n]));
     journal.save({
       agent: "supervisor",
       event: "round.end",
       result: `round ${round.number}`,
-      data: { round: round.number, ...counts, tokens, runs, runs_without_tokens: runsWithoutTokens, next_at: nextAt },
+      data: {
+        round: round.number,
+        ...counts,
+        tokens,
+        runs,
+        runs_without_tokens: runsWithoutTokens,
+        usd_micros: usdMicros,
+        runs_without_usd: runsWithoutUsd,
+        next_at: nextAt,
+      },
     });
   });
   journal.publish();

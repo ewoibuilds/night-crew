@@ -72,14 +72,17 @@ export function fakeAdapters(world: FakeWorld, options: FakeOptions = {}): CrewA
         }
         const classification = exitCode === 0 ? "success" : "failure";
         const tokens = answer(script.fixerTokens ?? [FIXER_TOKENS], call);
-        return { exitCode, classification, sessionId: `session-${number}`, tokens, finalText: "" };
+        const usdMicros = answer(script.fixerUsd ?? [null], call);
+        return { exitCode, classification, sessionId: `session-${number}`, tokens, usdMicros, finalText: "" };
       },
     },
     tests: {
       run: async (context) => {
         const { script, number } = await enter("verifier", context);
         const green = answer(script.testsPass, number);
-        return { passed: green, check: "pytest-3.14", output: green ? "" : "tests: 1 failed" };
+        const checks = script.checks ?? ["pytest-3.14"];
+        const check = checks.at(-1) ?? "";
+        return { passed: green, check, output: green ? "" : "tests: 1 failed", checks, checkMs: checks.map((_, index) => 10 * (index + 1)) };
       },
     },
     behaviour: {

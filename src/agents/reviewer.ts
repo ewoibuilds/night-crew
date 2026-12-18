@@ -44,7 +44,7 @@ export async function review(run: JobRun): Promise<StepResult> {
   const answer = await reviewer.review(context, { baseSha, candidateSha: sha });
   services.stop.cancel.throwIfAborted();
   const after = await worktrees.inspect(context.worktree);
-  const spend: TokenSpend[] = [{ role: "reviewer", attemptId: run.attempt.id, tokens: answer?.tokens ?? null }];
+  const spend: TokenSpend[] = [{ role: "reviewer", attemptId: run.attempt.id, tokens: answer?.tokens ?? null, usdMicros: answer?.usdMicros ?? null }];
   const changed = before === undefined || before.contentHash !== after?.contentHash || before.headSha !== after.headSha;
   if (changed || !(await candidateIsUnchanged(run))) {
     return parked("review_changed_files", "the worktree changed during a review that must only read", { spend });

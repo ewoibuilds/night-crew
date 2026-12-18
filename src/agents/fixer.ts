@@ -35,7 +35,7 @@ async function callBuilder(run: JobRun): Promise<BuilderRuns> {
   const context = run.context("fixer", "fix");
   const brief = briefFor(run);
   const spendOf = (runs: readonly TirionResult[]): TokenSpend[] =>
-    runs.map(({ tokens }) => ({ role: "fixer", attemptId: run.attempt.id, tokens }));
+    runs.map(({ tokens, usdMicros }) => ({ role: "fixer", attemptId: run.attempt.id, tokens, usdMicros: usdMicros ?? null }));
   const before = await worktrees.inspect(context.worktree);
   const first = await builder.fix(context, brief);
   if (judge(run, first).action !== "retry_once") return { result: first, spend: spendOf([first]) };

@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { RUFF_ARGS, SandboxedChecks } from "../../src/adapters/sandboxed-checks.js";
-import type { AttemptContext } from "../../src/adapters/types.js";
+import type { AttemptContext, SuiteResult } from "../../src/adapters/types.js";
 import { hostPaths, type HostPaths } from "../../src/config/host.js";
 import { createAttemptId } from "../../src/domain/attempt-id.js";
 import { FatalError } from "../../src/domain/stop-reasons.js";
@@ -16,6 +16,14 @@ const FILE = "library/core.py";
 const PATCH = `--- a/${FILE}\n+++ b/${FILE}\n@@ -1,1 +1,1 @@\n-x = 1\n+y = 1`;
 const SECRET = "planted-value-for-the-mask";
 const LATER_CHECKS = ["api", "gitleaks", "pytest-3.10", "pytest-3.14"] as const;
+const ALL_CHECKS = ["ruff", "bandit", ...LATER_CHECKS];
+
+/** The result without its timings, which are checked by shape: one whole number of 0 or more per check that ran. */
+function withoutTimings({ checkMs, ...result }: SuiteResult): Omit<SuiteResult, "checkMs"> {
+  assert.equal(checkMs.length, result.checks.length, "one time per check that ran");
+  for (const ms of checkMs) assert.ok(Number.isInteger(ms) && ms >= 0, String(ms));
+  return result;
+}
 
 /** One fake for every tool. It writes its call down, then fails only when the plan names it. Bandit counts asserts. */
 const fakeTool = (root: string): string => `#!${process.execPath}
@@ -157,7 +165,7 @@ test("the checks run cheapest first, each through the sandbox, and all pass", as
   const run = setup(t);
   const { context, host } = run;
   const result = await run.checks.run(context, { baseSha: BASE_SHA, files: [FILE] });
-  assert.deepEqual(result, { passed: true, check: "pytest-3.14", output: "" });
+  assert.deepEqual(withoutTimings(result), { passed: true, check: "pytest-3.14", output: "", checks: ALL_CHECKS });
   const calls = run.calls();
   assert.deepEqual(calls.map(({ name }) => name), ["ruff", "bandit", "bandit", "api", "gitleaks", "pytest-3.10", "pytest-3.14"]);
   const [ruff, banditBase, banditCandidate, api, gitleaks, py310] = calls;
@@ -193,7 +201,7 @@ test("a failing ruff stops the run before Bandit, named and masked", async (t) =
   const run = setup(t);
   run.plan({ fail: "ruff", output: `library/core.py:1:1: E999 SyntaxError near ${SECRET}` });
   const result = await run.checks.run(run.context, { baseSha: BASE_SHA, files: [FILE] });
-  assert.deepEqual([result.passed, result.check], [false, "ruff"]);
+  assert.deepEqual([result.passed, result.check, withoutTimings(result).checks], [false, "ruff", ["ruff"]]);
   assert.match(result.output, /E999 SyntaxError near \[masked\]/);
   assert.equal(result.output.includes(SECRET), false);
   assert.deepEqual(run.calls().map(({ name }) => name), ["ruff"]);
@@ -205,7 +213,8 @@ test("each later check's failure is named, masked and ends the run", async (t) =
     const run = setup(t);
     run.plan({ fail: check, output: `${check} failed with ${SECRET}` });
     const result = await run.checks.run(run.context, { baseSha: BASE_SHA, files: [FILE] });
-    assert.deepEqual(result, { passed: false, check, output: `${check} failed with [masked]` }, check);
+    const ran = ALL_CHECKS.slice(0, ALL_CHECKS.indexOf(check) + 1);
+    assert.deepEqual(withoutTimings(result), { passed: false, check, output: `${check} failed with [masked]`, checks: ran }, check);
     assert.deepEqual(run.calls().map(({ name }) => name), order.slice(0, order.indexOf(check) + 1), check);
   }
 });
@@ -236,6 +245,7 @@ test("a change without Python files runs only gitleaks and pytest", async (t) =>
   const run = setup(t);
   const result = await run.checks.run(run.context, { baseSha: BASE_SHA, files: ["README.md"] });
   assert.equal(result.passed, true);
+  assert.deepEqual(withoutTimings(result).checks, ["gitleaks", "pytest-3.10", "pytest-3.14"]);
   assert.deepEqual(run.calls().map(({ name }) => name), ["gitleaks", "pytest-3.10", "pytest-3.14"]);
   assert.deepEqual(run.exported, []);
 });
