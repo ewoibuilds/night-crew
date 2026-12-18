@@ -124,15 +124,15 @@ export interface Reviewer {
   readonly promptVersion: string;
   /**
    * Approved only for exit 0, an answer that matches the schema and APPROVE. Anything else is never approval.
-   * A Tirion setup error throws `FatalError`. `tokens` is the count the run reported and `usdMicros` its cost estimate;
+   * A Tirion setup error throws `FatalError`; a permission Tirion denied is `permission_denied`. `tokens` is the count the run reported and `usdMicros` its cost estimate;
    * missing or null means none.
    */
   review(context: AttemptContext, commits: { readonly baseSha: string; readonly candidateSha: string }): Promise<ReviewOutcome>;
 }
 
 export interface ReviewOutcome {
-  /** `undecided`: NEEDS_DISCUSSION, or no usable answer at all. */
-  readonly outcome: "approved" | "refused" | "undecided";
+  /** `undecided`: NEEDS_DISCUSSION, or no usable answer at all. `permission_denied`: Tirion denied a permission. */
+  readonly outcome: "approved" | "refused" | "undecided" | "permission_denied";
   readonly reasons: readonly string[];
   readonly tokens?: number | null;
   readonly usdMicros?: number | null;

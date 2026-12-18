@@ -92,7 +92,7 @@ const CASES: [number, string, string][] = [
   [75, "connection_lost", "retry_once"],
   [130, "cancelled", "count_attempt"],
   [143, "cancelled", "count_attempt"],
-  [1, "permission_fail", "fatal"],
+  [1, "permission_fail", "park_denied"],
   [1, "budget_cap", "hold_fixer_runs"],
 ];
 
@@ -106,6 +106,23 @@ for (const [exitCode, classification, action] of CASES) {
     assert.equal(judgeRun(result, { crewStopped: false }).action, action);
   });
 }
+
+test("the Builder reads Tirion's permission and tool counts from the result file", async (t) => {
+  const stub = stubTirion(t);
+  const builder = new TirionBuilder({ host: stub.host, resultFolder: stub.resultFolder });
+  stub.next(
+    1,
+    tirionResult(1, "permission_fail", {
+      incomplete: { reason: "fail_on_ask", had_tool_successes: true },
+      tools: { calls: 1, successes: 1, errors: 0, denials: 0 },
+      permissions: { mode: "fail-on-ask", auto_approved: 0, denied: 2 },
+      model_steps: 1,
+    }),
+  );
+  const result = await builder.fix(stub.context(), "brief");
+  assert.deepEqual([result.permissionsDenied, result.toolCalls, result.toolSuccesses], [2, 1, 1]);
+  assert.match(judgeRun(result, { crewStopped: false }).reason, /denied 2, tool calls 1, tool successes 1/);
+});
 
 test("a missing, broken or stale result file is never a success", async (t) => {
   const stub = stubTirion(t);

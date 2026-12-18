@@ -6,7 +6,7 @@ import type { TokenSpend } from "../store/tokens.js";
 import { MAX_REVIEW_DIFF_BYTES, reviewDiffBytes } from "./reviewer-brief.js";
 import { candidateIsUnchanged } from "./verifier.js";
 
-const OUTCOMES: ReadonlySet<unknown> = new Set(["approved", "refused", "undecided"]);
+const OUTCOMES: ReadonlySet<unknown> = new Set(["approved", "refused", "undecided", "permission_denied"]);
 
 const reasonText = (reasons: readonly string[]): string => (reasons.length === 0 ? "no reason was given" : reasons.join("; "));
 
@@ -21,6 +21,7 @@ const isOutcome = (answer: Partial<ReviewOutcome> | undefined): answer is Review
 /**
  * The worktree's content hash is read before and after the review. A review that changed it failed, whatever its
  * verdict. Only an approval or a refusal is stored; an undecided review parks the job and is asked again next time.
+ * A permission Tirion denied parks the job as `permission_denied`, and nothing is stored.
  * A diff too large for the Reviewer to see whole parks the job as undecided, and no Reviewer starts. A stop of the
  * crew during the review decides nothing: the review is asked again after the restart.
  */
@@ -51,6 +52,7 @@ export async function review(run: JobRun): Promise<StepResult> {
   }
   if (!isOutcome(answer)) return parked("unexplained", "the Reviewer's verdict was not recognised", { spend });
   const reason = reasonText(answer.reasons);
+  if (answer.outcome === "permission_denied") return parked("permission_denied", reason, { spend });
   if (answer.outcome === "undecided") return parked("review_undecided", `the Reviewer did not approve: ${reason}`, { spend });
   const verdict = { approved: answer.outcome === "approved", reason };
   services.store.reviews.save(key, verdict);

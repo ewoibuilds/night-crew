@@ -19,7 +19,8 @@ function endBuilderWith(
   night: TestNight,
   exitCodes: readonly number[],
   touch = false,
-  ending: Pick<TirionResult, "classification" | "finalText"> = { classification: "unknown", finalText: "" },
+  ending: Pick<TirionResult, "classification" | "finalText"> &
+    Partial<Pick<TirionResult, "permissionsDenied" | "toolCalls" | "toolSuccesses">> = { classification: "unknown", finalText: "" },
 ): string[] {
   const calls: string[] = [];
   const real: Builder = night.adapters.builder;
@@ -163,14 +164,59 @@ for (const exitCode of [2, 3]) {
   });
 }
 
-test("a Tirion permission failure stops the night as fatal with its reason, and uses one attempt only", async (t) => {
+/** A Fixer run that Tirion ended with a denied permission, with the counts of the first watched real night. */
+const DENIED = {
+  classification: "permission_fail",
+  finalText: "asked to read a file outside the worktree",
+  permissionsDenied: 2,
+  toolCalls: 1,
+  toolSuccesses: 1,
+} as const;
+
+const DENIED_IN_A_ROW = "Tirion denied a permission in 3 jobs in a row; its settings look wrong";
+
+test("a Tirion permission failure parks the job as critical with Tirion's counts, uses its attempt, and the night goes on", async (t) => {
   const night = TestNight.with(t, { 1: {}, 2: {} });
-  const calls = endBuilderWith(night, [1, 1, 1, 1], false, { classification: "permission_fail", finalText: "asked to run a command" });
+  const calls = endBuilderWith(night, [1], false, DENIED);
+  assert.equal(await night.run(), "window_closed");
+  assert.equal(calls.length, 2, "one Fixer run for each job, and no retry of the denied one");
+  assert.deepEqual(night.jobs(), [
+    { issue: "AZ-1", state: "PARKED", park: "permission_denied", attempts: 1 },
+    { issue: "AZ-2", state: "MERGED", park: null, attempts: 1 },
+  ]);
+  const statuses = night.withStore((store) => store.attempts.ofJob(store.jobs.all().find(({ issueKey }) => issueKey === "AZ-1")?.key ?? "").map(({ status }) => status));
+  assert.deepEqual(statuses, ["failed"]);
+  const parkLine = night.events("job.state").find(({ data }) => data?.["park"] === "permission_denied");
+  assert.equal(parkLine?.critical, true);
+  assert.match(String(parkLine?.data?.["note"]), /^the Fixer was denied a permission: .*denied 2, tool calls 1, tool successes 1.*; no retry tonight$/);
+  const fixStep = night.events("step.done").find(({ data }) => data?.["step"] === "fix" && data["classification"] === "permission_fail");
+  assert.deepEqual([fixStep?.data?.["denied"], fixStep?.data?.["tool_calls"], fixStep?.data?.["tool_successes"]], [2, 1, 1]);
+  const report = reportOf(night);
+  const critical = report.slice(report.indexOf("Critical items"), report.indexOf("\n## ", report.indexOf("Critical items")));
+  assert.match(critical, /permission\\?_denied/);
+});
+
+test("three jobs in a row with a denied permission stop the night as fatal", async (t) => {
+  const night = TestNight.with(t, { 1: {}, 2: {}, 3: {}, 4: {} });
+  const calls = endBuilderWith(night, [1, 1, 1], false, DENIED);
   assert.equal(await night.run(), "fatal");
-  assert.equal(calls.length, 1);
+  assert.equal(calls.length, 3);
+  assert.deepEqual(night.jobs().map(({ state, park }) => [state, park]), [
+    ["PARKED", "permission_denied"],
+    ["PARKED", "permission_denied"],
+    ["PARKED", "permission_denied"],
+    ["PLANNED", null],
+  ]);
   const stop = night.events("crew.stop").at(-1);
-  assert.match(JSON.stringify(stop?.data), /permission_fail\): asked to run a command/);
-  assert.deepEqual(night.jobs().map(({ issue, attempts }) => [issue, attempts]), [["AZ-1", 1], ["AZ-2", 0]]);
+  assert.deepEqual([stop?.result, stop?.data?.["note"]], ["fatal", DENIED_IN_A_ROW]);
+});
+
+test("two jobs with a denied permission and then a job that ends another way do not stop the night", async (t) => {
+  const night = TestNight.with(t, { 1: {}, 2: {}, 3: {}, 4: {} });
+  endBuilderWith(night, [1, 1, 0, 1], false, DENIED);
+  assert.equal(await night.run(), "window_closed");
+  assert.deepEqual(night.jobs().map(({ park }) => park), ["permission_denied", "permission_denied", null, "permission_denied"]);
+  assert.doesNotMatch(JSON.stringify(night.events("crew.stop")), /jobs in a row/);
 });
 
 test("Tirion's budget cap parks the job, keeps its attempts and starts no new Fixer run tonight", async (t) => {
