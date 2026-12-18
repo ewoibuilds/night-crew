@@ -1,7 +1,7 @@
 #!/bin/bash
 # Runs one command in a bubblewrap sandbox: no network, a read-only system, a blank home, and from the host only the
 # worktree, the temp folder (at /tmp) and the given read-only paths. The environment holds only HOME,
-# PATH=/usr/bin:/bin, LANG, TMPDIR and the --env values.
+# PATH=/usr/bin:/bin, LANG, TMPDIR and the --env values, plus PWD, which bubblewrap itself sets to the worktree.
 # Usage: scripts/sandbox.sh --work DIR --tmp DIR [--ro PATH]... [--env NAME=VALUE]... -- CMD ARGS
 # A wrong call exits 125 before anything starts. So does a --work, --tmp or --ro path that, once its links are
 # resolved, is the home folder or holds it, holds ~/.config/night-crew, or lies inside it: the env file there holds

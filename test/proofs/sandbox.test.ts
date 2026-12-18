@@ -107,13 +107,14 @@ test("only the worktree and the temp folder can be written, and a write to the b
   }
 });
 
-test("the command sees only HOME, PATH, LANG, TMPDIR and the --env values", async (t) => {
+test("the command sees only HOME, PATH, LANG, TMPDIR, the --env values and the PWD bubblewrap sets to the worktree", async (t) => {
   if (!bwrapWorks(t)) return;
   const place = layout(t);
   const ran = await sandboxed(place, ["--env", "PYTHONDONTWRITEBYTECODE=1"], ["/usr/bin/env"]);
   assert.equal(ran.status, 0, ran.stderr);
   const env = Object.fromEntries(ran.stdout.trim().split("\n").map((line) => [line.slice(0, line.indexOf("=")), line.slice(line.indexOf("=") + 1)]));
-  assert.deepEqual(env, { HOME: place.home, LANG: "C.UTF-8", PATH: "/usr/bin:/bin", PYTHONDONTWRITEBYTECODE: "1", TMPDIR: "/tmp" });
+  // `/usr/bin/env` runs without a shell, so no name comes from one. bubblewrap itself sets PWD, even with --clearenv.
+  assert.deepEqual(env, { HOME: place.home, LANG: "C.UTF-8", PATH: "/usr/bin:/bin", PWD: place.work, PYTHONDONTWRITEBYTECODE: "1", TMPDIR: "/tmp" });
 });
 
 test("a venv whose python links into uv's folder starts only when both are bound", async (t) => {
