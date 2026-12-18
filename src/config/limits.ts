@@ -27,6 +27,11 @@ export interface CrewLimits {
   readonly signalGraceMs: number;
   readonly gateTimeoutMs: number;
   readonly gatePollMs: number;
+  /**
+   * Once every check on the tested head has passed, the crew waits this long, at most until the gate timeout ends, and
+   * reads the list again. A run that appeared or changed meanwhile is waited for.
+   */
+  readonly checksSettleMs: number;
   readonly adapterTries: number;
   readonly adapterPauseMs: number;
   /** Jobs in a row that an outside service left without an answer, before the crew stops for the night. */
@@ -82,6 +87,7 @@ export const DEFAULT_LIMITS: CrewLimits = {
   signalGraceMs: 60 * SECOND,
   gateTimeoutMs: 15 * MINUTE,
   gatePollMs: 10 * SECOND,
+  checksSettleMs: 30 * SECOND,
   adapterTries: 3,
   adapterPauseMs: 2 * SECOND,
   circuitBreaks: 3,

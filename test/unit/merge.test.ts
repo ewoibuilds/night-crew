@@ -183,6 +183,21 @@ test("a retest that fails parks the job and merges nothing", async (t) => {
 
 const run = (name: string, status: string, conclusion: string | null): FakeCheckRun => ({ name, status, conclusion });
 
+/** The SonarCloud app's own check, as on main's head. */
+const sonarCloud = (status: string, conclusion: string | null): FakeCheckRun => ({ ...run("SonarCloud Code Analysis", status, conclusion), app: "sonarqubecloud" });
+
+/** The fork's GitHub Actions job "SonarQube". `startsMs` is from when its commit became the pull request head. */
+const sonarQube = (status: string, conclusion: string | null, startsMs: number): FakeCheckRun => ({ ...run("SonarQube", status, conclusion), startsMs });
+
+const SONARQUBE_ON_MAIN = [[run("SonarQube", "completed", "success")]];
+
+/** The places in the world's log of each read of a commit's check runs, and of the merge. */
+function readsAndMerge(night: TestNight, sha: string): { reads: number[]; merge: number } {
+  const calls = night.world.calls();
+  const reads = calls.flatMap(({ name, subject }, index) => (name === "check_runs" && subject === sha ? [index] : []));
+  return { reads, merge: calls.findIndex(({ name }) => name === "merge") };
+}
+
 function withChecks(night: TestNight, checks: Readonly<Record<string, readonly (readonly FakeCheckRun[])[]>>): void {
   night.world.change(() => ({ checks }));
 }
@@ -195,7 +210,7 @@ test("the checks waited for are the names on main's head, read from GitHub", asy
   });
   await night.run();
   assert.equal(night.jobs()[0]?.state, "MERGED");
-  assert.deepEqual(dataOf(night, "merge_check").map((data) => data?.["checks"]), ["only on main"]);
+  assert.deepEqual(dataOf(night, "merge_check").map((data) => data?.["checks"]), ["github-actions/only on main"]);
   assert.ok(subjects(night, "check_runs").includes(night.world.parentsOf(night.world.state.mainSha)[0] ?? ""), "main's head was read");
 });
 
@@ -204,27 +219,37 @@ test("a check that has not started yet is waited for", async (t) => {
   withChecks(night, {
     head: [
       [run("tests", "completed", "success")],
-      [run("tests", "completed", "success"), run("SonarCloud Code Analysis", "queued", null)],
-      [run("tests", "completed", "success"), run("SonarCloud Code Analysis", "completed", "neutral")],
+      [run("tests", "completed", "success"), sonarCloud("queued", null)],
+      [run("tests", "completed", "success"), sonarCloud("completed", "neutral")],
     ],
   });
   await night.run();
   assert.equal(night.jobs()[0]?.state, "MERGED");
   const tested = candidateOf(night);
-  assert.equal(subjects(night, "check_runs").filter((sha) => sha === tested).length, 3, "read until every check finished");
+  assert.equal(subjects(night, "check_runs").filter((sha) => sha === tested).length, 4, "read until every check finished, and once more after the settle");
   const [data] = dataOf(night, "merge_check");
-  assert.equal(data?.["checks"], "SonarCloud Code Analysis,tests");
+  assert.equal(data?.["checks"], "github-actions/tests,sonarqubecloud/SonarCloud Code Analysis");
   assert.ok(Number(data?.["checks_wait_ms"]) > 0, "the wait is recorded");
   assert.equal(typeof data?.["gate_wait_ms"], "number");
 });
 
 const CHECK_PARKS: readonly [string, Readonly<Record<string, readonly (readonly FakeCheckRun[])[]>>, RegExp][] = [
-  ["a failed check", { head: [[run("tests", "completed", "success"), run("SonarCloud Code Analysis", "completed", "failure")]] }, /"SonarCloud Code Analysis" ended failure/u],
+  ["a failed check", { head: [[run("tests", "completed", "success"), sonarCloud("completed", "failure")]] }, /"SonarCloud Code Analysis" ended failure/u],
   ["an expected check that never appears", { head: [[run("tests", "completed", "success")]] }, /"SonarCloud Code Analysis" never appeared/u],
-  ["a check that never finishes", { head: [[run("tests", "completed", "success"), run("SonarCloud Code Analysis", "in_progress", null)]] }, /"SonarCloud Code Analysis" did not finish/u],
+  ["a check that never finishes", { head: [[run("tests", "completed", "success"), sonarCloud("in_progress", null)]] }, /"SonarCloud Code Analysis" did not finish/u],
   ["a cancelled check main's head does not have", { head: [[...PASSING_CHECKS, run("extra", "completed", "cancelled")]] }, /"extra" ended cancelled/u],
-  ["a timed-out check", { head: [[run("tests", "completed", "timed_out"), run("SonarCloud Code Analysis", "completed", "success")]] }, /"tests" ended timed_out/u],
+  ["a timed-out check", { head: [[run("tests", "completed", "timed_out"), sonarCloud("completed", "success")]] }, /"tests" ended timed_out/u],
   ["no check runs on main's head", { main: [[]] }, /main's head has no check runs/u],
+  [
+    "a run named as main's check but made by another app",
+    { main: SONARQUBE_ON_MAIN, head: [[{ ...run("SonarQube", "completed", "success"), app: "another-app" }]] },
+    /"SonarQube" never appeared on the tested head/u,
+  ],
+  [
+    "an expected check with no run started after the pull request opened, by the deadline",
+    { main: SONARQUBE_ON_MAIN, head: [[sonarQube("completed", "success", -20_000)]] },
+    /the check "SonarQube" has no run started after the pull request opened/u,
+  ],
 ];
 
 for (const [name, checks, note] of CHECK_PARKS) {
@@ -237,6 +262,65 @@ for (const [name, checks, note] of CHECK_PARKS) {
     assert.match(String(parkNote(night)), note);
   });
 }
+
+test("the push run of SonarQube finished before the pull request opened; the pull_request run that starts 5 s later is waited for", async (t) => {
+  const night = TestNight.with(t, { 1: {} });
+  withChecks(night, {
+    main: SONARQUBE_ON_MAIN,
+    head: [
+      // When merge_check starts, GitHub has not created the pull_request run yet.
+      [sonarQube("completed", "success", -20_000)],
+      [sonarQube("completed", "success", -20_000), sonarQube("queued", null, 5_000)],
+      [sonarQube("completed", "success", -20_000), sonarQube("completed", "success", 5_000)],
+    ],
+  });
+  await night.run();
+  assert.equal(night.jobs()[0]?.state, "MERGED");
+  const { reads, merge } = readsAndMerge(night, candidateOf(night));
+  assert.equal(reads.length, 4, "read until the pull_request run completed, and once more after the settle");
+  assert.ok(merge > (reads[2] ?? Infinity), "merged only after the read that showed the pull_request run completed");
+  const [data] = dataOf(night, "merge_check");
+  assert.equal(data?.["checks"], "github-actions/SonarQube");
+  assert.equal(data?.["checks_since"], night.world.state.pullRequests[0]?.createdAt);
+});
+
+test("after an update, the push run finishes first and the pull_request run appears during the settle; no merge before it completes", async (t) => {
+  const night = TestNight.with(t, { 1: {} });
+  afterOpening(night, moveMain);
+  withChecks(night, {
+    main: SONARQUBE_ON_MAIN,
+    head: [
+      // The push run of the updated head is done, and the list passes: the crew settles.
+      [sonarQube("completed", "success", 1_000)],
+      // GitHub created the pull_request run during the settle.
+      [sonarQube("completed", "success", 1_000), sonarQube("in_progress", null, 8_000)],
+      [sonarQube("completed", "success", 1_000), sonarQube("completed", "success", 8_000)],
+    ],
+  });
+  await night.run();
+  assert.equal(night.jobs()[0]?.state, "MERGED");
+  const tested = candidateOf(night);
+  assert.deepEqual(subjects(night, "update_branch").length, 1, "the branch was updated");
+  const { reads, merge } = readsAndMerge(night, tested);
+  assert.equal(reads.length, 4, "settled, saw the new run, waited for it, and settled again");
+  assert.ok(merge > (reads[2] ?? Infinity), "merged only after the read that showed the pull_request run completed");
+  assert.deepEqual(dataOf(night, "merge").map((data) => data?.["tested_sha"]), [tested]);
+});
+
+test("after an update, a completed run that started before GitHub made the updated head does not count", async (t) => {
+  const night = TestNight.with(t, { 1: {} });
+  afterOpening(night, moveMain);
+  withChecks(night, { main: SONARQUBE_ON_MAIN, head: [[sonarQube("completed", "success", -3_000)]] });
+  await night.run();
+  assertNothingMerged(night);
+  assertParked(night, "checks_not_ok", false);
+  assert.match(String(parkNote(night)), /the check "SonarQube" has no run started after the branch was updated/u);
+  const tested = candidateOf(night);
+  const updatedAt = night.world.state.commitTimes?.[tested];
+  assert.ok(updatedAt !== undefined, "GitHub made the updated head");
+  assert.equal(night.withStore((store) => store.jobs.all()[0]?.checksSince), updatedAt, "the committer date is saved on the job");
+  assert.deepEqual(dataOf(night, "merge_check").map((data) => data?.["checks_since"]), [updatedAt]);
+});
 
 test("jobs merge one at a time, and the next job is based on the main the merge before it made", async (t) => {
   const night = TestNight.with(t, { 1: {}, 2: {} });

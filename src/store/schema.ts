@@ -1,4 +1,4 @@
-export const SCHEMA_VERSION = 6;
+export const SCHEMA_VERSION = 7;
 
 /** The tables of version 1. A new database gets them and then every migration, so it is the same as a migrated one. */
 export const SCHEMA = `
@@ -217,5 +217,8 @@ INSERT INTO intents_6 (id, job_key, kind, sha, main_sha, created_at, result, res
   SELECT id, job_key, kind, sha, main_sha, created_at, result, resolved_at FROM intents;
 DROP TABLE intents;
 ALTER TABLE intents_6 RENAME TO intents;
+`,
+  7: `
+ALTER TABLE jobs ADD COLUMN checks_since TEXT;
 `,
 };

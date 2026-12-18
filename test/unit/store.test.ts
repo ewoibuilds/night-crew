@@ -111,6 +111,22 @@ test("migration 6 keeps every intent and allows an update of a branch", (t) => {
   assert.deepEqual(store.intents.open(), [update]);
 });
 
+test("migration 7 gives a job the time its checks count from, empty for a job saved before", (t) => {
+  const file = join(tempFolder(t, "schema"), "crew.sqlite");
+  const old = new DatabaseSync(file);
+  old.exec(SCHEMA);
+  old.prepare("INSERT INTO meta (name, value) VALUES ('schema_version', '1')").run();
+  new CrewStore(old).jobs.insert(JOB_KEY, FACTS, "scout", AT);
+  old.close();
+  const store = CrewStore.open(file);
+  t.after(() => store.close());
+  const job = store.jobs.require(JOB_KEY);
+  assert.equal(job.checksSince, null);
+  const checksSince = "2026-12-18T10:00:05.000Z";
+  store.transaction(() => store.jobs.apply({ jobKey: JOB_KEY, generation: job.generation, actor: "verifier", reason: "", at: AT, details: { checksSince } }));
+  assert.equal(store.jobs.require(JOB_KEY).checksSince, checksSince);
+});
+
 test("rounds count up within a night, and the jobs of a round are counted by state", (t) => {
   const store = storeWithJob(t);
   store.runs.begin("night-1", 1, AT);

@@ -30,6 +30,11 @@ export interface JobDetails {
   readonly plannedRound: number | null;
   /** The behaviour check's verdict for the current candidate, or null before it ran. */
   readonly behaviour: BehaviourVerdict | null;
+  /**
+   * After an update of the pull request branch, the committer date of the head GitHub made, by GitHub's clock. Only
+   * check runs that started at or after it count. Null until the branch is updated.
+   */
+  readonly checksSince: string | null;
 }
 
 export interface Job extends IssueFacts, JobDetails {
@@ -84,6 +89,7 @@ function toJob(row: Record<string, SQLOutputValue>): Job {
     plannedRun: text(row["planned_run"]),
     plannedRound: whole(row["planned_round"]),
     behaviour: text(row["behaviour"]) as BehaviourVerdict | null,
+    checksSince: text(row["checks_since"]),
   };
 }
 
@@ -127,7 +133,7 @@ export class JobStore {
     this.db
       .prepare(
         `UPDATE jobs SET state = ?, generation = ?, rank = ?, plan_note = ?, park_reason = ?, attempt_id = ?, base_sha = ?,
-           candidate_sha = ?, fingerprint = ?, pr_number = ?, crashes = ?, planned_run = ?, planned_round = ?, behaviour = ?, updated_at = ?
+           candidate_sha = ?, fingerprint = ?, pr_number = ?, crashes = ?, planned_run = ?, planned_round = ?, behaviour = ?, checks_since = ?, updated_at = ?
          WHERE job_key = ? AND generation = ?`,
       )
       .run(
@@ -145,6 +151,7 @@ export class JobStore {
         next.plannedRun,
         next.plannedRound,
         next.behaviour,
+        next.checksSince,
         change.at,
         change.jobKey,
         change.generation,
