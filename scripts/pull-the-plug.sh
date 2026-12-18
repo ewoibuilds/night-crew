@@ -4,6 +4,11 @@
 set -eu
 
 cd "$(dirname "$0")/.."
+# The crew finds its processes in /proc. Say so before anything is built.
+if [ "$(uname -s)" != "Linux" ] || [ ! -d /proc/self ]; then
+  echo "Night Crew needs Linux (/proc). Use a Linux VM or WSL2." >&2
+  exit 1
+fi
 if [ ! -d node_modules ]; then
   echo "Run npm ci --ignore-scripts first." >&2
   exit 1
