@@ -49,6 +49,15 @@ interface Analyses {
   readonly analyses: readonly { readonly revision?: string }[];
 }
 
+interface ListedBranch {
+  readonly name: string;
+  readonly commit?: { readonly sha?: string };
+}
+
+interface BranchList {
+  readonly branches: readonly ListedBranch[];
+}
+
 interface Condition {
   readonly status: string;
   readonly metricKey?: string;
@@ -97,6 +106,13 @@ function isIssuePage(value: unknown): value is IssuePage {
 
 const isAnalyses = (value: unknown): value is Analyses =>
   isObject(value) && arrayOf((item): item is { revision?: string } => isObject(item) && optional(item["revision"], isText))(value["analyses"]);
+
+const isListedBranch = (value: unknown): value is ListedBranch =>
+  isObject(value) &&
+  isText(value["name"]) &&
+  optional(value["commit"], (commit) => isObject(commit) && optional(commit["sha"], isText));
+
+const isBranchList = (value: unknown): value is BranchList => isObject(value) && arrayOf(isListedBranch)(value["branches"]);
 
 const isCondition = (value: unknown): value is Condition =>
   isObject(value) &&
@@ -168,7 +184,8 @@ export class SonarQube implements IssueSource, QualityGate {
 
   /**
    * The gate of the newest analysis of the branch. It is complete only when that analysis is of exactly this
-   * commit, before and after the gate is read: one commit's gate is never taken for another's.
+   * commit, before and after the gate is read: one commit's gate is never taken for another's. A branch's analysed
+   * commit comes from the branch list, as SonarQube keeps no analysis history for a short branch.
    */
   async read({ sha, branch }: GateTarget): Promise<GateReading | undefined> {
     const before = await this.revision(branch);
@@ -202,14 +219,31 @@ export class SonarQube implements IssueSource, QualityGate {
     return { revision, status: status?.projectStatus.status };
   }
 
-  /** The commit of the newest analysis of a branch, or of main without one. Undefined when there is none. */
+  /**
+   * The commit of the newest analysis of a branch, or of main without one. Undefined when there is none. A crew
+   * branch is a short branch, and SonarQube refuses `project_analyses/search` for it, so its commit is read from the
+   * branch list.
+   */
   private async revision(branch?: string): Promise<string | undefined> {
+    if (branch !== undefined) return this.branchRevision(branch);
     const answer = await this.http.getJson(
       { path: "/api/project_analyses/search", query: { project: this.project, branch, ps: 1 }, accept: [404] },
       isAnalyses,
       "the newest analysis",
     );
     return answer?.analyses[0]?.revision;
+  }
+
+  /** The commit the branch list gives for exactly this branch. Undefined when it is not listed or has no analysis. */
+  private async branchRevision(branch: string): Promise<string | undefined> {
+    const answer = await this.http.getJson(
+      { path: "/api/project_branches/list", query: { project: this.project }, accept: [404] },
+      isBranchList,
+      "the analysed branches",
+    );
+    const listed = answer?.branches.filter(({ name }) => name === branch) ?? [];
+    if (listed.length > 1) throw this.http.noAnswer(`SonarQube lists the branch ${branch} twice`);
+    return listed[0]?.commit?.sha;
   }
 
   private async issuePage(query: Query): Promise<{ readonly total: number; readonly issues: readonly SonarIssue[] }> {

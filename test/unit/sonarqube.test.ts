@@ -5,7 +5,7 @@ import { test, type TestContext } from "node:test";
 import { CredentialError, NoAnswerError } from "../../src/adapters/ask.js";
 import { SonarQube } from "../../src/adapters/sonarqube.js";
 import { createMask } from "../../src/runlog/mask.js";
-import { FakeSonar, PROJECT, sonarIssue } from "../fakes/sonar-server.js";
+import { ANALYSIS_DATE, FakeSonar, PROJECT, SONAR_MAIN, sonarIssue } from "../fakes/sonar-server.js";
 import { ManualClock } from "../support/clock.js";
 import { FakeHttp, TEST_TOKEN } from "../support/fake-http.js";
 import { TestNight } from "../support/night.js";
@@ -114,7 +114,90 @@ test("a gate reading is complete only for the commit the branch's newest analysi
   assert.deepEqual([stale?.sha, stale?.complete], ["aaa", false], "an older commit's gate is never taken for this one");
   const params = new URL(fake.http.to("/api/qualitygates/project_status")[0]?.url ?? "", fake.origin).searchParams;
   assert.deepEqual([params.get("projectKey"), params.get("branch")], [PROJECT, branch]);
+  const lists = fake.http.to("/api/project_branches/list");
+  assert.equal(lists.length, 4, "once for the unknown branch, twice for the gate, once for the stale commit");
+  for (const { url } of lists) assert.equal(new URL(url, fake.origin).searchParams.get("project"), PROJECT);
+  assert.deepEqual(fake.http.to("/api/project_analyses/search"), [], "a short branch is never read from the analyses");
 });
+
+test("a short branch's gate reads OK when its listed commit equals the sha", async (t) => {
+  const { fake, sonar } = await setUp(t);
+  const branch = "nightcrew/check/attempt-1";
+  const sha = "06f894e481d6e778a14d82663b2ce90b6109c484";
+  fake.state.analyses[branch] = [sha];
+  fake.state.gates[branch] = { status: "OK", conditions: [] };
+  assert.deepEqual(await sonar.read({ sha, branch }), { sha, status: "OK", complete: true, problems: [] });
+  const listed = await fetch(`${fake.origin}/api/project_branches/list?project=${PROJECT}`, { headers: { authorization: `Bearer ${TEST_TOKEN}` } });
+  const { branches } = (await listed.json()) as { branches: Record<string, unknown>[] };
+  assert.deepEqual(branches.find(({ name }) => name === branch), {
+    name: branch,
+    isMain: false,
+    type: "SHORT",
+    mergeBranch: SONAR_MAIN,
+    status: { qualityGateStatus: "OK", bugs: 0, vulnerabilities: 0, codeSmells: 0 },
+    analysisDate: ANALYSIS_DATE,
+    commit: { sha },
+  });
+  assert.deepEqual(branches[0], {
+    name: SONAR_MAIN,
+    isMain: true,
+    type: "LONG",
+    status: { qualityGateStatus: "OK", bugs: 0, vulnerabilities: 0, codeSmells: 0 },
+    analysisDate: ANALYSIS_DATE,
+    commit: { sha: "main-1" },
+  });
+  assert.deepEqual(fake.http.to("/api/project_analyses/search"), []);
+});
+
+test("a listed commit that differs, or a branch not listed or not analysed, gives no complete reading", async (t) => {
+  const { fake, sonar } = await setUp(t);
+  const branch = "nightcrew/key/attempt-1";
+  fake.state.analyses[`${branch}0`] = ["aaa"];
+  fake.state.gates[`${branch}0`] = { status: "OK", conditions: [] };
+  fake.state.gates[branch] = { status: "OK", conditions: [] };
+  assert.equal(await sonar.read({ sha: "aaa", branch }), undefined, "only the exact name counts");
+  fake.state.analyses[branch] = [];
+  assert.equal(await sonar.read({ sha: "aaa", branch }), undefined, "a listed branch with no analysis has no commit");
+  fake.state.analyses[branch] = ["bbb"];
+  assert.deepEqual(await sonar.read({ sha: "aaa", branch }), { sha: "bbb", status: "NONE", complete: false, problems: ["the newest analysis is of bbb"] });
+  assert.deepEqual(fake.http.to("/api/qualitygates/project_status"), [], "no gate is read for another commit");
+});
+
+test("the fake refuses the analyses of a short branch with 400, as SonarQube Cloud does", async (t) => {
+  const { fake } = await setUp(t);
+  const branch = "nightcrew/check/attempt-1";
+  for (const analyses of [undefined, ["aaa"]]) {
+    if (analyses !== undefined) fake.state.analyses[branch] = analyses;
+    const answer = await fetch(`${fake.origin}/api/project_analyses/search?project=${PROJECT}&branch=${encodeURIComponent(branch)}&ps=1`, {
+      headers: { authorization: `Bearer ${TEST_TOKEN}` },
+    });
+    assert.equal(answer.status, 400);
+    assert.deepEqual(await answer.json(), { errors: [{ msg: "Branch 'nightcrew/check/attempt-1' is not of type LONG" }] });
+  }
+});
+
+const BAD_BRANCH_LISTS: Readonly<Record<string, unknown>> = {
+  "no list": {},
+  "a list that is not a list": { branches: "x" },
+  "an entry with no name": { branches: [{ commit: { sha: "aaa" } }] },
+  "a commit that is not an object": { branches: [{ name: "nightcrew/key/attempt-1", commit: "aaa" }] },
+  "a sha that is not text": { branches: [{ name: "nightcrew/key/attempt-1", commit: { sha: 7 } }] },
+  "the branch twice": { branches: [{ name: "nightcrew/key/attempt-1", commit: { sha: "aaa" } }, { name: "nightcrew/key/attempt-1", commit: { sha: "aaa" } }] },
+};
+
+for (const [name, body] of Object.entries(BAD_BRANCH_LISTS)) {
+  test(`a branch list with ${name} is no answer, never a pass`, async (t) => {
+    const { fake, sonar } = await setUp(t);
+    const branch = "nightcrew/key/attempt-1";
+    fake.state.gates[branch] = { status: "OK", conditions: [] };
+    fake.intercept = ({ url }, _params, respond) => {
+      if (!url.startsWith("/api/project_branches/list")) return false;
+      respond(200, body);
+      return true;
+    };
+    await assert.rejects(sonar.read({ sha: "aaa", branch }), NoAnswerError);
+  });
+}
 
 test("a gate read while a newer analysis lands is not complete", async (t) => {
   const { fake, sonar } = await setUp(t);
@@ -127,6 +210,8 @@ test("a gate read while a newer analysis lands is not complete", async (t) => {
   };
   const reading = await sonar.read({ sha: "aaa", branch });
   assert.equal(reading?.complete, false);
+  assert.deepEqual(reading?.problems, ["a newer analysis of bbb landed"]);
+  assert.equal(fake.http.to("/api/project_branches/list").length, 2, "the branch list is read before and after the gate");
 });
 
 test("a failed gate lists its conditions as data", async (t) => {
@@ -171,6 +256,7 @@ test("a 5xx is no answer", async (t) => {
   };
   await assert.rejects(sonar.openIssues(), NoAnswerError);
   await assert.rejects(sonar.read({ sha: "a" }), NoAnswerError);
+  await assert.rejects(sonar.read({ sha: "a", branch: "nightcrew/key/attempt-1" }), NoAnswerError);
 });
 
 test("a redirect to another host is refused", async (t) => {
