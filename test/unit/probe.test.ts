@@ -42,10 +42,11 @@ test("the probe only reads, sends one probe message, and prints what it found", 
   assert.match(line(lines, "Login"), /the token belongs to crew-bot/u);
   assert.match(line(lines, "Token scopes"), /^OK/u);
   assert.match(line(lines, "Permission"), /crew-bot has the role write/u);
-  assert.match(line(lines, "Admin reads"), /refused/u);
+  assert.match(line(lines, "Admin reads"), /^OK {5}Admin reads: hooks and deploy keys are refused$/u);
+  assert.match(line(lines, "Actions secrets"), /^OK {5}Actions secrets: the fork holds no Actions secrets$/u);
   assert.match(line(lines, "Receive-pack"), /dry run to nightcrew\/probe-[0-9a-f]{8}, nothing sent/u);
   assert.match(line(lines, "Slack"), /^OK/u);
-  assert.equal(lines.at(-1), "All 9 checks passed.");
+  assert.equal(lines.at(-1), "All 10 checks passed.");
 
   assert.equal(await refs(), before, "no ref of the fork changed");
   assert.ok(sonar.http.requests.every(({ method }) => method === "GET"));
@@ -58,12 +59,23 @@ test("the probe only reads, sends one probe message, and prints what it found", 
   assert.ok(lines.every((text) => !text.includes(TEST_TOKEN)));
 });
 
-for (const [name, change, check] of [
-  ["scopes beyond repo", (fake: FakeGitHub) => (fake.options.scopes = "repo, workflow"), "Token scopes"],
-  ["an admin: scope", (fake: FakeGitHub) => (fake.options.scopes = "repo, admin:org"), "Token scopes"],
-  ["the maintain role", (fake: FakeGitHub) => (fake.options.role = "maintain"), "Permission"],
-  ["the admin role", (fake: FakeGitHub) => (fake.options.role = "admin"), "Permission"],
-  ["readable hooks and secrets", (fake: FakeGitHub) => (fake.options.adminReadable = true), "Admin reads"],
+for (const [name, change, check, text] of [
+  ["scopes beyond repo", (fake: FakeGitHub) => (fake.options.scopes = "repo, workflow"), "Token scopes", /only repo is allowed/u],
+  ["an admin: scope", (fake: FakeGitHub) => (fake.options.scopes = "repo, admin:org"), "Token scopes", /only repo is allowed/u],
+  ["the maintain role", (fake: FakeGitHub) => (fake.options.role = "maintain"), "Permission", /only write is allowed/u],
+  ["the admin role", (fake: FakeGitHub) => (fake.options.role = "admin"), "Permission", /only write is allowed/u],
+  [
+    "readable hooks and deploy keys",
+    (fake: FakeGitHub) => (fake.options.adminReadable = true),
+    "Admin reads",
+    new RegExp(`admin reads are allowed: /repos/${REPO}/hooks answered 200, /repos/${REPO}/keys answered 200$`, "u"),
+  ],
+  [
+    "an Actions secret on the fork",
+    (fake: FakeGitHub) => (fake.options.actionsSecrets = ["SONAR_TOKEN"]),
+    "Actions secrets",
+    /: the fork holds 1 Actions secrets; its workflow needs none, and a write account can overwrite them$/u,
+  ],
 ] as const) {
   test(`the probe fails loudly with ${name}`, async (t) => {
     const { github, probe } = await setUp(t);
@@ -71,9 +83,21 @@ for (const [name, change, check] of [
     const { lines, exitCode } = await probe().run();
     assert.equal(exitCode, 1);
     assert.match(line(lines, check), /^FAILED /u);
-    assert.match(lines.at(-1) ?? "", new RegExp(`^FAILED: 1 of 9 checks: ${check}\\.$`, "u"));
+    assert.match(line(lines, check), text);
+    assert.match(lines.at(-1) ?? "", new RegExp(`^FAILED: 1 of 10 checks: ${check}\\.$`, "u"));
   });
 }
+
+test("an Actions secrets answer of an unknown shape is a failed check, never a pass", async (t) => {
+  for (const body of [{ total_count: 0 }, { total_count: 0, secrets: [{ name: "X" }] }, { total_count: -1, secrets: [] }, []]) {
+    const { github, probe } = await setUp(t);
+    github.options.actionsSecretsBody = body;
+    const { lines, exitCode } = await probe().run();
+    assert.equal(exitCode, 1, JSON.stringify(body));
+    assert.match(line(lines, "Actions secrets"), /^FAILED Actions secrets: no answer: .*does not have the expected shape/u, JSON.stringify(body));
+    assert.equal(lines.at(-1), "FAILED: 1 of 10 checks: Actions secrets.");
+  }
+});
 
 test("the probe runs the configured git, by the path NIGHTCREW_GIT names, for every git step", async (t) => {
   const recording = recordingGit(t);
@@ -97,6 +121,8 @@ test("a token that git may not push with fails the receive-pack check, and nothi
   const { lines, exitCode } = await probe().run();
   assert.equal(exitCode, 1);
   assert.match(line(lines, "Receive-pack"), /^FAILED Receive-pack: .*refused NIGHTCREW_GITHUB_TOKEN \(git push --dry-run/u);
+  assert.match(line(lines, "Actions secrets"), new RegExp(`^FAILED Actions secrets: /repos/${REPO}/actions/secrets answered 403, so the fork's Actions secrets cannot be counted$`, "u"));
+  assert.equal(lines.at(-1), "FAILED: 2 of 10 checks: Actions secrets, Receive-pack.");
   assert.equal(await refs(), before);
 });
 
@@ -104,7 +130,7 @@ test("a wrong token is a failed check for each GitHub read, never a thrown error
   const { probe } = await setUp(t, "not-the-right-token-for-tests");
   const { lines, exitCode } = await probe().run();
   assert.equal(exitCode, 1);
-  for (const check of ["Main head", "Login", "Admin reads", "Receive-pack"]) assert.match(line(lines, check), /^FAILED .*refused NIGHTCREW_GITHUB_TOKEN/u, check);
+  for (const check of ["Main head", "Login", "Admin reads", "Actions secrets", "Receive-pack"]) assert.match(line(lines, check), /^FAILED .*refused NIGHTCREW_GITHUB_TOKEN/u, check);
   assert.match(line(lines, "SonarQube"), /^OK/u);
   assert.match(line(lines, "Slack"), /^OK/u, "the owner still hears about it");
   assert.ok(lines.every((text) => !text.includes("not-the-right-token-for-tests")));

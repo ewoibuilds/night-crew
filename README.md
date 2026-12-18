@@ -167,7 +167,9 @@ services is masked and escaped, so it cannot mention or link anyone, and local p
 
 - the analysed commit and gate of main, the open issue count, and the head of the fork's main
 - `x-oauth-scopes` is exactly `repo`, the login from `GET /user`, and that login's role on the fork is exactly `write`
-- reading the fork's hooks and Actions secrets is refused
+- reading the fork's hooks and deploy keys is refused, so the token is not an admin's
+- the fork holds no Actions secrets: any write collaborator can list and overwrite them, and the fork's workflow gets its
+  SonarQube token through OIDC and reads none
 - a `git push --dry-run` with the push's own helper and config, from a throwaway repository to an unused name, which
   needs push rights and sends nothing
 - one `probe` message to the `report` route

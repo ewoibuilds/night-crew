@@ -53,8 +53,12 @@ export interface FakeGitHubOptions {
   scopes: string;
   login: string;
   role: string;
-  /** Hooks and Actions secrets can be read, as with an admin token. */
+  /** Hooks and deploy keys can be read, as with an admin token. */
   adminReadable: boolean;
+  /** The names of the fork's Actions secrets, which any write account can list. */
+  actionsSecrets: string[];
+  /** When set, the body of a 200 for the Actions secrets instead of the list above. */
+  actionsSecretsBody: unknown;
   /** The next answers to GET requests, before the fake answers itself. */
   queued: { status: number; body: unknown; headers?: Record<string, string> }[];
 }
@@ -67,7 +71,15 @@ type Access = "write" | "read" | undefined;
  */
 export class FakeGitHub {
   readonly pulls: FakePull[] = [];
-  readonly options: FakeGitHubOptions = { scopes: "repo", login: "crew-bot", role: "write", adminReadable: false, queued: [] };
+  readonly options: FakeGitHubOptions = {
+    scopes: "repo",
+    login: "crew-bot",
+    role: "write",
+    adminReadable: false,
+    actionsSecrets: [],
+    actionsSecretsBody: undefined,
+    queued: [],
+  };
 
   private constructor(
     readonly http: FakeHttp,
@@ -152,8 +164,15 @@ export class FakeGitHub {
     if (path === `${repo}/collaborators/${this.options.login}/permission`) {
       return { status: 200, body: { permission: this.options.role === "maintain" ? "write" : this.options.role, role_name: this.options.role } };
     }
-    if (path === `${repo}/hooks` || path === `${repo}/actions/secrets`) {
-      return this.options.adminReadable && access === "write" ? { status: 200, body: path.endsWith("hooks") ? [] : { total_count: 0, secrets: [] } } : notFound;
+    if (path === `${repo}/hooks` || path === `${repo}/keys`) {
+      return this.options.adminReadable && access === "write" ? { status: 200, body: [] } : notFound;
+    }
+    if (path === `${repo}/actions/secrets`) {
+      if (access !== "write") return { status: 403, body: { message: "Resource not accessible by personal access token" } };
+      if (this.options.actionsSecretsBody !== undefined) return { status: 200, body: this.options.actionsSecretsBody };
+      const names = this.options.actionsSecrets;
+      const at = "2026-12-01T00:00:00Z";
+      return { status: 200, body: { total_count: names.length, secrets: names.map((name) => ({ name, created_at: at, updated_at: at })) } };
     }
     const ref = `${repo}/git/ref/heads/`;
     if (path.startsWith(ref)) {
