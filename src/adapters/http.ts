@@ -73,10 +73,39 @@ export const arrayOf =
   (value: unknown): value is T[] =>
     Array.isArray(value) && value.every(item);
 
-function describe(error: unknown): string {
-  if (!(error instanceof Error)) return String(error);
-  const cause = error.cause instanceof Error ? `: ${error.cause.message}` : "";
-  return `${error.message}${cause}`;
+const ERROR_TEXT_BYTES = 512;
+const MAX_INNER_ERRORS = 4;
+
+const codeOf = (error: Error): string => {
+  const code = (error as { code?: unknown }).code;
+  return typeof code === "string" || typeof code === "number" ? String(code) : "";
+};
+
+/** One error as `CODE message`, without the parts that are empty. */
+function oneError(error: Error): string {
+  return [codeOf(error), error.message.trim()].filter((part) => part !== "").join(" ");
+}
+
+/** The error itself, or for an `AggregateError` with no message of its own, each of its inner errors. */
+function errorParts(error: Error): string {
+  const own = oneError(error);
+  if (!(error instanceof AggregateError)) return own;
+  const inner = (error.errors as unknown[]).filter((item): item is Error => item instanceof Error);
+  const named = inner.slice(0, MAX_INNER_ERRORS).map(oneError).filter((part) => part !== "");
+  if (inner.length > MAX_INNER_ERRORS) named.push(`${inner.length - MAX_INNER_ERRORS} more`);
+  return [own, named.join("; ")].filter((part) => part !== "").join(": ");
+}
+
+/**
+ * Names the cause of a failed request: the message, the error code, and for a connection that failed on every
+ * address (an `AggregateError`, often with an empty message) the code and message of each attempt. The caller masks it.
+ */
+export function describeError(error: unknown): string {
+  if (!(error instanceof Error)) return limitText(String(error), ERROR_TEXT_BYTES);
+  const parts = [errorParts(error)];
+  if (error.cause instanceof Error) parts.push(errorParts(error.cause));
+  const text = parts.filter((part) => part !== "").join(": ");
+  return limitText(text === "" ? error.name : text, ERROR_TEXT_BYTES);
 }
 
 /**
@@ -199,7 +228,7 @@ export class HttpClient {
       if (signal.aborted) throw signal.reason;
       if (error instanceof NoAnswerError) throw error;
       if (timeout.aborted) throw this.noAnswer(`${method} ${label} took longer than ${timeoutMs} ms`);
-      throw this.noAnswer(`${method} ${label} failed: ${describe(error)}`);
+      throw this.noAnswer(`${method} ${label} failed: ${describeError(error)}`);
     }
   }
 

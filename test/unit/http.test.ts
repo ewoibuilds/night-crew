@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 import { CredentialError, NoAnswerError } from "../../src/adapters/ask.js";
-import { HttpClient, isObject, type HttpClientOptions } from "../../src/adapters/http.js";
+import { createServer } from "node:net";
+import { describeError, HttpClient, isObject, type HttpClientOptions } from "../../src/adapters/http.js";
 import { createMask } from "../../src/runlog/mask.js";
 import { ManualClock } from "../support/clock.js";
 import { FakeHttp, sendJson, TEST_TOKEN, type Handler } from "../support/fake-http.js";
@@ -203,6 +204,52 @@ test("an answer that used up the rate limit makes the next request wait for the 
   assert.equal(own.monoMs(), 0);
   await client.request({ path: "/x" });
   assert.ok(own.monoMs() >= 10_000, `waited ${own.monoMs()} ms`);
+});
+
+const connectError = (code: string, address: string): Error =>
+  Object.assign(new Error(`connect ${code} ${address}:443`), { code, syscall: "connect" });
+
+/** What Node's fetch throws when the connection failed on every address: the inner errors carry the cause. */
+const everyAddressFailed = (...inner: Error[]): TypeError =>
+  new TypeError("fetch failed", { cause: Object.assign(new AggregateError(inner, ""), { code: "ETIMEDOUT" }) });
+
+test("a connection that failed on every address names each inner error and its code", () => {
+  const text = describeError(everyAddressFailed(connectError("ENETUNREACH", "2001:db8::1"), connectError("ECONNREFUSED", "192.0.2.1")));
+  assert.equal(text, "fetch failed: ETIMEDOUT: ENETUNREACH connect ENETUNREACH 2001:db8::1:443; ECONNREFUSED connect ECONNREFUSED 192.0.2.1:443");
+});
+
+test("an error code is named, and a long list of inner errors is kept short", () => {
+  const lookup = new TypeError("fetch failed", { cause: Object.assign(new Error("getaddrinfo ENOTFOUND sonar.example"), { code: "ENOTFOUND" }) });
+  assert.equal(describeError(lookup), "fetch failed: ENOTFOUND getaddrinfo ENOTFOUND sonar.example");
+  assert.equal(describeError(Object.assign(new Error(""), { code: "ECONNRESET" })), "ECONNRESET");
+  const many = Array.from({ length: 9 }, (_, index) => connectError("ECONNREFUSED", `192.0.2.${index}`));
+  const text = describeError(everyAddressFailed(...many));
+  assert.match(text, /192\.0\.2\.3:443; 5 more$/);
+  assert.doesNotMatch(text, /192\.0\.2\.4/);
+  const huge = describeError(new Error("x".repeat(5_000)));
+  assert.ok(Buffer.byteLength(huge) <= 512, `${Buffer.byteLength(huge)} bytes`);
+});
+
+test("a failed connection is no answer that names its cause, masked", async (t) => {
+  const { client } = await setUp(t, neverAnswer);
+  t.mock.method(globalThis, "fetch", () =>
+    Promise.reject(everyAddressFailed(connectError("ECONNRESET", `token-${TEST_TOKEN}`), connectError("ENOTFOUND", "192.0.2.9"))),
+  );
+  const error = await client.request({ path: "/x" }).catch((caught: unknown) => caught);
+  assert.ok(error instanceof NoAnswerError);
+  assert.match(error.message, /GET \/x failed: fetch failed: ETIMEDOUT: ECONNRESET connect ECONNRESET token-\[masked\]:443; ENOTFOUND/);
+  assertNoToken(error.message);
+});
+
+test("a refused connection names ECONNREFUSED", async (t) => {
+  const server = createServer();
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address() as { port: number };
+  await new Promise<void>((resolve) => server.close(() => resolve()));
+  const { client } = await setUp(t, neverAnswer, { origin: `http://127.0.0.1:${port}` });
+  const error = await client.request({ path: "/x" }).catch((caught: unknown) => caught);
+  assert.ok(error instanceof NoAnswerError);
+  assert.match(error.message, /failed: fetch failed: ECONNREFUSED connect ECONNREFUSED 127\.0\.0\.1/);
 });
 
 test("a token that a service echoes is masked in every error", async (t) => {
