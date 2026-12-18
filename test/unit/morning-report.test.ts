@@ -41,10 +41,11 @@ test("the report has its sections in order and takes every number from the log",
   assert.deepEqual(titles, [
     "## 1. Critical items",
     "## 2. Done",
-    "## 3. Parked and why",
-    "## 4. Night health",
-    "## 5. Tokens and value",
-    "## 6. SonarQube before and after",
+    "## 3. Held for a person",
+    "## 4. Parked and why",
+    "## 5. Night health",
+    "## 6. Tokens and value",
+    "## 7. SonarQube before and after",
   ]);
   assert.match(report, /crashed at 03:12 EAT, picked up at 03:13 EAT from step 9 of 15 \(review\) in round 2\n/);
   assert.match(report, /python:S1481 in library\/core\.py, merged in pull request 7 at 03:20 EAT/);
@@ -84,7 +85,8 @@ test("a log without events gives a report without numbers", () => {
   const report = buildReport([]);
   assert.match(report, /Nothing was merged/);
   assert.match(report, /The run has no recorded stop/);
-  assert.match(report, /## 5\. Tokens and value\n\n- Verdict: Not worth it yet: no job started\./);
+  assert.match(report, /## 3\. Held for a person\n\nNothing was held\.\n/);
+  assert.match(report, /## 6\. Tokens and value\n\n- Verdict: Not worth it yet: no job started\./);
 });
 
 const jobLine = (job: string, time: string, event: string, result: string, data: LogLine["data"] = {}): LogLine => ({
@@ -104,7 +106,7 @@ const spent = (step: string, tokens: number, runs: number, missing = 0, attempt 
 });
 const leased = (job: string, time: string): LogLine => jobLine(job, time, "job.state", "LEASED", { state: "LEASED", from: "PLANNED" });
 
-const sectionOf = (report: string): string => report.slice(report.indexOf("## 5."), report.indexOf("## 6."));
+const sectionOf = (report: string): string => report.slice(report.indexOf("## 6."), report.indexOf("## 7."));
 
 /** Job A merged its first candidate after an update; B merged its second; C has a log without these facts. */
 const CANDIDATE_NIGHT: readonly LogLine[] = [
@@ -162,7 +164,7 @@ test("a night with merged and parked jobs gives the token numbers and is worth i
     "- Reviewer: 1000 tokens in 1 run",
     "- Total: 5000 tokens in 3 runs",
     "- Limits used: jobs 2 of 20, Fixer runs 2 of 40, pull requests 1 of 10, merges 1 of 5",
-    "- Tokens per job outcome: merged 4000 (1 job), parked 1000 (1 job), superseded 0 (0 jobs), quarantined 0 (0 jobs), still open 0 (0 jobs)",
+    "- Tokens per job outcome: merged 4000 (1 job), held 0 (0 jobs), parked 1000 (1 job), superseded 0 (0 jobs), quarantined 0 (0 jobs), still open 0 (0 jobs)",
     "- Tokens per merged fix: 5000 (5000 tokens over 1 merged fix)",
     "- SonarQube issues removed per 100,000 tokens: 40.0, from 10 open issues in round 1 to 8 in the reading after the window closed",
     "- Tokens on jobs that did not merge: 20%",
@@ -243,4 +245,42 @@ test("too many tokens on jobs that did not merge is not worth it yet, and the co
     sectionOf(report),
     /- Verdict: Not worth it yet: 75% of the tokens went to jobs that did not merge \(more than 50%\), the costliest park reason was conflict 3000 tokens \(1 job\)\.\n/,
   );
+});
+
+const held = (job: string, time: string, by: "policy" | "switch", kind: string, pr: number): LogLine =>
+  jobLine(job, time, "job.state", `HELD_FOR_PERSON(${by})`, { file: `x/${job}`, rule: "python:S1", state: "HELD_FOR_PERSON", held: by, kind, mode: by === "policy" ? "pr-only" : "automerge", pr });
+
+test("held jobs are one line per reason with their pull requests, then the merges the switch held", () => {
+  const report = buildReport(
+    [
+      line("00:00", "crew.start", "new run", LIMITS),
+      jobLine("A", "00:01", "step.done", "fix: passed", spent("fix", 2000, 1)),
+      held("A", "00:02", "policy", "other", 4),
+      held("B", "00:03", "switch", "library", 5),
+      held("C", "00:04", "policy", "other", 6),
+      held("D", "00:05", "switch", "tests", 7),
+      jobLine("E", "00:06", "step.done", "fix: passed", spent("fix", 1000, 1)),
+      jobLine("E", "00:06", "job.state", "MERGED", { ...WHERE, state: "MERGED", pr: 8 }),
+      line("00:40", "crew.stop", "window_closed"),
+    ],
+    "UTC",
+  );
+  const part = report.slice(report.indexOf("## 3. Held for a person"), report.indexOf("## 4."));
+  assert.equal(
+    part,
+    [
+      "## 3. Held for a person",
+      "",
+      "- by policy, other changes are pr-only: pull requests 4, 6",
+      "- merges were switched off (state/HOLD_MERGES): pull requests 5, 7",
+      "",
+      "Merges held: 2 (switch on)",
+      "",
+      "",
+    ].join("\n"),
+  );
+  assert.ok(!report.slice(report.indexOf("## 4."), report.indexOf("## 5.")).includes("HELD"), "a held job is not parked");
+  // A held job waits for a person: it is its own outcome, and its tokens are not counted as wasted.
+  assert.match(sectionOf(report), /merged 1000 \(1 job\), held 2000 \(1 job\), parked 0 \(0 jobs\)/);
+  assert.match(sectionOf(report), /- Tokens on jobs that did not merge: 0%, not counting jobs held for a person\n/);
 });

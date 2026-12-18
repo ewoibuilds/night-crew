@@ -1,5 +1,7 @@
 import { randomBytes } from "node:crypto";
+import { AUTONOMY, type AutonomyTable } from "../config/autonomy.js";
 import type { CrewLimits } from "../config/limits.js";
+import { NEW_RUN } from "../report/morning-report.js";
 import type { EventFacts } from "../runlog/journal.js";
 import type { Mask } from "../runlog/mask.js";
 import { NIGHT_LIMITS } from "../store/night-counts.js";
@@ -8,7 +10,7 @@ import type { SlackMessageStore } from "../store/slack-messages.js";
 import type { CrewStore } from "../store/store.js";
 import type { Clock } from "../util/clock.js";
 import { buildBlocks, type SlackContent } from "./blocks.js";
-import { criticalContent, summaryContent, type SummaryFacts } from "./messages.js";
+import { criticalContent, nightStartContent, summaryContent, type SummaryFacts } from "./messages.js";
 import { ACTIVE_ROUTES, ROUTES, routeOf, type MessageKind, type RouteName } from "./routes.js";
 import { SlackWebhook, type SendResult, type SlackSettings } from "./slack.js";
 
@@ -106,6 +108,8 @@ export interface NotifierOptions {
   readonly runId: string;
   readonly limits: Pick<CrewLimits, "perNight">;
   readonly slack: SlackSettings & { readonly pollMs?: number; readonly flushMs?: number };
+  /** The autonomy table the night runs with, for the message at its start. */
+  readonly autonomy?: AutonomyTable;
 }
 
 /**
@@ -136,7 +140,7 @@ export class Notifier {
       if (line.critical === true) this.criticalLines += 1;
       const message = this.messageFor(line);
       if (message === undefined) return;
-      this.enqueue(message, message.kind === "crew_stop" ? ONCE : DEDUPE_MS);
+      this.enqueue(message, message.kind === "crew_stop" || message.kind === "night_start" ? ONCE : DEDUPE_MS);
     } catch {
       // A message that cannot be saved is lost; the line itself is in the log and the Morning Report.
     }
@@ -187,6 +191,10 @@ export class Notifier {
       // The reason is one of the crew's own stop reasons, so it may stand in the lead.
       const content = criticalContent(`The crew stopped: ${line.result}.`, note?.split("\n", 1)[0] ?? line.result, notes);
       return { kind: "crew_stop", key: `crew_stop:${runId}:${line.result}`, content: { ...content, title: `Night Crew stopped: ${line.result}` } };
+    }
+    if (line.event === "crew.start" && line.result === NEW_RUN) {
+      const content = nightStartContent(line.data?.["hold_merges"] === true, this.options.autonomy ?? AUTONOMY);
+      return { kind: "night_start", key: `night_start:${runId}`, content };
     }
     if (line.event !== "job.state" || line.jobId === undefined) return undefined;
     if (line.result === "UNKNOWN") {
@@ -259,6 +267,7 @@ export class Notifier {
       criticalLines: this.criticalLines,
       backlog: store.slack.backlog(),
       heldBack: this.dropped,
+      mergesHeld: store.rounds.mergesHeld(runId),
     };
   }
 

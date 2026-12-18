@@ -1,4 +1,6 @@
+import { CHANGE_KINDS, type AutonomyTable } from "../config/autonomy.js";
 import { STOP_EXIT_CODES } from "../domain/stop-reasons.js";
+import { mergeSwitchWords } from "../process/hold-merges.js";
 import type { ReportFacts, ReportSectionId } from "../report/morning-report.js";
 import type { CutRule, Line, SlackContent } from "./blocks.js";
 
@@ -29,6 +31,8 @@ export interface SummaryFacts {
   readonly criticalLines: number;
   readonly backlog: number;
   readonly heldBack: number;
+  /** Jobs of this run the merge switch held for a person, from the store. */
+  readonly mergesHeld: number;
 }
 
 /** What may be cut to fit, in order: Parked from its oldest line, then Tokens and value, then SonarQube. Never the rest. */
@@ -41,16 +45,16 @@ const REPORT_CUTS: Partial<Readonly<Record<ReportSectionId, CutRule>>> = {
 /**
  * The report at a stop, from the report's facts, never from its Markdown. Only a `window_closed` stop is the Morning
  * Report; any other is a stop report named by its reason. Critical when the night had a critical item, a warning when
- * jobs were parked, else ok.
+ * jobs were parked, info when jobs were held for a person, else ok.
  */
 export function reportContent(facts: ReportFacts, reason: string, file: string): SlackContent {
   const known = Object.hasOwn(STOP_EXIT_CODES, reason);
   const title = reason === "window_closed" ? "Morning Report" : known ? `Stop report: ${reason}` : "Stop report";
   const items = (count: number, one: string): string => `${count} ${one}${count === 1 ? "" : "s"}`;
   return {
-    severity: facts.critical > 0 ? "critical" : facts.parked > 0 ? "warning" : "ok",
+    severity: facts.critical > 0 ? "critical" : facts.parked > 0 ? "warning" : facts.held > 0 ? "info" : "ok",
     title,
-    fact: `${facts.fixed} fixed, ${facts.parked} parked, ${items(facts.critical, "critical item")}`,
+    fact: `${facts.fixed} fixed, ${facts.held > 0 ? `${facts.held} held for a person, ` : ""}${facts.parked} parked, ${items(facts.critical, "critical item")}`,
     parts: [
       { type: "fields", heading: "At a glance", fields: facts.glance },
       ...facts.sections.map(({ id, title: heading, lines }) => {
@@ -59,6 +63,22 @@ export function reportContent(facts: ReportFacts, reason: string, file: string):
       }),
     ],
     cutNote: `Cut to fit Slack: the full report is in runs/${file}.`,
+  };
+}
+
+/**
+ * Sent once when a new run starts: the merge switch as read at the start, and the autonomy table the night runs with.
+ * The switch is read again at every merge, so it can change during the night.
+ */
+export function nightStartContent(holdMerges: boolean, autonomy: AutonomyTable): SlackContent {
+  const switchWords = mergeSwitchWords(holdMerges);
+  return {
+    severity: "info",
+    fact: switchWords,
+    parts: [
+      { type: "fields", fields: [{ label: "Merge switch", value: `${switchWords} (state/HOLD_MERGES ${holdMerges ? "present" : "absent"})` }] },
+      { type: "lines", heading: "Autonomy by kind of change", lines: CHANGE_KINDS.map((kind) => `${kind}: ${autonomy[kind]}`) },
+    ],
   };
 }
 
@@ -87,11 +107,15 @@ export function probeContent(checks: readonly ProbeCheck[]): SlackContent {
 
 const PARKED_STATES = ["PARKED", "QUARANTINED"] as const;
 
-/** Critical when the hour had a critical line, a warning when jobs were parked or a limit was used up, else ok. */
+/**
+ * Critical when the hour had a critical line, a warning when jobs were parked or a limit was used up, info when jobs
+ * were held for a person, else ok.
+ */
 export function summaryContent(facts: SummaryFacts): SlackContent {
   const states = Object.entries(facts.jobs).map(([state, jobs]) => `${state} ${jobs}`);
   const parked = PARKED_STATES.reduce((sum, state) => sum + (facts.jobs[state] ?? 0), 0);
-  const severity = facts.criticalLines > 0 ? "critical" : parked > 0 || facts.usedUp.length > 0 ? "warning" : "ok";
+  const held = facts.jobs["HELD_FOR_PERSON"] ?? 0;
+  const severity = facts.criticalLines > 0 ? "critical" : parked > 0 || facts.usedUp.length > 0 ? "warning" : held > 0 ? "info" : "ok";
   const critical = `${facts.criticalLines} critical ${facts.criticalLines === 1 ? "line" : "lines"}`;
   return {
     severity,
@@ -104,6 +128,7 @@ export function summaryContent(facts: SummaryFacts): SlackContent {
           { label: "Jobs by state", value: states.length === 0 ? "none" : states.join(", ") },
           { label: "Pull requests", value: String(facts.pullRequests) },
           { label: "Merges", value: String(facts.merges) },
+          ...(facts.mergesHeld > 0 ? [{ label: "Merges held", value: `${facts.mergesHeld} (switch on)` }] : []),
           { label: "Limits used up", value: facts.usedUp.length === 0 ? "none" : facts.usedUp.join(", ") },
           { label: "Critical lines this hour", value: String(facts.criticalLines) },
           { label: "Slack backlog", value: `${facts.backlog}, repeats held back: ${facts.heldBack}` },

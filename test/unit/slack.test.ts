@@ -1,12 +1,14 @@
 import assert from "node:assert/strict";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { CredentialError } from "../../src/adapters/ask.js";
 import type { CodeHost } from "../../src/adapters/types.js";
-import { buildBlocks, hidePaths, type SlackContent } from "../../src/notify/blocks.js";
+import { buildBlocks, hidePaths, PALETTE, type SlackContent } from "../../src/notify/blocks.js";
 import { criticalContent } from "../../src/notify/messages.js";
 import { CLAIM_MS, enqueueMessage, OutboxSender, webhooksFor } from "../../src/notify/notifier.js";
 import { webhookProblem } from "../../src/notify/slack.js";
+import { holdMergesFile } from "../../src/process/hold-merges.js";
 import { createMask } from "../../src/runlog/mask.js";
 import { CrewStore } from "../../src/store/store.js";
 import { GOOD } from "../fakes/world.js";
@@ -182,6 +184,30 @@ test("a critical issue that is not fixed is sent to critical with @here, and the
   const reports = received.filter(({ route }) => route === "report").map(({ body }) => body.text);
   assert.ok(reports.some((text) => text.startsWith(":warning: Morning Report: 0 fixed, 2 parked")), reports.join(" | "));
   assert.ok(received.every(({ body }) => !JSON.stringify(body).includes(night.root)), "no local path reaches Slack");
+});
+
+test("a new run says once, first, whether merges are held, with the autonomy table, and the start line says the same", async (t) => {
+  const slack = await FakeSlack.start(t);
+  const night = TestNight.with(t, { 1: {} });
+  mkdirSync(night.folders.state, { recursive: true });
+  writeFileSync(holdMergesFile(night.folders.state), "");
+  assert.equal(await night.run({ slack: { webhooks: slack.webhooks(), allowPlainHttp: true, pollMs: 5 } }), "window_closed");
+  const reports = slack.received().filter(({ route }) => route === "report");
+  const starts = reports.filter(({ body }) => body.text.includes("Night Crew started"));
+  assert.equal(starts.length, 1);
+  assert.equal(reports[0], starts[0], "the first message of the night");
+  const start = starts[0] ?? { route: "", body: { text: "", blocks: [] } };
+  assert.equal(start.body.text, `${PALETTE.info.emoji} Night Crew started: merges held`);
+  assert.equal(start.body.attachments?.[0]?.color, PALETTE.info.color);
+  const shown = JSON.stringify(start.body);
+  assert.ok(shown.includes("merges held (state/HOLD_MERGES present)"), shown);
+  for (const row of ["tests: automerge", "docs: automerge", "library: automerge", "other: pr-only"]) assert.ok(shown.includes(row), row);
+  const data = night.events("crew.start")[0]?.data;
+  assert.equal(data?.["hold_merges"], true);
+  assert.equal(data?.["merge_switch"], "merges held");
+  assert.equal(data?.["autonomy"], "tests automerge, docs automerge, library automerge, other pr-only");
+  assert.deepEqual(night.jobs(), [{ issue: "AZ-1", state: "HELD_FOR_PERSON", park: null, attempts: 1 }]);
+  assert.ok(!reports.some(({ body }) => JSON.stringify(body).includes("| Floor |")), "the decision card is never sent to Slack");
 });
 
 test("a night that ends on a refused credential sends one crew_stop critical message", async (t) => {

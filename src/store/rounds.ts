@@ -51,6 +51,14 @@ export class RoundStore {
     return Number(row?.["taken"]);
   }
 
+  /** The jobs of the run that the merge switch held for a person. */
+  mergesHeld(runId: string): number {
+    const row = this.db
+      .prepare("SELECT COUNT(*) AS jobs FROM jobs WHERE planned_run = ? AND state = 'HELD_FOR_PERSON' AND held_by = 'switch'")
+      .get(runId);
+    return Number(row?.["jobs"] ?? 0);
+  }
+
   /** The jobs of the whole run, by the state they are in now. */
   runJobCounts(runId: string): Record<string, number> {
     const rows = this.db.prepare("SELECT state, COUNT(*) AS jobs FROM jobs WHERE planned_run = ? GROUP BY state ORDER BY state").all(runId);

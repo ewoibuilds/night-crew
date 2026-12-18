@@ -23,11 +23,12 @@ import { linuxProcTable } from "./process/proc-table.js";
 import { handleSignals } from "./process/signals.js";
 import { StopControl, type StopRequest } from "./process/stop-control.js";
 import { linuxProcessLayer, type ProcessLayer } from "./process/stop-processes.js";
-import { CONTINUED_RUN, reportFacts, writeMorningReport } from "./report/morning-report.js";
+import { CONTINUED_RUN, NEW_RUN, reportFacts, writeMorningReport } from "./report/morning-report.js";
 import { resumeCrew, type LastStop } from "./resume/resume.js";
 import { Journal } from "./runlog/journal.js";
 import { readEvents } from "./runlog/log-files.js";
-import { AUTONOMY, type AutonomyTable } from "./config/autonomy.js";
+import { AUTONOMY, CHANGE_KINDS, type AutonomyTable } from "./config/autonomy.js";
+import { holdMergesIsOn, mergeSwitchWords } from "./process/hold-merges.js";
 import { createMask, type Mask } from "./runlog/mask.js";
 import { LogDamagedError, RunLog } from "./runlog/writer.js";
 import { DatabaseDamagedError, SchemaVersionError } from "./store/database.js";
@@ -99,7 +100,7 @@ function openCrew(options: CrewOptions, self: HostProcess, mask: Mask, stop: Sto
     const runId = unfinished ?? newRunId(clock.now());
     const journal = new Journal(store.outbox, log, clock, runId);
     // Listens before the catch-up, so a line a crash left out still becomes its message.
-    const notifier = options.slack === undefined ? undefined : new Notifier({ store, mask, clock, runId, limits, slack: options.slack });
+    const notifier = options.slack === undefined ? undefined : new Notifier({ store, mask, clock, runId, limits, slack: options.slack, autonomy: options.autonomy ?? AUTONOMY });
     if (notifier !== undefined) journal.observe((line) => notifier.take(line));
     const missing = journal.catchUp();
     const last = lastStop(store, log, unfinished);
@@ -108,10 +109,12 @@ function openCrew(options: CrewOptions, self: HostProcess, mask: Mask, stop: Sto
 
     const start = store.runs.begin(runId, self.pid, clock.now().toISOString());
     const { perNight, nightWindowMs, idleRescanMs, value } = limits;
+    const autonomy = options.autonomy ?? AUTONOMY;
+    const holdMerges = holdMergesIsOn(folders.state);
     journal.write({
       agent: "supervisor",
       event: "crew.start",
-      result: unfinished === undefined ? "new run" : CONTINUED_RUN,
+      result: unfinished === undefined ? NEW_RUN : CONTINUED_RUN,
       data: {
         pid: self.pid,
         max_jobs: perNight.jobs,
@@ -121,6 +124,10 @@ function openCrew(options: CrewOptions, self: HostProcess, mask: Mask, stop: Sto
         window_ms: nightWindowMs,
         idle_rescan_ms: idleRescanMs,
         max_wasted_share: value.maxWastedShare,
+        // The switch as read at the start, in the words of the decision card. It is read again at every merge.
+        hold_merges: holdMerges,
+        merge_switch: mergeSwitchWords(holdMerges),
+        autonomy: CHANGE_KINDS.map((kind) => `${kind} ${autonomy[kind]}`).join(", "),
         ...(last === undefined ? {} : { stopped_at: last.at, crashed: last.crashed }),
       },
     });
@@ -134,7 +141,6 @@ function openCrew(options: CrewOptions, self: HostProcess, mask: Mask, stop: Sto
       journal.write({ agent: "supervisor", event: "mailbox.locked", result: `waited ${waitedMs} ms` }),
     );
     const dryRun = options.dryRun === true;
-    const autonomy = options.autonomy ?? AUTONOMY;
     const services = { runId, startId: start.id, folders, store, journal, mailbox, adapters, limits, mask, stop, processes, hooks, dryRun, autonomy };
     return { services, log, start, last, inCrashLoop, notifier };
   } catch (error) {

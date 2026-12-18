@@ -5,12 +5,15 @@ type Role = "Fixer" | "Reviewer";
 
 const ROLE_OF_STEP: Readonly<Record<string, Role>> = { fix: "Fixer", review: "Reviewer" };
 
-const OUTCOMES = ["merged", "parked", "superseded", "quarantined", "still open"] as const;
+const OUTCOMES = ["merged", "held", "parked", "superseded", "quarantined", "still open"] as const;
 
 type Outcome = (typeof OUTCOMES)[number];
 
+const NOT_WASTED: ReadonlySet<Outcome> = new Set(["merged", "held"]);
+
 const OUTCOME_OF_STATE: Readonly<Record<string, Outcome>> = {
   MERGED: "merged",
+  HELD_FOR_PERSON: "held",
   PARKED: "parked",
   SUPERSEDED: "superseded",
   QUARANTINED: "quarantined",
@@ -93,7 +96,7 @@ export class TokensAndValue {
       `- Tokens per job outcome: ${this.perOutcome()}`,
       `- Tokens per merged fix: ${this.perMergedFix(total)}`,
       `- SonarQube issues removed per 100,000 tokens: ${this.removedPerTokens(total)}`,
-      `- Tokens on jobs that did not merge: ${total.tokens === 0 ? "none were counted" : percent(this.wastedTokens() / total.tokens)}`,
+      `- Tokens on jobs that did not merge: ${total.tokens === 0 ? "none were counted" : `${percent(this.wastedTokens() / total.tokens)}${this.heldNote()}`}`,
       `- Costliest park reasons: ${this.costliestParks().join("; ") || "none"}`,
       ...this.withoutCount(total),
     ];
@@ -175,8 +178,14 @@ export class TokensAndValue {
     return `${rate}, from ${before} open issues in round 1 to ${open} in ${source}`;
   }
 
+  /** A job held for a person did its work: its pull request waits for a decision, so its tokens are not wasted. */
   private wastedTokens(): number {
-    return totalOf(this.spent.filter(({ job }) => this.outcomeOf(job) !== "merged")).tokens;
+    return totalOf(this.spent.filter(({ job }) => !NOT_WASTED.has(this.outcomeOf(job)))).tokens;
+  }
+
+  private heldNote(): string {
+    const held = [...this.lastState.keys()].some((job) => this.outcomeOf(job) === "held");
+    return held ? ", not counting jobs held for a person" : "";
   }
 
   private costliestParks(): string[] {
@@ -201,7 +210,7 @@ export class TokensAndValue {
     if (this.jobsStarted() === 0 && this.spent.length === 0) return "Not worth it yet: no job started.";
     if (merged === 0) return "Not worth it yet: no fix merged.";
     if (typeof max !== "number") return "Not worth it yet: the log does not hold the rule for tokens on jobs that did not merge.";
-    const share = `${percent(wasted)} of the tokens went to jobs that did not merge`;
+    const share = `${percent(wasted)} of the tokens went to jobs that did not merge${this.heldNote()}`;
     if (wasted <= max) return `Worth it: ${plural(merged, "fix", "fixes")} merged, and ${share} (at most ${percent(max)}).`;
     const [costliest] = this.costliestParks();
     const cause = costliest === undefined ? "" : `, the costliest park reason was ${costliest}`;
