@@ -35,6 +35,8 @@ export interface CrewLimits {
   readonly scoutRetryMs: readonly number[];
   readonly heartbeatMs: number;
   readonly sentinelMs: number;
+  /** How often the Sentinel writes `crew.alive`, so that a quiet stretch still has lines in the log. */
+  readonly aliveMs: number;
   readonly killSwitchPollMs: number;
   readonly stop: StopLimits;
 }
@@ -60,6 +62,7 @@ export const DEFAULT_LIMITS: CrewLimits = {
   scoutRetryMs: [1 * MINUTE, 2 * MINUTE, 4 * MINUTE, 8 * MINUTE, 15 * MINUTE],
   heartbeatMs: 5 * SECOND,
   sentinelMs: 30 * SECOND,
+  aliveMs: 5 * MINUTE,
   killSwitchPollMs: SECOND,
   stop: DEFAULT_STOP_LIMITS,
 };

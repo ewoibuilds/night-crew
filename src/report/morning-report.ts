@@ -32,6 +32,9 @@ const PACING = new Set(["round.wait", "limit.reached"]);
 /** Lines after which the crew waited for an outside service to answer the scout or plan. */
 const NO_ANSWER = "scout.wait";
 
+/** Lines that say the crew is awake. They never end a wait. */
+const ALIVE = "crew.alive";
+
 function duration(ms: number): string {
   const minutes = Math.round(ms / 60_000);
   if (minutes >= 60) return `${Math.floor(minutes / 60)} h ${String(minutes % 60).padStart(2, "0")} min`;
@@ -118,10 +121,17 @@ class Report {
     let idle = 0;
     let noAnswer = 0;
     let down = 0;
+    // A wait ends at the next line that is not `crew.alive`, or at the last line when only those follow.
+    const waitEnds: (number | undefined)[] = [];
+    let following: number | undefined;
+    for (let index = this.events.length - 1; index >= 0; index -= 1) {
+      waitEnds[index] = following ?? (index < this.events.length - 1 ? end : undefined);
+      if (this.events[index]?.event !== ALIVE) following = times[index];
+    }
     this.events.forEach(({ event, result, data }, index) => {
       const at = times[index] ?? start;
       if (event === "crew.start" && result === CONTINUED_RUN && index > 0) down += Math.max(0, at - (times[index - 1] ?? at));
-      const next = times[index + 1];
+      const next = waitEnds[index];
       if (next === undefined) return;
       const until = Date.parse(String(data?.["until"]));
       const length = Math.max(0, (Number.isNaN(until) ? next : Math.min(until, next)) - at);

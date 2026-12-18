@@ -74,7 +74,8 @@ export function paceWait(services: CrewServices): PaceWait | undefined {
   return latest === undefined ? undefined : { ...latest, blocked };
 }
 
-function stateCounts(services: CrewServices): Record<string, number> {
+/** The number of jobs in each state that has any, by lower-case state name. */
+export function stateCounts(services: Pick<CrewServices, "store">): Record<string, number> {
   const jobs = services.store.jobs.all();
   const counts = JOB_STATES.map((state) => [state.toLowerCase(), jobs.filter((job) => job.state === state).length] as const);
   return Object.fromEntries(counts.filter(([, count]) => count > 0));

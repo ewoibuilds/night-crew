@@ -47,7 +47,9 @@ service, or on an error that cannot be explained. Running out of work or of a li
   The window also counts from the start of the run in the database.
 
 Every wait is cut short by a stop request or the end of the window. The heartbeat, the Sentinel and the kill switch keep
-working while the crew waits. All of these live in `src/config/limits.ts`:
+working while the crew waits. Every `aliveMs` the Sentinel writes `crew.alive` with the round, the active job and its
+state, and the job counts, so a quiet stretch still has lines and a quiet hour still has its own file. All of these live
+in `src/config/limits.ts`:
 
 | Setting | Starting value |
 |---|---|
@@ -57,6 +59,7 @@ working while the crew waits. All of these live in `src/config/limits.ts`:
 | Merges per night | 5 |
 | `idleRescanMs` | 30 minutes |
 | `scoutRetryMs` | 1, 2, 4, 8, then 15 minutes |
+| `aliveMs` | 5 minutes |
 | `maxWastedShare` | 0.5 |
 
 The Morning Report shows the number of rounds, the time spent working, waiting for pacing, waiting for SonarQube or

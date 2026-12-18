@@ -192,6 +192,8 @@ const CRITICAL_STOPS: ReadonlySet<StopReason> = new Set<StopReason>(["fatal", "c
 
 async function finish({ services, log, start }: OpenedCrew, { reason, note }: StopRequest): Promise<void> {
   const { journal, store, folders, mask, runId, adapters } = services;
+  // Recorded first, so nothing beside the loop writes after the stop's own lines.
+  services.stop.ask({ reason, note });
   journal.publish();
   journal.write({
     agent: "supervisor",
