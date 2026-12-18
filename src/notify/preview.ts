@@ -1,0 +1,106 @@
+import type { ReportFacts } from "../report/morning-report.js";
+import type { Mask } from "../runlog/mask.js";
+import type { Clock } from "../util/clock.js";
+import { buildBlocks, type SlackContent } from "./blocks.js";
+import { criticalContent, probeContent, reportContent, summaryContent } from "./messages.js";
+import type { MessageKind } from "./routes.js";
+import { SlackWebhook } from "./slack.js";
+
+/** Slack takes about one message a second on a webhook. */
+export const PREVIEW_GAP_MS = 1_100;
+
+const SAMPLE_REPORT: ReportFacts = {
+  runId: "preview",
+  fixed: 3,
+  parked: 1,
+  critical: 1,
+  glance: [
+    { label: "SonarQube open before", value: "42" },
+    { label: "SonarQube open after", value: "39" },
+    { label: "Issues fixed", value: "3" },
+    { label: "Pull requests merged", value: "3" },
+    { label: "Jobs parked", value: "1" },
+    { label: "Critical items", value: "1" },
+    { label: "Run time", value: "6 h 05 min" },
+    { label: "Cost", value: "$1.20 at API prices" },
+  ],
+  sections: [
+    { id: "critical", title: "Critical items", lines: ["• 02:10 EAT python:S5754 in library/core.py job.state PARKED(review_rejected): the Reviewer asked for changes"] },
+    {
+      id: "done",
+      title: "Done",
+      lines: [
+        "• python:S1481 in library/util.py, merged in pull request 12 at 00:40 EAT; behaviour check: same output",
+        "• python:S1192 in library/io.py, merged in pull request 13 at 01:15 EAT; behaviour check: same output",
+        "• python:S3776 in library/parse.py, merged in pull request 14 at 03:05 EAT; behaviour check: same output",
+        "Behaviour check: 3 same output, 0 different output, 0 not checked.",
+      ],
+    },
+    {
+      id: "parked",
+      title: "Parked and why",
+      lines: [
+        "• SKIPPED: 14 issues in 2 files (.github/workflows/ci.yml, .github/workflows/release.yml), rules githubactions:S8541, S8544, S7637: must never be changed by a job",
+        "• PARKED(review_rejected) python:S5754 in library/core.py: the Reviewer asked for changes",
+      ],
+    },
+    { id: "health", title: "Night health", lines: ["No interruptions.", "Rounds: 4.", "Limits used up: none.", "Last stop: window_closed at 06:00 EAT."] },
+    { id: "tokens", title: "Tokens and value", lines: ["• Verdict: Worth it: 3 fixes merged, and 12% of the tokens went to jobs that did not merge (at most 40%).", "• Total: 310000 tokens in 8 runs, estimated $1.20 at API prices"] },
+    { id: "sonar", title: "SonarQube before and after", lines: ["• Before: 42 open issues", "• After: 39 open issues"] },
+  ],
+};
+
+const ABOUT = "CRITICAL python:S5754 in library/core.py";
+
+/** One fixed sample of every kind. The record type makes a new kind need a sample. */
+const SAMPLES: Readonly<Record<MessageKind, SlackContent>> = {
+  critical_over_limits: criticalContent("A CRITICAL issue is over the limits.", ABOUT, [`${ABOUT} is over the limits`, "risk 9 is over the limit of 6"]),
+  critical_not_fixed: criticalContent("A CRITICAL issue was not fixed.", ABOUT, [`${ABOUT} was not fixed (PARKED(review_rejected))`, "the Reviewer asked for changes"], [
+    "A sample of a prepared fix: re-run the job after the Reviewer's change is made.",
+  ]),
+  invariant_broken: criticalContent("An invariant is broken.", "a merged job has no pull request", ["a merged job has no pull request"]),
+  crew_stop: { ...criticalContent("The crew stopped: fatal.", "GitHub refused NIGHTCREW_GITHUB_TOKEN", ["GitHub refused NIGHTCREW_GITHUB_TOKEN (401 on POST /git-receive-pack)"]), title: "Night Crew stopped: fatal" },
+  safe_mode: criticalContent("Night Crew is in safe mode.", "the run log failed its check", ["the run log failed its check"]),
+  crew_down: criticalContent("Night Crew is down and needs a person.", "no heartbeat since 02:14 UTC", ["no heartbeat since 02:14 UTC"]),
+  summary: summaryContent({ round: 3, jobs: { MERGED: 2, PARKED: 1, PLANNED: 4 }, pullRequests: 3, merges: 2, usedUp: [], criticalLines: 0, backlog: 0, heldBack: 0 }),
+  morning_report: reportContent(SAMPLE_REPORT, "window_closed", "2026-12-18/morning-report.md"),
+  probe: probeContent([
+    { name: "SonarQube", ok: true, text: "main was analysed at 1a2b3c4, and its gate is OK", credential: false },
+    { name: "Admin reads", ok: false, text: "admin reads are allowed: /repos/owner/fork/hooks answered 200", credential: true },
+    { name: "Slack", ok: true, text: "this message reached the report route", credential: false },
+  ]),
+};
+
+export interface PreviewOptions {
+  /** The report webhook. The preview never sends to the critical route, so no phone is paged. */
+  readonly webhook: string;
+  readonly mask: Mask;
+  readonly clock: Pick<Clock, "now" | "sleep">;
+  readonly signal: AbortSignal;
+  readonly timeoutMs?: number;
+  /** Tests only: a webhook on 127.0.0.1 over plain HTTP. */
+  readonly allowPlainHttp?: boolean;
+}
+
+/** Sends one sample of every kind to the report route, marked PREVIEW and without `<!here>`. Exits 0 only when all went out. */
+export async function slackPreview(options: PreviewOptions): Promise<{ readonly lines: readonly string[]; readonly exitCode: number }> {
+  const { mask, clock, signal } = options;
+  const webhook = new SlackWebhook("report", options.webhook, {
+    mask,
+    clock,
+    signal,
+    ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
+    ...(options.allowPlainHttp === true ? { allowPlainHttp: true } : {}),
+  });
+  const lines: string[] = [];
+  const kinds = Object.keys(SAMPLES) as MessageKind[];
+  for (const [index, kind] of kinds.entries()) {
+    if (index > 0) await clock.sleep(PREVIEW_GAP_MS);
+    const body = buildBlocks({ kind, content: SAMPLES[kind], runId: "preview", time: clock.now().toISOString() }, mask, { preview: true });
+    const sent = await webhook.send(body);
+    lines.push(sent.ok ? `OK     ${kind}` : `FAILED ${kind}: ${sent.error}`);
+  }
+  const failed = lines.filter((line) => line.startsWith("FAILED")).length;
+  lines.push(failed === 0 ? `All ${kinds.length} previews were sent to the report route.` : `FAILED: ${failed} of ${kinds.length} previews were not sent.`);
+  return { lines, exitCode: failed === 0 ? 0 : 1 };
+}
