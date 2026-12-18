@@ -61,15 +61,27 @@ async function setUp(t: TestContext, token = TEST_TOKEN, gitProgram = GIT): Prom
   return { fake, host, context, commands, clock };
 }
 
-async function createCase(t: TestContext): Promise<CodeHostCase> {
-  const { fake, host, context } = await setUp(t);
+interface GitHubCase {
+  readonly fake: FakeGitHub;
+  readonly commands: AttemptCommand[];
+  readonly given: CodeHostCase;
+}
+
+async function createCase(t: TestContext): Promise<GitHubCase> {
+  const { fake, host, context, commands } = await setUp(t);
   const sha = await fake.commit("the candidate");
   const otherSha = await fake.commit("another candidate");
-  return { host, context, branch: BRANCH, sha, otherSha };
+  return { fake, commands, given: { host, context, branch: BRANCH, sha, otherSha } };
 }
 
 for (const { name, check } of CODE_HOST_RULES) {
-  test(`the GitHub code host: ${name}`, async (t) => check(await createCase(t)));
+  test(`the GitHub code host: ${name}`, async (t) => {
+    const { fake, commands, given } = await createCase(t);
+    await check(given);
+    // What the rule leaves on the fork: the candidate on the branch, or no branch at all, and never the other commit.
+    assert.ok([undefined, given.sha].includes(await fake.head(given.branch)), "the branch holds the candidate or nothing");
+    assert.deepEqual(commands.filter(({ command }) => command !== GIT), [], "only the configured git ran");
+  });
 }
 
 test("a push goes to the branch through git, with no hook, no other helper and no token on the command line", async (t) => {
