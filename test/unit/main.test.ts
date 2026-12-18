@@ -82,10 +82,10 @@ test("verify-log, watchdog and an unknown command answer with an exit code", (t)
 });
 
 test("doctor reports an unfit machine", () => {
-  const machine: MachineFacts = { platform: "linux", nodeVersion: "22.18.0", freeDisk: 10_000, freeMemory: 4_000 };
+  const machine: MachineFacts = { platform: "linux", nodeVersion: "22.18.0", freeDisk: 10_000, availableMemory: 4_000 };
   assert.deepEqual(judgeMachine(machine), []);
   assert.match(judgeMachine({ ...machine, platform: "darwin" }).join(), /needs Linux/);
-  assert.match(judgeMachine({ ...machine, freeDisk: 1, freeMemory: 1 }).join(), /disk.*memory/);
+  assert.match(judgeMachine({ ...machine, freeDisk: 1, availableMemory: 1 }).join(), /disk.*memory/);
   assert.equal(diagnose({ machine, lock: "free", missing: [] }).healthy, true);
   assert.deepEqual(["22.17.9", "22.18.0", "23.0.0", "20.19.0"].map(nodeIsSupported), [false, true, true, false]);
 });
