@@ -1,5 +1,5 @@
 import type { LogLine } from "../runlog/chain.js";
-import { countOf, percent, plain, plural } from "./plain.js";
+import { countOf, percent, plain, plural, type ValueText } from "./plain.js";
 
 type Role = "Fixer" | "Reviewer";
 
@@ -57,7 +57,10 @@ export class TokensAndValue {
   private readonly lastState = new Map<string, LogLine>();
   private readonly limits: Readonly<Record<string, unknown>>;
 
-  constructor(private readonly events: readonly LogLine[]) {
+  constructor(
+    private readonly events: readonly LogLine[],
+    private readonly v: ValueText = plain,
+  ) {
     this.spent = this.named("step.done").flatMap((line) => {
       const role = ROLE_OF_STEP[String(line.data?.["step"])];
       if (role === undefined || typeof line.data?.["runs"] !== "number") return [];
@@ -94,6 +97,14 @@ export class TokensAndValue {
       `- Costliest park reasons: ${this.costliestParks().join("; ") || "none"}`,
       ...this.withoutCount(total),
     ];
+  }
+
+  /** The night's estimate at API prices, or `not reported` when no run reported one. */
+  cost(): string {
+    const { usdMicros, runs, runsWithUsd } = totalOf(this.spent);
+    if (runsWithUsd === 0) return "not reported";
+    const part = runsWithUsd < runs ? ` for ${runsWithUsd} of ${runs} runs` : "";
+    return `$${(usdMicros / 1_000_000).toFixed(2)} at API prices${part}`;
   }
 
   private named(event: string): LogLine[] {
@@ -133,7 +144,7 @@ export class TokensAndValue {
       ["pull requests", intents("open_pr"), "max_pull_requests"],
       ["merges", intents("merge"), "max_merges"],
     ];
-    return used.map(([name, count, limit]) => `${name} ${count} of ${plain(this.limits[limit])}`).join(", ");
+    return used.map(([name, count, limit]) => `${name} ${count} of ${this.v(this.limits[limit])}`).join(", ");
   }
 
   private perOutcome(): string {
@@ -158,7 +169,7 @@ export class TokensAndValue {
     const end = after ?? latest;
     const open = end?.data?.["open"];
     if (typeof before !== "number" || typeof open !== "number") return "not known, SonarQube was not read before and after";
-    const source = after === undefined ? `the count of round ${plain(end?.data?.["round"] ?? 1)}, as there is no reading after the night` : "the reading after the window closed";
+    const source = after === undefined ? `the count of round ${this.v(end?.data?.["round"] ?? 1)}, as there is no reading after the night` : "the reading after the window closed";
     const removed = before - open;
     const rate = tokens === 0 ? "no tokens were counted" : ((removed * 100_000) / tokens).toFixed(1);
     return `${rate}, from ${before} open issues in round 1 to ${open} in ${source}`;
@@ -180,7 +191,7 @@ export class TokensAndValue {
     return [...byReason]
       .sort(([a, x], [b, y]) => y.tokens - x.tokens || a.localeCompare(b, "en"))
       .slice(0, 3)
-      .map(([reason, { tokens, jobs }]) => `${plain(reason)} ${tokens} tokens (${plural(jobs.size, "job")})`);
+      .map(([reason, { tokens, jobs }]) => `${this.v(reason)} ${tokens} tokens (${plural(jobs.size, "job")})`);
   }
 
   private verdict(total: Totals): string {
@@ -203,8 +214,8 @@ export class TokensAndValue {
     const named = this.spent
       .filter(({ missing }) => missing > 0)
       .map(({ role, missing, line: { data } }) => {
-        const attempt = data?.["attempt"] === undefined ? "" : `, attempt ${plain(data["attempt"])}`;
-        return `  - ${role}, ${plain(data?.["rule"])} in ${plain(data?.["file"])}${attempt}: ${plural(missing, "run")}`;
+        const attempt = data?.["attempt"] === undefined ? "" : `, attempt ${this.v(data["attempt"])}`;
+        return `  - ${role}, ${this.v(data?.["rule"])} in ${this.v(data?.["file"])}${attempt}: ${plural(missing, "run")}`;
       });
     return [`- Runs without a token count: ${total.missing}, and their tokens are not guessed`, ...named];
   }
