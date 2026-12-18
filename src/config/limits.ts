@@ -44,6 +44,19 @@ export interface CrewLimits {
 const SECOND = 1_000;
 const MINUTE = 60 * SECOND;
 
+/** What one Tirion run may use. Tirion enforces them itself, and stops with its own classification. */
+export interface TirionLimits {
+  readonly maxModelRequests: number;
+  readonly timeoutSeconds: number;
+}
+
+export const FIXER_TIRION_LIMITS: TirionLimits = { maxModelRequests: 60, timeoutSeconds: 20 * 60 };
+
+export const REVIEWER_TIRION_LIMITS: TirionLimits = { maxModelRequests: 10, timeoutSeconds: 5 * 60 };
+
+/** How long the crew waits past Tirion's own timeout before it stops the process itself. */
+export const TIRION_GRACE_MS = MINUTE;
+
 export const DEFAULT_LIMITS: CrewLimits = {
   perNight: { jobs: 20, fixerRuns: 40, pullRequests: 10, merges: 5 },
   idleRescanMs: 30 * MINUTE,

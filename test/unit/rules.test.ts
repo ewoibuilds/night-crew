@@ -146,13 +146,15 @@ test("a result without a whole token count has no count, never 0", () => {
 });
 
 test("the Tirion calls keep the session in the process and restrict it", () => {
-  const call = { worktree: "/w/id", resultFile: "/r/id.json", timeoutSeconds: 60 };
-  const fixer = fixerArgs(call).join(" ");
+  const call = { worktree: "/w/id", resultFile: "/r/id.json", timeoutSeconds: 60, maxModelRequests: 7 };
+  const fixer = fixerArgs({ ...call, model: { providerProfile: "p", model: "m", effort: "high" } }).join(" ");
   assert.match(fixer, /--in-process/);
-  assert.match(fixer, /--prompt - --format result-json --result-file \/r\/id\.json --timeout 60 --prompt-permission-mode fail-on-ask/);
+  assert.match(fixer, /--prompt - --format result-json --result-file \/r\/id\.json --timeout 60 --max-model-requests 7 --no-subagents --prompt-permission-mode fail-on-ask/);
   assert.match(fixer, /--shell-sandbox required --cd \/w\/id --ephemeral .*--access workspace/);
-  const reviewer = reviewerArgs({ ...call, schemaFile: "/s.json", providerProfile: "p", baseModel: "m" }).join(" ");
-  assert.match(reviewer, /--in-process --mode ask --access manual --output-schema @\/s\.json --build-provider-profile p --build-base-model m/);
+  assert.match(fixer, /--build-provider-profile p --build-base-model m --reasoning-effort high$/);
+  const reviewer = reviewerArgs({ ...call, schemaFile: "/s.json", model: { providerProfile: "p", model: "m" } }).join(" ");
+  assert.match(reviewer, /--max-model-requests 7 --no-subagents/);
+  assert.match(reviewer, /--in-process --mode ask --access manual --output-schema @\/s\.json --build-provider-profile p --build-base-model m$/);
 });
 
 test("only exactly OK for the same commit is a pass", () => {

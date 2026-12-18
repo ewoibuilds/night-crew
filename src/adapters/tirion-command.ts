@@ -1,17 +1,24 @@
+import type { FixerModel, ModelChoice } from "../config/models.js";
+
 export interface TirionCall {
   readonly worktree: string;
   /** Must contain the attempt id, like the worktree path. */
   readonly resultFile: string;
   readonly timeoutSeconds: number;
+  /** Tirion stops the session itself after this many model requests, with its budget cap classification. */
+  readonly maxModelRequests: number;
+}
+
+export interface FixerCall extends TirionCall {
+  readonly model: FixerModel;
 }
 
 export interface ReviewerCall extends TirionCall {
   readonly schemaFile: string;
-  readonly providerProfile: string;
-  readonly baseModel: string;
+  readonly model: ModelChoice;
 }
 
-const commonArgs = ({ worktree, resultFile, timeoutSeconds }: TirionCall): string[] => [
+const commonArgs = ({ worktree, resultFile, timeoutSeconds, maxModelRequests }: TirionCall): string[] => [
   "--prompt",
   "-",
   "--format",
@@ -20,6 +27,9 @@ const commonArgs = ({ worktree, resultFile, timeoutSeconds }: TirionCall): strin
   resultFile,
   "--timeout",
   String(timeoutSeconds),
+  "--max-model-requests",
+  String(maxModelRequests),
+  "--no-subagents",
   "--prompt-permission-mode",
   "fail-on-ask",
   "--shell-sandbox",
@@ -31,7 +41,21 @@ const commonArgs = ({ worktree, resultFile, timeoutSeconds }: TirionCall): strin
   "--in-process",
 ];
 
-export const fixerArgs = (call: TirionCall): string[] => [...commonArgs(call), "--access", "workspace"];
+const modelArgs = ({ providerProfile, model }: ModelChoice): string[] => [
+  "--build-provider-profile",
+  providerProfile,
+  "--build-base-model",
+  model,
+];
+
+export const fixerArgs = (call: FixerCall): string[] => [
+  ...commonArgs(call),
+  "--access",
+  "workspace",
+  ...modelArgs(call.model),
+  "--reasoning-effort",
+  call.model.effort,
+];
 
 export const reviewerArgs = (call: ReviewerCall): string[] => [
   ...commonArgs(call),
@@ -41,8 +65,5 @@ export const reviewerArgs = (call: ReviewerCall): string[] => [
   "manual",
   "--output-schema",
   `@${call.schemaFile}`,
-  "--build-provider-profile",
-  call.providerProfile,
-  "--build-base-model",
-  call.baseModel,
+  ...modelArgs(call.model),
 ];
