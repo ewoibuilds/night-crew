@@ -8,6 +8,7 @@ import { GIT_TOKEN_VARIABLE, GitHub, gitRefusal, gitRemoteInvocation, type GitHu
 import { isCount, isObject, isString } from "../adapters/http.js";
 import { SonarQube, type SonarSettings } from "../adapters/sonarqube.js";
 import { buildBlocks } from "../notify/blocks.js";
+import { probeContent, type ProbeCheck } from "../notify/messages.js";
 import { SlackWebhook, type SlackSettings } from "../notify/slack.js";
 import type { Mask } from "../runlog/mask.js";
 import type { Clock } from "../util/clock.js";
@@ -44,11 +45,8 @@ export interface ProbeResult {
   readonly exitCode: number;
 }
 
-interface Check {
-  readonly name: string;
-  readonly ok: boolean;
-  readonly text: string;
-}
+/** Checks of the token and what it may do. A refused credential in any check counts too. */
+const CREDENTIAL_CHECKS = new Set(["Login", "Token scopes", "Permission", "Admin reads", "Actions secrets", "Receive-pack"]);
 
 const errorText = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
@@ -75,7 +73,7 @@ function runGit(git: string, args: readonly string[], cwd: string, env: Readonly
 export class Probe {
   private readonly sonar: SonarQube;
   private readonly github: GitHub;
-  private readonly checks: Check[] = [];
+  private readonly checks: ProbeCheck[] = [];
 
   constructor(private readonly options: ProbeOptions) {
     const { settings, clock, signal, mask, timeoutMs } = options;
@@ -195,8 +193,9 @@ export class Probe {
       ...(settings.slack.timeoutMs === undefined ? {} : { timeoutMs: settings.slack.timeoutMs }),
       ...(settings.slack.allowPlainHttp === true ? { allowPlainHttp: true } : {}),
     });
-    const text = this.checks.map(({ name, ok, text: line }) => `${ok ? "OK" : "FAILED"} ${name}: ${line}`).join("\n");
-    const body = buildBlocks({ kind: "probe", text, runId: "probe", time: clock.now().toISOString() }, mask);
+    // The message lists this check too: whoever reads it knows that it reached the report route.
+    const content = probeContent([...this.checks, { name: "Slack", ok: true, text: "this message reached the report route", credential: false }]);
+    const body = buildBlocks({ kind: "probe", content, runId: "probe", time: clock.now().toISOString() }, mask);
     const sent = await webhook.send(body);
     if (!sent.ok) return this.failed(`the probe message was not sent: ${sent.error}`);
     return "a probe message was sent to the report route";
@@ -209,10 +208,10 @@ export class Probe {
   /** A refused token, like any other failure, is a failed check here, never a thrown error. */
   private async check(name: string, work: () => Promise<string>): Promise<void> {
     try {
-      this.checks.push({ name, ok: true, text: this.options.mask(await work()) });
+      this.checks.push({ name, ok: true, text: this.options.mask(await work()), credential: CREDENTIAL_CHECKS.has(name) });
     } catch (error) {
       const text = error instanceof ProbeFailure || error instanceof CredentialError ? error.message : `no answer: ${errorText(error)}`;
-      this.checks.push({ name, ok: false, text: this.options.mask(text) });
+      this.checks.push({ name, ok: false, text: this.options.mask(text), credential: CREDENTIAL_CHECKS.has(name) || error instanceof CredentialError });
     }
   }
 

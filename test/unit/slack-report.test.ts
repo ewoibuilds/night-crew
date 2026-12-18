@@ -1,0 +1,128 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { buildBlocks } from "../../src/notify/blocks.js";
+import { reportContent } from "../../src/notify/messages.js";
+import { reportFacts } from "../../src/report/morning-report.js";
+import type { LogLine } from "../../src/runlog/chain.js";
+import { createMask } from "../../src/runlog/mask.js";
+import { blocksOf, type Received } from "../fakes/slack-server.js";
+
+const line = (time: string, event: string, result: string, data: LogLine["data"] = {}, critical = false, job: string | null = null): LogLine => ({
+  time: `2026-12-18T${time}:00.000Z`,
+  mono_ms: 0,
+  run_id: "2026-12-18T16-30-19Z",
+  job_id: job,
+  agent: "supervisor",
+  event,
+  result,
+  data,
+  prev_hash: "",
+  ...(critical ? { critical: true } : {}),
+});
+
+const FILE = "2026-12-18/morning-report.md";
+
+function message(events: readonly LogLine[], reason: string): Received["body"] {
+  const content = reportContent(reportFacts(events, "Africa/Nairobi"), reason, FILE);
+  return JSON.parse(buildBlocks({ kind: "morning_report", content, runId: "2026-12-18T16-30-19Z", time: "2026-12-18T18:00:00.000Z" }, createMask())) as Received["body"];
+}
+
+/** Each line of every section, in order. */
+const linesOf = (body: Received["body"]): string[] => blocksOf({ body }).flatMap(({ text }) => (text?.text ?? "").split("\n"));
+
+const WORKFLOWS = [".github/workflows/continuous_integration.yml", ".github/workflows/release.yml"];
+const RULES = ["githubactions:S8541", "githubactions:S8544", "githubactions:S7637"];
+
+/** The night of 18 Dec: 14 jobs skipped on two protected workflow files, a restart, and a fatal stop. */
+function night18Dec(): LogLine[] {
+  const skipped = Array.from({ length: 14 }, (_, index) => {
+    const file = WORKFLOWS[index % 2] ?? "";
+    const data = { state: "SKIPPED", file, rule: RULES[index % 3] ?? "", note: `${file} must never be changed by a job` };
+    return line("16:31", "job.state", "SKIPPED", data, false, `job-${index}`);
+  });
+  const cause = "GitHub refused NIGHTCREW_GITHUB_TOKEN (permission_fail in tests/test_util.py)";
+  return [
+    line("16:30", "crew.start", "new run", { max_jobs: 5, max_fixer_runs: 12 }),
+    line("16:30", "sonar.count", "40 open", { when: "before", open: 40, round: 1 }),
+    ...skipped,
+    line("16:40", "job.state", "PARKED(permission_denied)", { state: "PARKED", file: "tests/test_util.py", rule: "python:S1481", note: "the Fixer asked twice" }, true, "job-20"),
+    line("17:00", "crew.start", "continued run", { max_jobs: 5, max_fixer_runs: 12, stopped_at: "2026-12-18T16:39:00.000Z", crashed: false }),
+    line("17:00", "crew.resumed", "", { step: "review", number: 9, of: 15, round: 2, stopped_at: "2026-12-18T16:39:00.000Z", crashed: false }),
+    line("17:20", "crew.incident", "unexpected error", { incident: "2026-12-18/incident-172000-1.json", note: cause }, true),
+    line("17:20", "crew.stop", "fatal", { note: `${cause}\nat push`, exit: 4 }, true),
+  ];
+}
+
+test("the report message is built from the log's facts: no Markdown heading and no Markdown escape", () => {
+  const body = message(night18Dec(), "fatal");
+  const json = JSON.stringify(body);
+  assert.ok(!linesOf(body).some((text) => text.startsWith("#")), "no Markdown heading");
+  assert.ok(!json.includes("\\\\_") && !json.includes("\\\\["), "no Markdown backslash");
+  assert.ok(json.includes("tests/test_util.py") && json.includes("permission_fail"));
+  const headings = linesOf(body).filter((text) => /^\*[^*]+\*$/u.test(text));
+  assert.deepEqual(headings, ["*At a glance*", "*Critical items*", "*Done*", "*Parked and why*", "*Night health*", "*Tokens and value*", "*SonarQube before and after*"]);
+});
+
+test("the At a glance fields come first, with figures from the log", () => {
+  const body = message(night18Dec(), "fatal");
+  const [glance] = body.attachments?.[0]?.blocks ?? [];
+  assert.deepEqual(
+    glance?.fields?.map(({ text }) => text),
+    [
+      "*SonarQube open before*\n40",
+      "*SonarQube open after*\nnot read",
+      "*Issues fixed*\n0",
+      "*Pull requests merged*\n0",
+      "*Jobs parked*\n1",
+      "*Critical items*\n2",
+      "*Run time*\n50 min",
+      "*Cost*\nnot reported",
+    ],
+  );
+});
+
+test("14 SKIPPED lines on two workflow files are one line with the count, the files and the rules", () => {
+  const parked = linesOf(message(night18Dec(), "fatal")).filter((text) => text.startsWith("• SKIPPED") || text.startsWith("• PARKED"));
+  assert.deepEqual(parked, [
+    `• SKIPPED: 14 issues in 2 files (${WORKFLOWS.join(", ")}), rules githubactions:S8541, S8544, S7637: must never be changed by a job`,
+    "• PARKED(permission_denied) python:S1481 in tests/test_util.py: the Fixer asked twice",
+  ]);
+});
+
+test("only a window_closed stop is the Morning Report; any other is a stop report named by its reason", () => {
+  const events = night18Dec();
+  assert.equal(message(events, "fatal").blocks[0]?.text?.text, ":rotating_light: Stop report: fatal");
+  assert.equal(message(events, "operator_stop").blocks[0]?.text?.text, ":rotating_light: Stop report: operator_stop");
+  assert.equal(message(events, "not a reason").blocks[0]?.text?.text, ":rotating_light: Stop report");
+  // Skipped jobs were never tried, so they alone do not make the night a warning.
+  const calm = events.filter(({ critical }) => critical !== true);
+  assert.equal(message(calm, "window_closed").blocks[0]?.text?.text, ":white_check_mark: Morning Report");
+  assert.equal(message(calm, "window_closed").text, ":white_check_mark: Morning Report: 0 fixed, 0 parked, 0 critical items");
+  assert.equal(message(calm, "window_closed").attachments?.[0]?.color, "#2EB67D");
+  const parked = line("16:50", "job.state", "PARKED(conflict)", { state: "PARKED", file: "library/a.py", rule: "python:S1", note: "conflict" }, false, "job-30");
+  const warning = message([...calm, parked], "window_closed");
+  assert.equal(warning.text, ":warning: Morning Report: 0 fixed, 1 parked, 0 critical items");
+  assert.equal(warning.attachments?.[0]?.color, "#ECB22E");
+});
+
+test("an incident and the stop it caused are one critical item naming both events", () => {
+  const items = linesOf(message(night18Dec(), "fatal")).filter((text) => text.startsWith("• ") && text.includes(":"));
+  const critical = items.filter((text) => /^• \d\d:\d\d EAT/u.test(text));
+  assert.deepEqual(critical, [
+    "• 19:40 EAT python:S1481 in tests/test_util.py job.state PARKED(permission_denied): the Fixer asked twice",
+    "• 20:20 EAT crew.incident unexpected error, crew.stop fatal: GitHub refused NIGHTCREW_GITHUB_TOKEN (permission_fail in tests/test_util.py)",
+  ]);
+});
+
+test("the 18 Dec replay keeps Night health whole when Parked is long", () => {
+  const events = night18Dec();
+  const many = Array.from({ length: 400 }, (_, index) =>
+    line("16:35", "job.state", "PARKED(conflict)", { state: "PARKED", file: `library/m_${index}.py`, rule: `python:S${index}`, note: `conflict number ${index} ${"z".repeat(120)}` }, false, `p-${index}`),
+  );
+  const body = message([...events.slice(0, 2), ...many, ...events.slice(2)], "fatal");
+  const lines = linesOf(body);
+  assert.ok(lines.includes("• stopped at 19:39 EAT, picked up at 20:00 EAT from step 9 of 15 (review) in round 2"), lines.join("\n"));
+  assert.ok(lines.some((text) => /^\d+ older lines are not shown \[cut\]$/u.test(text)));
+  assert.ok(lines.includes(`Cut to fit Slack: the full report is in runs/${FILE}.`));
+  assert.ok((body.attachments?.[0]?.blocks.length ?? 99) <= 20);
+});

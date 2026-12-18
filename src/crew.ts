@@ -1,11 +1,12 @@
 import { randomBytes } from "node:crypto";
-import { readFileSync } from "node:fs";
 import { CredentialError } from "./adapters/ask.js";
 import type { CrewAdapters } from "./adapters/types.js";
 import { report } from "./agents/reporter.js";
 import { startSentinel } from "./agents/sentinel.js";
 import { DEFAULT_LIMITS, type CrewLimits } from "./config/limits.js";
-import { Notifier, reportHeadline, type NotifierOptions } from "./notify/notifier.js";
+import type { SlackContent } from "./notify/blocks.js";
+import { reportContent } from "./notify/messages.js";
+import { Notifier, type NotifierOptions } from "./notify/notifier.js";
 import { disableTelemetry } from "./config/telemetry.js";
 import { machineProblems } from "./doctor/machine.js";
 import { FatalError, STOP_EXIT_CODES, type StopReason } from "./domain/stop-reasons.js";
@@ -22,7 +23,7 @@ import { linuxProcTable } from "./process/proc-table.js";
 import { handleSignals } from "./process/signals.js";
 import { StopControl, type StopRequest } from "./process/stop-control.js";
 import { linuxProcessLayer, type ProcessLayer } from "./process/stop-processes.js";
-import { CONTINUED_RUN, writeMorningReport } from "./report/morning-report.js";
+import { CONTINUED_RUN, reportFacts, writeMorningReport } from "./report/morning-report.js";
 import { resumeCrew, type LastStop } from "./resume/resume.js";
 import { Journal } from "./runlog/journal.js";
 import { readEvents } from "./runlog/log-files.js";
@@ -204,9 +205,10 @@ function lastResortFor({ journal, folders, mask, adapters, runId }: CrewServices
   };
 }
 
-function headlineOf(runsFolder: string, file: string): string | undefined {
+/** The report's message, built from the log's facts and never from the Markdown file. */
+function reportMessage(runsFolder: string, runId: string, reason: StopReason, file: string): SlackContent | undefined {
   try {
-    return reportHeadline(readFileSync(safePath(runsFolder, file), "utf8"));
+    return reportContent(reportFacts(readEvents(runsFolder, runId)), reason, file);
   } catch {
     return undefined;
   }
@@ -229,7 +231,7 @@ async function finish({ services, log, start, notifier }: OpenedCrew, { reason, 
   });
   journal.flush();
   const reportFile = await report({ runsFolder: folders.runs, runId, mask });
-  if (notifier !== undefined) await notifier.finish(headlineOf(folders.runs, reportFile));
+  if (notifier !== undefined) await notifier.finish(reportMessage(folders.runs, runId, reason, reportFile));
   store.runs.end(start, reason, adapters.clock.now().toISOString());
   log.close();
   store.close();

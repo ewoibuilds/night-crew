@@ -5,9 +5,15 @@ import { FakeHttp } from "../support/fake-http.js";
 /** `ok` takes every message, `fail` answers 500, `slow` answers 429 with Retry-After, `hang` never answers. */
 export type SlackMode = "ok" | "fail" | "slow" | "hang";
 
+export interface Block {
+  readonly type: string;
+  readonly text?: { readonly type?: string; readonly text: string; readonly emoji?: boolean };
+  readonly elements?: readonly { readonly text: string }[];
+  readonly fields?: readonly { readonly text: string }[];
+}
 export interface Received {
   readonly route: string;
-  readonly body: { readonly text: string; readonly blocks: readonly { readonly type: string; readonly text?: { readonly text: string }; readonly elements?: readonly { readonly text: string }[] }[] };
+  readonly body: { readonly text: string; readonly blocks: readonly Block[]; readonly attachments?: readonly { readonly color: string; readonly blocks: readonly Block[] }[] };
 }
 
 /** Incoming webhooks on 127.0.0.1, one path per route, as Slack's are. */
@@ -48,4 +54,7 @@ export class FakeSlack {
   }
 }
 
-export const sectionOf = ({ body }: Received): string => body.blocks.find(({ type }) => type === "section")?.text?.text ?? "";
+/** The header, then the blocks of the coloured attachment. */
+export const blocksOf = ({ body }: Pick<Received, "body">): Block[] => [...body.blocks, ...(body.attachments ?? []).flatMap(({ blocks }) => blocks)];
+/** The text of the first section with text, wherever it is. */
+export const sectionOf = (received: Pick<Received, "body">): string => blocksOf(received).find(({ type, text }) => type === "section" && text !== undefined)?.text?.text ?? "";

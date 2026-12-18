@@ -180,7 +180,7 @@ async function besideNight(t: TestContext, mode: "ok" | "fail") {
     journal: (line) => journal.push(line),
     slack: { webhooks: slack.webhooks(), allowPlainHttp: true, timeoutMs: 500 },
   };
-  const downs = (): number => slack.received().filter(({ body }) => body.text === "<!here> Night Crew is down").length;
+  const downs = (): number => slack.received().filter(({ body }) => body.text.startsWith("<!here> :rotating_light: Night Crew is down: ")).length;
   return { night, slack, journal, options, downs };
 }
 
