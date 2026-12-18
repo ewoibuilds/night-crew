@@ -119,13 +119,13 @@ function stopTheCrewInTheFixer(night: TestNight, stop: StopControl): void {
   night.adapters = { ...night.adapters, builder: { fix } };
 }
 
-test("a Fixer run the crew stopped itself is no used attempt", async (t) => {
+test("a Fixer run the crew stopped itself is a used attempt", async (t) => {
   const night = TestNight.with(t, { 1: { exitCodes: [0] } });
   const stop = new StopControl();
   stopTheCrewInTheFixer(night, stop);
   assert.equal(await night.run({ stop }), "operator_stop");
   assert.equal(await night.run(), "window_closed");
-  assert.deepEqual(attemptStatuses(night), ["stopped", "running"]);
+  assert.deepEqual(attemptStatuses(night), ["killed", "running"]);
   assert.deepEqual(firstEnd(night), MERGED);
   const briefs = night.world.calls("fixer");
   assert.equal(briefs.length, 1, "only the second run reached the fake Tirion");

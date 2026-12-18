@@ -96,9 +96,9 @@ test("Tirion's budget cap holds the Fixer runs instead of using an attempt", () 
   assert.equal(actionOf(0, "budget_cap"), "hold_fixer_runs");
 });
 
-test("a killed run counts as an attempt only when the crew did not stop it", () => {
+test("a killed run is judged as the crew's own stop only when the crew stopped it", () => {
   for (const exitCode of [130, 143]) {
-    assert.equal(actionOf(exitCode, "cancelled", true), "not_counted", String(exitCode));
+    assert.equal(actionOf(exitCode, "cancelled", true), "crew_stopped", String(exitCode));
     assert.equal(actionOf(exitCode, "cancelled", false), "count_attempt", String(exitCode));
   }
   assert.equal(actionOf(1, "failure", true), "count_attempt", "only a kill is the crew's own stop");

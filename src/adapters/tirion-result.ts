@@ -30,10 +30,10 @@ export interface TirionResult {
  * - `fatal`: the command or Tirion's setup is wrong, so every job would fail the same way. The night stops.
  * - `hold_fixer_runs`: Tirion's own budget cap. No new Fixer run starts tonight, as with a used-up limit.
  * - `retry_once`: the connection was lost.
- * - `not_counted`: the crew stopped the run itself, so the attempt is not used.
+ * - `crew_stopped`: the crew stopped the run, so the run decides nothing; on restart the attempt is settled as `killed`.
  * - `count_attempt`: anything else uses the attempt.
  */
-export type CrewAction = "continue" | "count_attempt" | "retry_once" | "fatal" | "hold_fixer_runs" | "not_counted";
+export type CrewAction = "continue" | "count_attempt" | "retry_once" | "fatal" | "hold_fixer_runs" | "crew_stopped";
 
 export interface RunJudgement {
   readonly action: CrewAction;
@@ -63,7 +63,7 @@ export function judgeRun(result: TirionResult, { crewStopped }: { readonly crewS
     return { action: "fatal", reason: `Tirion asked for a permission it may not ask for, so its settings are wrong: ${withText(result)}` };
   }
   if (classification === "budget_cap") return { action: "hold_fixer_runs", reason: `Tirion's budget cap was reached: ${withText(result)}` };
-  if (KILLED.has(exitCode) && crewStopped) return { action: "not_counted", reason: `the crew stopped the run: ${ended(result)}` };
+  if (KILLED.has(exitCode) && crewStopped) return { action: "crew_stopped", reason: `the crew stopped the run: ${ended(result)}` };
   if (exitCode === 75 || classification === "connection_lost") return { action: "retry_once", reason: `the connection was lost: ${ended(result)}` };
   return { action: "count_attempt", reason: ended(result) };
 }

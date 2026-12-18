@@ -49,20 +49,15 @@ function checkpointProblem({ store }: CrewServices, job: Job): string | undefine
 }
 
 /**
- * After a crash the attempt counts as used. After a stop the crew made itself it does not, because the crew ended the
- * Fixer, not the Fixer's own work. Its diff is only kept as evidence.
+ * The attempt counts as used, after a crash and after a stop the crew made itself alike. Otherwise a hung Fixer that
+ * the watchdog stops would try the same job again without limit. Its diff is only kept as evidence.
  */
-async function interruptAttempt(services: CrewServices, run: JobRun, crashed: boolean): Promise<void> {
+async function interruptAttempt(services: CrewServices, run: JobRun): Promise<void> {
   const { attempt, job } = run;
   const { patch } = await services.adapters.worktrees.diff(attempt.worktree, attempt.baseSha).catch(() => ({ patch: "" }));
   services.store.attempts.keepDiff(attempt.id, limitText(services.mask(patch), MAX_EVIDENCE_BYTES));
-  const result = crashed
-    ? passed(`attempt ${attempt.number} was interrupted and counts as used`, {
-        attempt: { id: attempt.id, status: "killed", detail: "the crew was interrupted" },
-      })
-    : passed(`attempt ${attempt.number} was stopped by the crew and does not count as used`, {
-        attempt: { id: attempt.id, status: "stopped", detail: "the crew stopped" },
-      });
+  const note = `attempt ${attempt.number} was interrupted and counts as used`;
+  const result = passed(note, { attempt: { id: attempt.id, status: "killed", detail: "the crew was interrupted" } });
   await saveUpdate(services, { job, actor: "supervisor", result });
 }
 
@@ -106,7 +101,7 @@ async function resumeJob(services: CrewServices, found: Job, crashed: boolean): 
   }
   const run = new JobRun(services, job);
   if (job.state === "FIXING") {
-    if (!run.attemptIsOver) await interruptAttempt(services, run, crashed);
+    if (!run.attemptIsOver) await interruptAttempt(services, run);
   } else if (job.state === "GATE_OK" || job.state === "PR_OPEN") {
     await recheckGate(services, run);
   } else {
