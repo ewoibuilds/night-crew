@@ -43,6 +43,9 @@ const JOB: Job = {
   plannedRound: null,
   behaviour: null,
   checksSince: null,
+  changeKind: null,
+  autonomyMode: null,
+  heldBy: null,
 };
 
 const attempt = (number: number, status: Attempt["status"]): Attempt => ({
