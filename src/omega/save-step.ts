@@ -132,5 +132,6 @@ export async function saveUpdate(services: CrewServices, update: JobUpdate): Pro
   }
   journal.publish();
   if (to !== undefined) await hooks.reached(`state:${to}`);
+  if (update.checkpoint !== undefined) await hooks.reached(`step:${update.checkpoint.step}`);
   return saved;
 }

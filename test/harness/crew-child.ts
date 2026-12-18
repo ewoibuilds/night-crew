@@ -9,13 +9,16 @@ import { FAST_LIMITS, foldersOf, worldFolder } from "../support/night.js";
 export interface ChildOptions extends FakeOptions {
   /** The crew waits here, the first time it arrives, until it is killed or asked to stop. */
   readonly pauseAt?: string;
+  /** Which arrival at `pauseAt` the crew waits at, counting from 1. The first when not given. */
+  readonly pauseOn?: number;
   /** An error that nothing catches is thrown here, outside the crew's own calls. */
   readonly throwAt?: string;
   readonly signalGraceMs?: number;
 }
 
-function pausingHooks({ pauseAt, throwAt }: ChildOptions, stop: StopControl): CrewHooks {
+function pausingHooks({ pauseAt, pauseOn = 1, throwAt }: ChildOptions, stop: StopControl): CrewHooks {
   let waiting = pauseAt !== undefined;
+  let arrivals = 0;
   return {
     reached: async (point) => {
       if (point === throwAt) {
@@ -25,6 +28,8 @@ function pausingHooks({ pauseAt, throwAt }: ChildOptions, stop: StopControl): Cr
         await new Promise(() => undefined);
       }
       if (!waiting || point !== pauseAt) return;
+      arrivals += 1;
+      if (arrivals < pauseOn) return;
       waiting = false;
       const keepAlive = setInterval(() => undefined, 1_000);
       await new Promise<void>((resolve) => {
