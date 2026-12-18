@@ -8,6 +8,7 @@ import { buildBrief } from "../../src/agents/fixer-brief.js";
 import { brokenInvariants } from "../../src/agents/sentinel.js";
 import { judgeGate } from "../../src/domain/gate.js";
 import { checkDiff, isDeniedPath } from "../../src/domain/guards.js";
+import { isCriticalPark } from "../../src/domain/states.js";
 import { planJobs } from "../../src/domain/plan-jobs.js";
 import type { Finding } from "../../src/domain/findings.js";
 import { createMask } from "../../src/runlog/mask.js";
@@ -81,13 +82,22 @@ test("each Tirion exit code and classification has one action", () => {
   }
 });
 
-test("a permission failure stops the night with its reason, whatever the exit code", () => {
+test("a permission failure parks the job with its reason and Tirion's counts, whatever the exit code but 2 and 3", () => {
+  const counts = { tools: { calls: 1, successes: 1, errors: 0, denials: 0 }, permissions: { mode: "fail-on-ask", auto_approved: 0, denied: 2 } };
   for (const exitCode of [0, 1, 4]) {
-    const result = readTirionResult(exitCode, resultText(exitCode, "permission_fail", { final_text: "asked to run git push" }));
+    const result = readTirionResult(exitCode, resultText(exitCode, "permission_fail", { final_text: "asked to run git push", ...counts }));
+    assert.deepEqual([result.permissionsDenied, result.toolCalls, result.toolSuccesses], [2, 1, 1]);
     const judgement = judgeRun(result, { crewStopped: false });
-    assert.equal(judgement.action, "fatal", String(exitCode));
-    assert.match(judgement.reason, /permission_fail\): asked to run git push/);
+    assert.equal(judgement.action, "park_denied", String(exitCode));
+    assert.match(judgement.reason, /denied 2, tool calls 1, tool successes 1\).*permission_fail\): asked to run git push/);
   }
+  const bare = readTirionResult(1, resultText(1, "permission_fail", { tools: { calls: -1, successes: "1" }, permissions: null }));
+  assert.deepEqual([bare.permissionsDenied, bare.toolCalls, bare.toolSuccesses], [null, null, null], "no count is guessed");
+  assert.match(judgeRun(bare, { crewStopped: false }).reason, /denied not reported, tool calls not reported, tool successes not reported/);
+  for (const exitCode of [2, 3]) {
+    assert.equal(actionOf(exitCode, "permission_fail"), "fatal", `exit ${exitCode} is our command being wrong`);
+  }
+  assert.equal(isCriticalPark("permission_denied"), true);
   const long = judgeRun(readTirionResult(2, resultText(2, "failure", { final_text: "x".repeat(5_000) })), { crewStopped: false });
   assert.ok(long.reason.length < 500, `${long.reason.length} characters`);
 });
@@ -129,6 +139,9 @@ test("a result file only counts as success when it agrees with the exit code", (
     tokens: 5,
     usdMicros: null,
     finalText: "ok",
+    permissionsDenied: null,
+    toolCalls: null,
+    toolSuccesses: null,
   });
   for (const text of [undefined, "{", "null", JSON.stringify({ ...file, exit_code: 1 }), JSON.stringify({ ...file, exit_classification: "new" })]) {
     assert.equal(readTirionResult(0, text).exitCode, 1, String(text));
@@ -189,7 +202,8 @@ test("the Tirion calls keep the session in the process and restrict it", () => {
   assert.match(fixer, /--build-provider-profile p --build-base-model m --reasoning-effort high$/);
   const reviewer = reviewerArgs({ ...call, model: { providerProfile: "p", model: "m" } }).join(" ");
   assert.match(reviewer, /--max-model-requests 7 --no-subagents --prompt-permission-mode fail-on-ask --shell-sandbox required/);
-  assert.match(reviewer, /--in-process --mode ask --access manual --build-provider-profile p --build-base-model m$/);
+  assert.match(reviewer, /--in-process --mode ask --access workspace --build-provider-profile p --build-base-model m$/);
+  assert.doesNotMatch(reviewer, /manual/);
   assert.doesNotMatch(reviewer, /--output-schema/, "the Claude plan has no structured output");
 });
 

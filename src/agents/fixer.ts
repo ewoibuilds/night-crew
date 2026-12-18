@@ -53,6 +53,14 @@ export async function fix(run: JobRun): Promise<StepResult> {
   const data = { attempt: attempt.number, session: result.sessionId, exit: result.exitCode, classification: result.classification };
   const { action, reason } = judge(run, result);
   if (action === "fatal") throw new FatalError(`The Fixer cannot run: ${services.mask(reason)}.`);
+  if (action === "park_denied") {
+    const counts = { denied: result.permissionsDenied ?? null, tool_calls: result.toolCalls ?? null, tool_successes: result.toolSuccesses ?? null };
+    return parked("permission_denied", `the Fixer was denied a permission: ${reason}; no retry tonight`, {
+      attempt: { id: attempt.id, status: "failed", detail: reason },
+      data: { ...data, ...counts },
+      spend,
+    });
+  }
   if (action === "hold_fixer_runs") {
     const note = `the Fixer was held: ${reason}; no new Fixer run starts tonight`;
     return parked("fixer_budget_cap", note, {

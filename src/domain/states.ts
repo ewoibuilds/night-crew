@@ -37,6 +37,7 @@ export const PARK_REASONS = [
   "head_changed",
   "main_moved",
   "orphan_alive",
+  "permission_denied",
   "review_changed_files",
   "review_undecided",
   "unexplained",
@@ -48,6 +49,7 @@ export type ParkReason = (typeof PARK_REASONS)[number];
 const CRITICAL_PARKS: ReadonlySet<ParkReason> = new Set<ParkReason>([
   "conflict",
   "orphan_alive",
+  "permission_denied",
   "review_changed_files",
   "unexplained",
 ]);

@@ -19,8 +19,9 @@ export interface TirionReviewerOptions {
 }
 
 /**
- * The real Reviewer: one read-only Tirion session in ask mode, with the diff in the brief as data. Its verdict is its
- * final text, which must be exactly one JSON object that matches `REVIEW_SCHEMA`.
+ * The real Reviewer: one Tirion session in ask mode with workspace access, with the diff in the brief as data. It only
+ * reads: the brief says so, and the Reviewer step parks a job whose worktree changed. Its verdict is its final text,
+ * which must be exactly one JSON object that matches `REVIEW_SCHEMA`.
  */
 export class TirionReviewer implements Reviewer {
   readonly model: string;
@@ -49,6 +50,7 @@ export class TirionReviewer implements Reviewer {
     const { action, reason } = judgeRun(result, { crewStopped: context.signal.aborted });
     if (action === "fatal") throw new FatalError(`The Reviewer cannot run: ${reason}.`);
     const spent = { tokens: result.tokens, usdMicros: result.usdMicros ?? null };
+    if (action === "park_denied") return { outcome: "permission_denied", reasons: [`the Reviewer was denied a permission: ${reason}`], ...spent };
     if (action !== "continue") return { outcome: "undecided", reasons: [`the Reviewer ended with ${reason}`], ...spent };
     const answer = readReviewText(result.finalText);
     if (answer === undefined) return { outcome: "undecided", reasons: ["the Reviewer's answer is not one JSON object that matches the schema"], ...spent };

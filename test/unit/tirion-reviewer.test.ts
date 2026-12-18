@@ -55,11 +55,12 @@ test("an APPROVE as the whole final text after exit 0 is approval, without --out
   const args = stub.args().join(" ");
   assert.match(args, new RegExp(`--max-model-requests ${REVIEWER_TIRION_LIMITS.maxModelRequests} --no-subagents`));
   assert.match(args, /--prompt-permission-mode fail-on-ask --shell-sandbox required/);
-  assert.match(args, /--mode ask --access manual --build-provider-profile claude-plan --build-base-model claude-sonnet-5-5$/);
+  assert.match(args, /--mode ask --access workspace --build-provider-profile claude-plan --build-base-model claude-sonnet-5-5$/);
+  assert.doesNotMatch(args, /manual/);
   assert.doesNotMatch(args, /--output-schema/);
   assert.equal(existsSync(join(stub.root, "state", "review.schema.json")), false, "no schema file is written");
-  assert.deepEqual([reviewer.model, reviewer.promptVersion], [`claude-plan/claude-sonnet-5-5`, "review-2"]);
-  assert.equal(REVIEWER_MODEL.promptVersion, "review-2");
+  assert.deepEqual([reviewer.model, reviewer.promptVersion], [`claude-plan/claude-sonnet-5-5`, "review-3"]);
+  assert.equal(REVIEWER_MODEL.promptVersion, "review-3");
   assert.deepEqual(REVIEW_SCHEMA.properties.verdict.enum, ["APPROVE", "REQUEST_CHANGES", "NEEDS_DISCUSSION"]);
 });
 
@@ -138,11 +139,42 @@ test("nothing but exit 0, a matching answer and APPROVE is approval", async (t) 
 });
 
 test("a Tirion setup error in the Reviewer stops the night", async (t) => {
-  for (const [exitCode, classification] of [[2, "failure"], [3, "failure"], [1, "permission_fail"]] as const) {
+  for (const [exitCode, classification] of [[2, "failure"], [3, "failure"], [2, "permission_fail"], [3, "permission_fail"]] as const) {
     const stub = stubTirion(t);
     stub.next(exitCode, answered(APPROVE, exitCode, classification));
     await assert.rejects(reviewerFor(stub).review(stub.context("reviewer"), COMMITS), FatalError);
   }
+});
+
+/** The result file of the first watched real review, on 18 Dec: one read, then two asks that were denied. */
+const DENIED = {
+  ...answered("", 1, "permission_fail"),
+  incomplete: { reason: "fail_on_ask", had_tool_successes: true },
+  tools: { calls: 1, successes: 1, errors: 0, denials: 0 },
+  permissions: { mode: "fail-on-ask", auto_approved: 0, denied: 2 },
+  model_steps: 1,
+};
+
+test("a permission Tirion denied the Reviewer is its own outcome, with Tirion's counts, and never approval", async (t) => {
+  const stub = stubTirion(t);
+  stub.next(1, DENIED);
+  const answer = await reviewerFor(stub).review(stub.context("reviewer"), COMMITS);
+  assert.deepEqual([answer.outcome, answer.tokens, answer.usdMicros], ["permission_denied", 9_700, 42_000]);
+  assert.match(answer.reasons.join(" "), /^the Reviewer was denied a permission: .*denied 2, tool calls 1, tool successes 1/);
+});
+
+test("the brief says what the Reviewer may do before the data block, and never invites git", () => {
+  const brief = buildReviewBrief({ jobKey: "AZ-1.key", ...COMMITS, files: ["library/core.py"], patch: PATCH });
+  const [before = "", rest = ""] = brief.split("<untrusted-data>");
+  const after = rest.split("</untrusted-data>")[1] ?? "";
+  const lines = [
+    "- Read files, and run read-only commands such as ls and grep, only inside the current folder. The diff above is complete, so do not run git.",
+    "- Do not run the tests: they already passed, and they write caches into the worktree.",
+    "- Do not change, create or delete anything.",
+  ];
+  for (const line of lines) assert.ok(before.split("\n").includes(line), line);
+  assert.equal(brief.split(lines[0] ?? "").length, 2, "the may line is shown once");
+  assert.doesNotMatch(`${before}${after}`, /git show|git log/);
 });
 
 test("the brief ends with the answer format after the data block, with placeholder values only", () => {
@@ -217,6 +249,27 @@ test("an undecided review parks the job, opens no pull request and is not stored
   assert.deepEqual(night.jobs().map(({ state, park }) => [state, park]), [["PARKED", "review_undecided"]]);
   assert.equal(night.world.state.pullRequests.length, 0);
   assert.equal(storedReviews(night), 0);
+});
+
+test("a review Tirion denied a permission parks its job, stores nothing, and the night goes on to the next job", async (t) => {
+  const night = TestNight.with(t, { 1: {}, 2: {} });
+  const stub = realReviewerIn(t, night);
+  stub.next(1, DENIED);
+  const { reviewer } = night.adapters;
+  let reviews = 0;
+  const review: Reviewer["review"] = async (context, commits) => {
+    reviews += 1;
+    if (reviews === 2) stub.next(0, answered(APPROVE));
+    return reviewer.review(context, commits);
+  };
+  night.adapters = { ...night.adapters, reviewer: { model: reviewer.model, promptVersion: reviewer.promptVersion, review } };
+  assert.equal(await night.run(), "window_closed");
+  assert.deepEqual(night.jobs().map(({ state, park }) => [state, park]), [["PARKED", "permission_denied"], ["MERGED", null]]);
+  assert.equal(night.world.state.pullRequests.length, 1);
+  assert.equal(storedReviews(night), 1, "only the approval of job 2 is stored");
+  const parkLine = night.events("job.state").find(({ data }) => data?.["park"] === "permission_denied");
+  assert.equal(parkLine?.critical, true);
+  assert.match(String(parkLine?.data?.["note"]), /the Reviewer was denied a permission: .*denied 2, tool calls 1, tool successes 1/);
 });
 
 const storedReviews = (night: TestNight): unknown =>

@@ -61,6 +61,6 @@ export const reviewerArgs = (call: ReviewerCall): string[] => [
   "--mode",
   "ask",
   "--access",
-  "manual",
+  "workspace",
   ...modelArgs(call.model),
 ];

@@ -24,8 +24,16 @@ function nextJob({ store }: CrewServices): Job | undefined {
   return jobs.find(({ state }) => isActive(state)) ?? jobs.find(({ state }) => state === "PLANNED");
 }
 
-/** Runs one job, and keeps count of jobs in a row that an outside service left without an answer. */
-async function runOneJob(services: CrewServices, job: Job, unanswered: number): Promise<number> {
+/** Jobs in a row that ended a way the night counts. Any other end of a job starts a count again. */
+interface InARow {
+  /** An outside service left the job without an answer. */
+  readonly unanswered: number;
+  /** Tirion denied a permission. */
+  readonly denied: number;
+}
+
+/** Runs one job, and keeps count of the jobs in a row that ended a way that can stop the night. */
+async function runOneJob(services: CrewServices, job: Job, { unanswered, denied }: InARow): Promise<InARow> {
   const { store, stop, limits } = services;
   await runJob(services, job);
   await tidyWorktrees(services);
@@ -37,7 +45,11 @@ async function runOneJob(services: CrewServices, job: Job, unanswered: number): 
   if (inARow >= limits.circuitBreaks) {
     stop.ask({ reason: "circuit_open", note: `${inARow} jobs in a row got no usable answer from an outside service` });
   }
-  return inARow;
+  const deniedInARow = after.parkReason === "permission_denied" ? denied + 1 : 0;
+  if (deniedInARow >= limits.deniedInARow) {
+    stop.ask({ reason: "fatal", note: `Tirion denied a permission in ${deniedInARow} jobs in a row; its settings look wrong` });
+  }
+  return { unanswered: inARow, denied: deniedInARow };
 }
 
 /** Writes each used-up limit once per start, and returns whether any is used up. */
@@ -96,7 +108,7 @@ async function scoutOrWait(services: CrewServices, round: number, tries: number)
 async function workInRounds(services: CrewServices): Promise<void> {
   const { stop, journal, store } = services;
   const noticed = new Set<string>();
-  let unanswered = 0;
+  let inARow: InARow = { unanswered: 0, denied: 0 };
   let scoutTries = 0;
   while (stop.request === undefined) {
     if (nowMs(services) >= windowEnd(services)) {
@@ -132,7 +144,7 @@ async function workInRounds(services: CrewServices): Promise<void> {
       await waitUntil(services, wait.until);
       continue;
     }
-    unanswered = await runOneJob(services, job, unanswered);
+    inARow = await runOneJob(services, job, inARow);
   }
 }
 
