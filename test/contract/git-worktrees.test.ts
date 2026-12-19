@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { CredentialError } from "../../src/adapters/ask.js";
 import { GitWorktrees, MAIN_REF } from "../../src/adapters/git-worktrees.js";
+import { WorktreeTamperedError } from "../../src/adapters/types.js";
 import { checkDiff } from "../../src/domain/guards.js";
 import { createMask } from "../../src/runlog/mask.js";
 import { sha256 } from "../../src/util/hash.js";
@@ -211,6 +212,38 @@ test("every git run has no hook, and the token never appears in an argument", as
     assert.equal(call.includes(TEST_TOKEN), false, call);
   }
   assert.throws(() => new GitWorktrees({ git: "git", clone: root, remote: { repo: REPO }, token: TEST_TOKEN, mainBranch: MAIN, mask: createMask() }), /absolute path/);
+});
+
+test("git runs in no worktree whose .git is a folder, a link, another gitdir: line or another worktree's", async (t) => {
+  const recording = recordingGit(t);
+  const { root, worktrees, base } = await setUp(t, { gitProgram: recording.path });
+  const worktree = join(root, "worktrees", "attempt-1");
+  const other = join(root, "worktrees", "attempt-2");
+  await worktrees.create(worktree, base);
+  await worktrees.create(other, base);
+  assert.equal((await worktrees.inspect(worktree))?.headSha, base, "the crew's own .git passes");
+  const dotGit = join(worktree, ".git");
+  const own = readFileSync(dotGit, "utf8");
+
+  const tamperings: [string, () => void, RegExp][] = [
+    ["a folder", () => mkdirSync(dotGit), /\.git is a folder/u],
+    ["a link", () => symlinkSync(join(other, ".git"), dotGit), /\.git is a link/u],
+    ["a changed gitdir: line", () => writeFileSync(dotGit, `gitdir: ${join(root, "elsewhere")}\n`), /names no worktree folder of the clone/u],
+    ["a second line", () => writeFileSync(dotGit, `${own}worktree = /tmp\n`), /more or other than one gitdir: line/u],
+    ["the other worktree's line", () => writeFileSync(dotGit, readFileSync(join(other, ".git"), "utf8")), /another worktree/u],
+  ];
+  for (const [name, tamper, why] of tamperings) {
+    rmSync(dotGit, { recursive: true, force: true });
+    tamper();
+    const before = recording.calls().length;
+    for (const call of [() => worktrees.inspect(worktree), () => worktrees.diff(worktree, base), () => worktrees.commit(worktree, "m")]) {
+      await assert.rejects(call(), (error: unknown) => error instanceof WorktreeTamperedError && why.test(error.message), name);
+    }
+    assert.equal(recording.calls().length, before, `no git command ran with ${name}`);
+  }
+  rmSync(dotGit, { recursive: true, force: true });
+  writeFileSync(dotGit, own);
+  assert.equal((await worktrees.inspect(worktree))?.headSha, base, "the crew's own line passes again");
 });
 
 test("a fetch the fork refuses is a credential error", async (t) => {

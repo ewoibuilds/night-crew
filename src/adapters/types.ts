@@ -3,6 +3,15 @@ import type { IssueFacts } from "../store/jobs.js";
 import type { Clock } from "../util/clock.js";
 import type { TirionResult } from "./tirion-result.js";
 
+/** A worktree's `.git` is not the one the crew made, so no git command ran in it. */
+export class WorktreeTamperedError extends Error {
+  override readonly name = "WorktreeTamperedError";
+
+  constructor(worktree: string, problem: string) {
+    super(`the worktree ${worktree} was changed under the crew (${problem}); no git command ran in it`);
+  }
+}
+
 export interface AttemptCommand {
   readonly command: string;
   readonly args: readonly string[];

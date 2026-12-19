@@ -211,6 +211,11 @@ access to the fork and nothing else. `git push` gets the token through a credent
 with `core.hooksPath=/dev/null`, so no hook of the target repository runs, never forces, and refuses a branch that holds
 another commit.
 
+Before each git command inside an attempt worktree, the crew checks that the worktree's `.git` is the file `git worktree
+add` made: a regular file (no folder, no link) holding only a `gitdir:` line that names a folder in the clone's
+`.git/worktrees`, whose own `gitdir` names this worktree back. Otherwise no git command runs there, the job is parked as
+`worktree_tampered` (critical), and the worktree is kept for a person to look at.
+
 **A refused credential.** A 401, or a 403 that is not a rate limit, from SonarQube, the GitHub API or git, is a
 configuration error. Waiting cannot fix a wrong or revoked token, so it is never retried and never parks a job: the night
 ends as `fatal`, with a critical Slack message.
@@ -220,7 +225,7 @@ ends as `fatal`, with a critical Slack message.
 
 | Route | Messages |
 |---|---|
-| `critical` | A BLOCKER or CRITICAL issue over the limits or not fixed, a job of any severity parked for a critical reason (`conflict`, `orphan_alive`, `permission_denied`, `review_changed_files`, `unexplained`) or quarantined, led by the reason, a broken invariant, a job that stopped moving (`job.stalled`, once per job and step), a stop for `crash_loop`, `circuit_open`, `fatal` or `preflight_failed` (with its problems, masked), safe mode (not built yet), crew down |
+| `critical` | A BLOCKER or CRITICAL issue over the limits or not fixed, a job of any severity parked for a critical reason (`conflict`, `orphan_alive`, `permission_denied`, `review_changed_files`, `unexplained`, `worktree_tampered`) or quarantined, led by the reason, a broken invariant, a job that stopped moving (`job.stalled`, once per job and step), a stop for `crash_loop`, `circuit_open`, `fatal` or `preflight_failed` (with its problems, masked), safe mode (not built yet), crew down |
 | `report` | The hourly summary, the report at every stop (the Morning Report when the window closed, else `Stop report: <reason>`), the probe message, the previews |
 
 When the model cannot be reached, `critical` gets "The model is not reachable" once per outage, with the sign-in fix

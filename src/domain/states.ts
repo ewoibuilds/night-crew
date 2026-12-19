@@ -52,6 +52,8 @@ export const PARK_REASONS = [
   "review_undecided",
   "unexplained",
   "workflow_changed",
+  // A worktree's .git is not the one the crew made. Critical: the worktree is kept for a person to look at.
+  "worktree_tampered",
 ] as const;
 
 export type ParkReason = (typeof PARK_REASONS)[number];
@@ -62,6 +64,7 @@ const CRITICAL_PARKS: ReadonlySet<ParkReason> = new Set<ParkReason>([
   "permission_denied",
   "review_changed_files",
   "unexplained",
+  "worktree_tampered",
 ]);
 
 export const isCriticalPark = (reason: ParkReason): boolean => CRITICAL_PARKS.has(reason);

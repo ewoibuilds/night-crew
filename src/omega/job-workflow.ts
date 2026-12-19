@@ -11,6 +11,7 @@ import {
   type JsonObject,
 } from "@future-agi/omega-core";
 import { NoAnswerError } from "../adapters/ask.js";
+import { WorktreeTamperedError } from "../adapters/types.js";
 import { breakCandidate } from "../agents/breaker.js";
 import { fix } from "../agents/fixer.js";
 import { review } from "../agents/reviewer.js";
@@ -86,6 +87,7 @@ export const workflowHash = (workflow: AgentWorkflow): string =>
 function explain(error: unknown): StepResult {
   if (error instanceof OrphanAliveError) return parked("orphan_alive", error.message);
   if (error instanceof NoAnswerError) return parked(error.park, error.message);
+  if (error instanceof WorktreeTamperedError) return parked("worktree_tampered", error.message);
   throw error;
 }
 
