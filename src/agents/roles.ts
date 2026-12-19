@@ -34,7 +34,7 @@ export const ROLES: Readonly<Record<CrewRole, RoleCard>> = {
   },
   breaker: {
     name: "Breaker",
-    does: "Compares the behaviour of the base and the candidate.",
+    does: "Records whether a behaviour check ran for the candidate; it runs none yet and claims none.",
     never: "edit code or approve anything.",
   },
   reviewer: {
