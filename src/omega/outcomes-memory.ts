@@ -1,5 +1,6 @@
 import { FileMemoryStore, type MemoryRecord } from "@future-agi/omega-memory";
 import { usesAnAttempt, type Attempt } from "../store/attempts.js";
+import type { ParkReason } from "../domain/states.js";
 import type { Job } from "../store/jobs.js";
 
 /** Whether a job ran a second candidate after its first one failed, and whether that one merged. */
@@ -13,14 +14,20 @@ export interface SecondCandidateCount {
 }
 
 function secondCandidateOf(job: Job, attempts: readonly Attempt[]): SecondCandidate {
-  const [first, second] = attempts;
+  // An attempt the model never answered is as if it had not started.
+  const [first, second] = attempts.filter(({ status }) => status !== "discarded");
   if (first?.status !== "failed" || second === undefined || !usesAnAttempt(second.status)) return "none";
   return job.state === "MERGED" ? "won" : "failed";
 }
 
 const REMEMBERED = new Set(["MERGED", "PARKED", "QUARANTINED"]);
-/** Reasons that say something about the rule, and not about the night. */
-const FAILED = new Set(["attempts_exhausted", "gate_not_ok"]);
+/**
+ * Reasons that say something about the rule, and not about the night. A job the model left without an answer, back in
+ * PLANNED or parked as `model_refused`, says nothing about its rule, so an outage never pushes a rule toward a skip.
+ */
+const FAILED: ReadonlySet<ParkReason> = new Set<ParkReason>(["attempts_exhausted", "gate_not_ok"]);
+const failedTheRule = ({ state, parkReason }: Job): boolean =>
+  parkReason !== "model_refused" && (state === "QUARANTINED" || (parkReason !== null && FAILED.has(parkReason)));
 const SEARCH_LIMIT = 100;
 
 const ruleTag = (rule: string): string => `rule:${rule}`;
@@ -48,7 +55,7 @@ export class OutcomesMemory {
           importance: 0.5,
           metadata: {
             jobKey: job.key,
-            failed: job.state === "QUARANTINED" || FAILED.has(job.parkReason ?? ""),
+            failed: failedTheRule(job),
             secondCandidate: secondCandidateOf(job, attemptsOf(job.key)),
           },
         },

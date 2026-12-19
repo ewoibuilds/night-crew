@@ -90,6 +90,23 @@ export function settleModelAtStart(services: CrewServices, answer: ModelProbeAns
   journal.publish();
 }
 
+/**
+ * True when the job's attempt before this one was also discarded because the model was out, and the outage that
+ * followed ended at its first probe: the model answered the probe but not this job, twice in a row. Such a job is
+ * parked as `model_refused` instead of waiting again. A job only runs again once the outage is over, so the last
+ * outage of the run is the one that followed its earlier attempt.
+ */
+export function modelRefusedJob({ store, runId }: CrewServices, jobKey: string, attemptNumber: number): boolean {
+  const before = store.attempts.ofJob(jobKey).filter(({ number }) => number < attemptNumber).at(-1);
+  if (before?.status !== "discarded") return false;
+  const last = store.outages.ofRun(runId).at(-1);
+  return last !== undefined && last.endedAt !== null && last.failedProbes === 0;
+}
+
+/** The note of a job parked as `model_refused`. The crew's own words. */
+export const modelRefusedNote = (role: "Fixer" | "Reviewer", attempt: number): string =>
+  `the ${role} could not reach the model for this job twice in a row, while the probe between them reached it; attempt ${attempt} is discarded and the job is parked, the night goes on with the next job`;
+
 /** True while the model cannot be reached: no new job starts. */
 export const modelIsOut = ({ store, runId }: CrewServices): boolean => store.outages.current(runId) !== undefined;
 
@@ -112,6 +129,7 @@ export async function waitForModel(services: CrewServices): Promise<void> {
     endOutage(services, answer);
     return;
   }
+  services.store.outages.noteFailedProbe(services.runId);
   journal.write({
     agent: "supervisor",
     event: "model.probe",

@@ -43,6 +43,8 @@ export const PARK_REASONS = [
   "gate_unavailable",
   "head_changed",
   "main_moved",
+  // The model answered the probe but not this job, twice in a row. Not critical: the night goes on.
+  "model_refused",
   "orphan_alive",
   "permission_denied",
   "retest_failed",

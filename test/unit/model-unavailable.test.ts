@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { existsSync, readdirSync } from "node:fs";
+import { join } from "node:path";
 import { test } from "node:test";
 import { TirionBuilder } from "../../src/adapters/tirion-builder.js";
 import { TirionModelProbe } from "../../src/adapters/tirion-probe.js";
@@ -10,6 +11,7 @@ import { hostPaths } from "../../src/config/host.js";
 import { MODEL_PROBE_TIRION_LIMITS } from "../../src/config/limits.js";
 import { FIXER_MODEL, REVIEWER_MODEL } from "../../src/config/models.js";
 import type { CrewOptions } from "../../src/crew.js";
+import { OutcomesMemory } from "../../src/omega/outcomes-memory.js";
 import { preflightChecks, runPreflight, type Exec } from "../../src/preflight/preflight.js";
 import { createMask } from "../../src/runlog/mask.js";
 import { StopControl } from "../../src/process/stop-control.js";
@@ -155,7 +157,7 @@ test("the Reviewer reports model_unavailable with its own cause, and Tirion's te
   assert.doesNotMatch(outcome.cause, /OAuth/u);
 });
 
-test("the probe is the Reviewer's command with one model request, in an empty throwaway folder, and says whether the model answered", async (t) => {
+test("the probe is the Reviewer's command with the Fixer's model and one model request, in an empty throwaway folder, and says whether the model answered", async (t) => {
   const stub = stubTirion(t);
   const probe = new TirionModelProbe({ host: stub.host, resultFolder: stub.resultFolder });
   stub.next(0, SESSION_RESULT);
@@ -165,7 +167,8 @@ test("the probe is the Reviewer's command with one model request, in an empty th
   assert.match(args, new RegExp(`--max-model-requests ${MODEL_PROBE_TIRION_LIMITS.maxModelRequests} --no-subagents`));
   assert.equal(MODEL_PROBE_TIRION_LIMITS.maxModelRequests, 1);
   assert.match(args, /--prompt-permission-mode fail-on-ask --shell-sandbox required/u);
-  assert.match(args, /--mode ask --access workspace --build-provider-profile claude-plan --build-base-model claude-sonnet-5-5/u);
+  assert.match(args, new RegExp(`--mode ask --access workspace --build-provider-profile ${FIXER_MODEL.providerProfile} --build-base-model ${FIXER_MODEL.model}`, "u"));
+  assert.equal(probe.providerProfile, FIXER_MODEL.providerProfile);
   const folder = stub.cwd();
   assert.ok(folder.startsWith(stub.resultFolder), "a throwaway folder beside the result files");
   assert.equal(existsSync(folder), false, "removed after the probe");
@@ -241,14 +244,51 @@ test("a Reviewer that cannot reach the model discards its attempt, and the next 
   assert.equal(night.events("model.unavailable")[0]?.data?.["found_by"], "reviewer");
 });
 
-test("jobs in a row that the model left without an answer count toward the circuit, and the night stops", async (t) => {
-  const night = TestNight.with(t, { 1: {}, 2: {}, 3: {}, 4: {} });
-  night.adapters = { ...night.adapters, builder: unreachedFixer(night.adapters, () => true), model: fakeProbe(night.adapters.clock, [true]) };
+test("three outage returns in a row never open the circuit: the night waits each one out and goes on", async (t) => {
+  const night = TestNight.with(t, { 1: {} });
+  // After each return one probe still finds the model out, then the next one reaches it: three real outages.
+  const model = fakeProbe(night.adapters.clock, [true, false, true, false, true, false, true]);
+  night.adapters = { ...night.adapters, builder: unreachedFixer(night.adapters, (run) => run <= 3), model };
+  assert.equal(FAST_LIMITS.circuitBreaks, 3);
   const reason = await night.run();
-  assert.equal(reason, "circuit_open", JSON.stringify(night.events("crew.stop")[0]?.data));
-  assert.equal(night.events("model.unavailable").length, FAST_LIMITS.circuitBreaks, "one outage per job");
-  assert.equal(night.withStore((store) => store.counts.count("fixerRuns", "1970-01-01T00:00:00.000Z")), 0);
-  assert.ok(night.jobs().every(({ state }) => state === "PLANNED" || state === "DISCOVERED"), JSON.stringify(night.jobs()));
+  assert.equal(reason, "window_closed", JSON.stringify(night.events("crew.stop")[0]?.data));
+  assert.equal(night.events("model.unavailable").length, 3, "one outage per return");
+  assert.equal(night.events("model.reachable").length, 3);
+  assert.deepEqual(night.jobs().map(({ state, park }) => [state, park]), [["MERGED", null]]);
+  const attempts = night.withStore((store) => store.attempts.ofJob(store.jobs.all()[0]?.key ?? "").map(({ status }) => status));
+  assert.deepEqual(attempts, ["discarded", "discarded", "discarded", "running"]);
+});
+
+test("a job the model left twice in a row while the probe between reached it is parked model_refused, and the night goes on", async (t) => {
+  const slack = await FakeSlack.start(t);
+  const night = TestNight.with(t, { 1: {}, 2: {} });
+  const model = fakeProbe(night.adapters.clock, [true]);
+  night.adapters = { ...night.adapters, builder: unreachedFixer(night.adapters, (run) => run <= 2), model };
+  assert.equal(await night.run({ slack: slackOf(slack) }), "window_closed");
+
+  assert.deepEqual(night.jobs().map(({ state, park }) => [state, park]), [["PARKED", "model_refused"], ["MERGED", null]]);
+  assert.deepEqual(states(night).slice(-2), ["FIXING", "PARKED"], "parked from its second run, not sent back again");
+  assert.equal(night.events("model.unavailable").length, 1, "the second return begins no outage");
+  const park = night.events("job.state").find(({ data }) => data?.["park"] === "model_refused");
+  assert.notEqual(park?.critical, true, "model_refused is not critical");
+  assert.match(String(park?.data?.["note"]), /twice in a row, while the probe between them reached it/u);
+  const [attempts, fixerRuns] = night.withStore((store) => [
+    store.attempts.ofJob(store.jobs.all()[0]?.key ?? "").map(({ status }) => status),
+    store.counts.count("fixerRuns", "1970-01-01T00:00:00.000Z"),
+  ]);
+  assert.deepEqual(attempts, ["discarded", "discarded"]);
+  assert.equal(fixerRuns, 1, "only the other job's run counts");
+  assert.equal(slack.received().filter(({ route }) => route === "critical").length, 1, "only the outage is critical");
+  assert.match(night.report(), /PARKED\(model\\_refused\) python:S1481 in library\/module\\_1\.py: the Fixer could not reach the model for this job twice in a row/u);
+
+  // The outcomes memory never counts the park as a failure of the rule.
+  const memory = new OutcomesMemory(join(night.root, "outcomes-check.json"));
+  const [jobs, attemptsOf] = night.withStore((store) => {
+    const all = store.jobs.all();
+    return [all, new Map(all.map(({ key }) => [key, store.attempts.ofJob(key)]))] as const;
+  });
+  await memory.remember(jobs, (key) => attemptsOf.get(key) ?? []);
+  assert.equal((await memory.failuresByRule(["python:S1481"])).get("python:S1481"), 0);
 });
 
 test("a failed probe at night start starts the night waiting, before the first scout, and night_start says so", async (t) => {

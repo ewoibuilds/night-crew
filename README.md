@@ -51,10 +51,14 @@ service, when Tirion denies a permission in three jobs in a row, or on an error 
   then every 15 minutes (`scoutRetryMs`), while the window is open. This never ends the night.
 - **The model cannot be reached.** A Fixer or Reviewer run that ends without success before the model answered any
   request (no model step, no token count, a `failed` event) is `model_unavailable`: the attempt is discarded as not
-  started, the job goes back to PLANNED and no Fixer run is counted, but the job counts toward the circuit. The crew
-  starts no job and probes the model every `modelProbeMs` (one model request, in a throwaway folder, with the Reviewer's
-  sandbox and flags), then goes on from the next job. The same probe runs once before the first scout. The Morning
-  Report says "Model unreachable: <minutes>, from <first> to <last> (UTC)" and counts the outage as a critical item.
+  started, the job goes back to PLANNED and no Fixer run is counted. Such a return never counts toward the circuit and
+  is never a failure of the rule in the outcomes memory, so an outage cannot push a rule toward a skip. The crew
+  starts no job and probes the model every `modelProbeMs` (one model request with the Fixer's model, in a throwaway
+  folder, with the Reviewer's sandbox and flags), then goes on from the next job. The same probe runs once before the
+  first scout. The Morning Report says "Model unreachable: <minutes>, from <first> to <last> (UTC)" and counts the
+  outage as a critical item. A job returned twice in a row while the one probe between reached the model is parked as
+  `model_refused` (not critical, no new outage), and the night goes on with the next job; its report line says the
+  model answered the probe but not that job.
 - **Limits.** Once a limit is used up, no new job starts and the crew watches until the window closes. The stop note
   names every used-up limit and when it was reached. The counts come from the database, so a restart resets nothing.
   The window also counts from the start of the run in the database.

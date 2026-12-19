@@ -1,6 +1,7 @@
 import type { ReviewOutcome } from "../adapters/types.js";
 import type { Finding } from "../domain/findings.js";
 import { failedAttempt, parked, passed, returned, skipped, type StepResult } from "../domain/step-result.js";
+import { modelRefusedJob, modelRefusedNote } from "../omega/model-outage.js";
 import type { JobRun } from "../omega/job-run.js";
 import type { ReviewVerdict } from "../store/reviews.js";
 import type { TokenSpend } from "../store/tokens.js";
@@ -69,6 +70,10 @@ export async function review(run: JobRun): Promise<StepResult> {
   }
   if (!isOutcome(answer)) return parked("unexplained", "the Reviewer's verdict was not recognised", { spend });
   if (answer.outcome === "model_unavailable") {
+    if (modelRefusedJob(services, run.job.key, run.attempt.number)) {
+      const note = modelRefusedNote("Reviewer", run.attempt.number);
+      return parked("model_refused", note, { attempt: { id: run.attempt.id, status: "discarded", detail: note }, spend });
+    }
     const note = `${answer.cause}; attempt ${run.attempt.number} is discarded and the job waits for the model`;
     return returned(run.attempt.id, note, { role: "reviewer", failed: answer.failedMessage ?? null });
   }

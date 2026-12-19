@@ -44,7 +44,9 @@ async function runOneJob(services: CrewServices, job: Job, { unanswered, denied 
   if (stop.request === undefined && (isActive(after.state) || (after.state === "PLANNED" && !modelOut))) {
     throw new FatalError(`The workflow of job ${job.key} ended while the job is ${after.state}.`);
   }
-  const inARow = modelOut || UNANSWERED.has(after.parkReason) ? unanswered + 1 : 0;
+  // An outage of the model is waited out with probes, so a job it returned neither counts toward the circuit nor
+  // starts the count again.
+  const inARow = modelOut ? unanswered : UNANSWERED.has(after.parkReason) ? unanswered + 1 : 0;
   if (inARow >= limits.circuitBreaks) {
     stop.ask({ reason: "circuit_open", note: `${inARow} jobs in a row got no usable answer from an outside service` });
   }
