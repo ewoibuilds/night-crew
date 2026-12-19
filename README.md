@@ -62,8 +62,8 @@ in `src/config/limits.ts`:
 |---|---|
 | Jobs per night | 20 |
 | Fixer runs per night | 40 |
-| Pull requests per night | 10 |
-| Merges per night | 5 |
+| Pull requests per night | 15 |
+| Merges per night | 10 |
 | `idleRescanMs` | 30 minutes |
 | `scoutRetryMs` | 1, 2, 4, 8, then 15 minutes |
 | `aliveMs` | 5 minutes |

@@ -76,7 +76,7 @@ export const CHECK_TIMEOUT_SECONDS: CheckTimeouts = { ruff: 60, bandit: 120, api
 export const TIRION_GRACE_MS = MINUTE;
 
 export const DEFAULT_LIMITS: CrewLimits = {
-  perNight: { jobs: 20, fixerRuns: 40, pullRequests: 10, merges: 5 },
+  perNight: { jobs: 20, fixerRuns: 40, pullRequests: 15, merges: 10 },
   idleRescanMs: 30 * MINUTE,
   value: { maxWastedShare: 0.5 },
   maxRisk: 3,
