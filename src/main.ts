@@ -31,6 +31,9 @@ import { nightToResume } from "./process/night-open.js";
 import { linuxProcTable } from "./process/proc-table.js";
 import { createMask } from "./runlog/mask.js";
 import { verifyLog } from "./runlog/verify.js";
+import { readEvents } from "./runlog/log-files.js";
+import { dashboardOf, writeMorningReport } from "./report/morning-report.js";
+import { linkSettingsOf, type LinkSettings } from "./domain/links.js";
 import { systemClock } from "./util/clock.js";
 import { safePath } from "./util/safe-path.js";
 
@@ -136,6 +139,7 @@ async function run(): Promise<number> {
     dryRun,
     lock: stateFiles(STATE_FOLDER).lock,
     sonarProject: setting("NIGHTCREW_SONAR_PROJECT"),
+    githubRepo: repo,
     // A dry run sends nothing to Slack, so the team never reads one as a night.
     ...(dryRun ? {} : { slack: { webhooks } }),
   });
@@ -166,6 +170,7 @@ async function watchdog(): Promise<number> {
       self: ownProcess(),
       kill: (pid) => process.kill(pid, "SIGKILL"),
       mask: createMask(checkConfig(process.env).secrets),
+      links: reportLinks(),
       heartbeatMs: DEFAULT_LIMITS.heartbeatMs,
       journal: (line) => process.stderr.write(`${line}\n`),
       slack: { webhooks: slackWebhooks(process.env) },
@@ -212,6 +217,31 @@ async function slackPreviewCommand(): Promise<number> {
   return exitCode;
 }
 
+/** The fork and the SonarQube project from the settings, for links in a report. A setting that is not set gives no link. */
+function reportLinks(): LinkSettings {
+  const { config } = checkConfig(process.env);
+  return linkSettingsOf({ githubRepo: config["NIGHTCREW_GITHUB_REPO"], sonarProject: config["NIGHTCREW_SONAR_PROJECT"] });
+}
+
+const RUN_ID = /^[A-Za-z0-9._-]{1,100}$/u;
+
+/** `report --run <id>` writes the Morning Report and the dashboard of one run again, from the run log only. */
+function reportCommand(): number {
+  const options = process.argv.slice(3);
+  const runId = options.length === 2 && options[0] === "--run" ? (options[1] ?? "") : "";
+  if (!RUN_ID.test(runId) || runId === "." || runId === "..") {
+    print(["Usage: night-crew report --run <run id>. Nothing written."]);
+    return PROBLEM_FOUND;
+  }
+  if (readEvents(RUNS_FOLDER, runId).length === 0) {
+    print([`The run log has no line of run ${runId}. Nothing written.`]);
+    return PROBLEM_FOUND;
+  }
+  const file = writeMorningReport({ runsFolder: RUNS_FOLDER, runId, mask: createMask(checkConfig(process.env).secrets), links: reportLinks() });
+  print([`Written: runs/${file}`, `Written: runs/${dashboardOf(file)}`]);
+  return 0;
+}
+
 /** Exits 0 only when a reboot should start the crew again. */
 function nightOpen(): number {
   const { resume, why } = nightToResume(stateFiles(STATE_FOLDER).database);
@@ -227,6 +257,7 @@ const COMMANDS: Readonly<Record<string, () => number | Promise<number>>> = {
   "night-open": nightOpen,
   probe,
   "slack-preview": slackPreviewCommand,
+  report: reportCommand,
 };
 
 disableTelemetry();

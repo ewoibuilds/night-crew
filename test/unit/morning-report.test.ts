@@ -39,14 +39,19 @@ test("the report has its sections in order and takes every number from the log",
   );
   const titles = report.split("\n").filter((text) => text.startsWith("## "));
   assert.deepEqual(titles, [
-    "## 1. Critical items",
-    "## 2. Done",
-    "## 3. Held for a person",
-    "## 4. Parked and why",
-    "## 5. Night health",
-    "## 6. Tokens and value",
-    "## 7. SonarQube before and after",
+    "## 1. Needs you",
+    "## 2. What went wrong",
+    "## 3. Done",
+    "## 4. What went well",
+    "## 5. Sign-offs",
+    "## 6. Night health",
+    "## 7. Tokens and value",
+    "## 8. SonarQube before and after",
+    "## 9. Follow-ups",
   ]);
+  assert.match(report, /^# Morning Report\n\nCritical first: /u);
+  assert.match(report, /03:12 the process crashed\. 03:13 picked up again from step 9 of 15\./);
+  assert.match(report, /The dashboard of this night is `runs\/2026-12-17\/morning-report-night-1\.html`\. Check the log chain with `node dist\/src\/main\.js verify-log`\.\n$/u);
   assert.match(report, /crashed at 03:12 EAT, picked up at 03:13 EAT from step 9 of 15 \(review\) in round 2\n/);
   assert.match(report, /python:S1481 in library\/core\.py, merged in pull request 7 at 03:20 EAT/);
   assert.match(report, /- Fixer: 1200 tokens in 1 run\n/);
@@ -85,8 +90,8 @@ test("a log without events gives a report without numbers", () => {
   const report = buildReport([]);
   assert.match(report, /Nothing was merged/);
   assert.match(report, /The run has no recorded stop/);
-  assert.match(report, /## 3\. Held for a person\n\nNothing was held\.\n/);
-  assert.match(report, /## 6\. Tokens and value\n\n- Verdict: Not worth it yet: no job started\./);
+  assert.match(report, /## 1\. Needs you\n\nNothing needs you\. Go get coffee\.\n/);
+  assert.match(report, /## 7\. Tokens and value\n\n- Verdict: Not worth it yet: no job started\./);
 });
 
 const jobLine = (job: string, time: string, event: string, result: string, data: LogLine["data"] = {}): LogLine => ({
@@ -106,7 +111,7 @@ const spent = (step: string, tokens: number, runs: number, missing = 0, attempt 
 });
 const leased = (job: string, time: string): LogLine => jobLine(job, time, "job.state", "LEASED", { state: "LEASED", from: "PLANNED" });
 
-const sectionOf = (report: string): string => report.slice(report.indexOf("## 6."), report.indexOf("## 7."));
+const sectionOf = (report: string): string => report.slice(report.indexOf("## 7."), report.indexOf("## 8."));
 
 /** Job A merged its first candidate after an update; B merged its second; C has a log without these facts. */
 const CANDIDATE_NIGHT: readonly LogLine[] = [
@@ -125,7 +130,7 @@ const CANDIDATE_NIGHT: readonly LogLine[] = [
 
 test("a Done line says which candidate merged, why the one before failed, and when the branch was updated and retested", () => {
   const report = buildReport(CANDIDATE_NIGHT, "UTC");
-  const done = report.slice(report.indexOf("## 2."), report.indexOf("## 3.")).split("\n").filter((text) => text.startsWith("- "));
+  const done = report.slice(report.indexOf("## 3."), report.indexOf("## 4.")).split("\n").filter((text) => text.startsWith("- "));
   assert.equal(done.length, 3, done.join("\n"));
   assert.match(done[0] ?? "", /merged in pull request 1 at .+; behaviour check: [^;]+; candidate 1 of 2; updated to the latest main and retested$/u);
   assert.match(done[1] ?? "", /merged in pull request 2 at .+; behaviour check: [^;]+; candidate 2 of 2; candidate 1 failed because the pytest-3\.14 check failed$/u);
@@ -265,21 +270,20 @@ test("held jobs are one line per reason with their pull requests, then the merge
     ],
     "UTC",
   );
-  const part = report.slice(report.indexOf("## 3. Held for a person"), report.indexOf("## 4."));
+  const part = report.slice(report.indexOf("## 1. Needs you"), report.indexOf("## 2."));
   assert.equal(
     part,
     [
-      "## 3. Held for a person",
+      "## 1. Needs you",
       "",
-      "- by policy, other changes are pr-only: pull requests 4, 6",
-      "- merges were switched off (state/HOLD_MERGES): pull requests 5, 7",
-      "",
-      "Merges held: 2 (switch on)",
+      "- Held for a person, by policy, other changes are pr-only: pull requests 4, 6",
+      "- Held for a person, merges were switched off (state/HOLD_MERGES): pull requests 5, 7",
       "",
       "",
     ].join("\n"),
   );
-  assert.ok(!report.slice(report.indexOf("## 4."), report.indexOf("## 5.")).includes("HELD"), "a held job is not parked");
+  assert.match(report, /\nMerges held: 2 \(switch on\)\n/);
+  assert.ok(!report.slice(report.indexOf("## 2."), report.indexOf("## 3.")).includes("HELD"), "a held job is not parked");
   // A held job waits for a person: it is its own outcome, and its tokens are not counted as wasted.
   assert.match(sectionOf(report), /merged 1000 \(1 job\), held 2000 \(1 job\), parked 0 \(0 jobs\)/);
   assert.match(sectionOf(report), /- Tokens on jobs that did not merge: 0%, not counting jobs held for a person\n/);

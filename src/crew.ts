@@ -38,6 +38,7 @@ import { DatabaseDamagedError, SchemaVersionError } from "./store/database.js";
 import { wasCrash, type Start } from "./store/runs.js";
 import { CrewStore } from "./store/store.js";
 import { safePath } from "./util/safe-path.js";
+import { linkSettingsOf, type LinkSettings } from "./domain/links.js";
 
 const CRASH_LOOP = 3;
 
@@ -73,6 +74,8 @@ export interface CrewOptions {
   readonly autonomy?: AutonomyTable;
   /** The SonarQube project key, NIGHTCREW_SONAR_PROJECT. The decision card links the issue only when it is given. */
   readonly sonarProject?: string;
+  /** NIGHTCREW_GITHUB_REPO, `owner/name` of the fork. The Morning Report links pull requests only when it is given. */
+  readonly githubRepo?: string;
 }
 
 export const stateFiles = (folder: string) => ({
@@ -188,7 +191,10 @@ function openCrew(
       journal.write({ agent: "supervisor", event: "mailbox.locked", result: `waited ${waitedMs} ms` }),
     );
     const dryRun = options.dryRun === true;
-    const project = options.sonarProject === undefined ? {} : { sonarProject: options.sonarProject };
+    const project = {
+      ...(options.sonarProject === undefined ? {} : { sonarProject: options.sonarProject }),
+      ...(options.githubRepo === undefined ? {} : { githubRepo: options.githubRepo }),
+    };
     const services = { runId, startId: start.id, folders, store, journal, mailbox, adapters, limits, mask, stop, processes, hooks, dryRun, autonomy, ...project };
     return { services, log, start, last, inCrashLoop, notifier, modelAtStart };
   } catch (error) {
@@ -253,7 +259,8 @@ function startWatches({ services, start, notifier }: OpenedCrew, self: HostProce
   };
 }
 
-function lastResortFor({ journal, folders, mask, adapters, runId }: CrewServices, isCurrent: () => boolean): LastResortOptions {
+function lastResortFor(services: CrewServices, isCurrent: () => boolean): LastResortOptions {
+  const { journal, folders, mask, adapters, runId } = services;
   return {
     runsFolder: folders.runs,
     mask,
@@ -265,15 +272,15 @@ function lastResortFor({ journal, folders, mask, adapters, runId }: CrewServices
       journal.flush();
     },
     writeReport: () => {
-      writeMorningReport({ runsFolder: folders.runs, runId, mask });
+      writeMorningReport({ runsFolder: folders.runs, runId, mask, links: linkSettingsOf(services) });
     },
   };
 }
 
 /** The report's message, built from the log's facts and never from the Markdown file. */
-function reportMessage(runsFolder: string, runId: string, reason: StopReason, file: string): SlackContent | undefined {
+function reportMessage(runsFolder: string, runId: string, reason: StopReason, file: string, links: LinkSettings): SlackContent | undefined {
   try {
-    return reportContent(reportFacts(readEvents(runsFolder, runId)), reason, file);
+    return reportContent(reportFacts(readEvents(runsFolder, runId), undefined, { links, runId }), reason, file);
   } catch {
     return undefined;
   }
@@ -296,8 +303,9 @@ async function finish({ services, log, start, notifier }: OpenedCrew, { reason, 
     data: { note, exit: STOP_EXIT_CODES[reason], ...(problems === undefined ? {} : { problems: problems.join("\n") }) },
   });
   journal.flush();
-  const reportFile = await report({ runsFolder: folders.runs, runId, mask });
-  if (notifier !== undefined) await notifier.finish(reportMessage(folders.runs, runId, reason, reportFile));
+  const links = linkSettingsOf(services);
+  const reportFile = await report({ runsFolder: folders.runs, runId, mask, links });
+  if (notifier !== undefined) await notifier.finish(reportMessage(folders.runs, runId, reason, reportFile, links));
   store.runs.end(start, reason, adapters.clock.now().toISOString());
   log.close();
   store.close();
@@ -341,7 +349,8 @@ async function runOpened(options: CrewOptions, opened: OpenedCrew, self: HostPro
 }
 
 /** State that cannot be trusted is never repaired by guessing: the crew says so and stops. */
-function refuseToOpen(error: unknown, { folders, adapters }: CrewOptions, mask: Mask): StopReason {
+function refuseToOpen(error: unknown, options: CrewOptions, mask: Mask): StopReason {
+  const { folders, adapters } = options;
   if (error instanceof SchemaVersionError) {
     say(error.message);
     return "preflight_failed";
@@ -354,7 +363,7 @@ function refuseToOpen(error: unknown, { folders, adapters }: CrewOptions, mask: 
     logIncident: () => undefined,
     writeReport: () => {
       const runId = readEvents(folders.runs).at(-1)?.run_id;
-      if (runId !== undefined) writeMorningReport({ runsFolder: folders.runs, runId, mask });
+      if (runId !== undefined) writeMorningReport({ runsFolder: folders.runs, runId, mask, links: linkSettingsOf(options) });
     },
   });
   say(error.message);

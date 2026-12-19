@@ -35,32 +35,40 @@ export interface SummaryFacts {
   readonly mergesHeld: number;
 }
 
-/** What may be cut to fit, in order: Parked from its oldest line, then Tokens and value, then SonarQube. Never the rest. */
+/**
+ * What may be cut to fit, in order: What went wrong from its oldest line, then Tokens and value, SonarQube, What went
+ * well and Follow-ups. Needs you, Done and Night health are never cut.
+ */
 const REPORT_CUTS: Partial<Readonly<Record<ReportSectionId, CutRule>>> = {
-  parked: { rank: 1, from: "start" },
+  wrong: { rank: 1, from: "start" },
   tokens: { rank: 2, from: "end" },
   sonar: { rank: 3, from: "end" },
+  well: { rank: 4, from: "end" },
+  follow: { rank: 5, from: "end" },
 };
 
 /**
  * The report at a stop, from the report's facts, never from its Markdown. Only a `window_closed` stop is the Morning
  * Report; any other is a stop report named by its reason. Critical when the night had a critical item, a warning when
- * jobs were parked, info when jobs were held for a person, else ok.
+ * jobs were parked, info when jobs were held for a person, else ok. The headline is the fact line, Needs you comes right
+ * after At a glance and is never cut, and the last part names the dashboard file.
  */
 export function reportContent(facts: ReportFacts, reason: string, file: string): SlackContent {
   const known = Object.hasOwn(STOP_EXIT_CODES, reason);
   const title = reason === "window_closed" ? "Morning Report" : known ? `Stop report: ${reason}` : "Stop report";
-  const items = (count: number, one: string): string => `${count} ${one}${count === 1 ? "" : "s"}`;
+  const dashboard = `The dashboard of this night: runs/${file.replace(/\.md$/u, ".html")}`;
   return {
     severity: facts.critical > 0 ? "critical" : facts.parked > 0 ? "warning" : facts.held > 0 ? "info" : "ok",
     title,
-    fact: `${facts.fixed} fixed, ${facts.held > 0 ? `${facts.held} held for a person, ` : ""}${facts.parked} parked, ${items(facts.critical, "critical item")}`,
+    fact: facts.headline,
     parts: [
       { type: "fields", heading: "At a glance", fields: facts.glance },
       ...facts.sections.map(({ id, title: heading, lines }) => {
         const cut = REPORT_CUTS[id];
         return { type: "lines" as const, heading, lines, ...(cut === undefined ? {} : { cut }) };
       }),
+      // A part of its own with no cut rule, so a cut never takes it.
+      { type: "lines", lines: [dashboard] },
     ],
     cutNote: `Cut to fit Slack: the full report is in runs/${file}.`,
   };

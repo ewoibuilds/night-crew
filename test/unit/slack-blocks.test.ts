@@ -94,12 +94,26 @@ function longReport(parked: number): ReportFacts {
     held: 2,
     parked,
     critical: 3,
+    headline: "Critical first: three critical items.",
+    tone: "critical",
+    needsYou: { empty: false, items: [] },
+    wentWrong: { empty: false, items: [] },
+    wentWell: { empty: true, items: [] },
+    changes: [],
+    signOffs: [],
+    followUps: { empty: true, items: [] },
+    timeline: [],
+    cost: "not reported",
+    costPerFix: "not recorded",
     glance: [{ label: "Issues fixed", value: "30" }],
     sections: [
-      { id: "critical", title: "Critical items", lines: Array.from({ length: 3 }, (_, index) => `• critical item ${index}`) },
+      {
+        id: "needs",
+        title: "Needs you",
+        lines: [...Array.from({ length: 3 }, (_, index) => `• critical item ${index}`), "• Held for a person by policy, other changes are pr-only: pull requests 31, 32"],
+      },
+      { id: "wrong", title: "What went wrong", lines: Array.from({ length: parked }, (_, index) => `• ${parkedLine(index)}`) },
       { id: "done", title: "Done", lines: Array.from({ length: 30 }, (_, index) => `• python:S${index} in library/done_${index}.py, merged in pull request ${index}`) },
-      { id: "held", title: "Held for a person", lines: ["• by policy, other changes are pr-only: pull requests 31, 32"] },
-      { id: "parked", title: "Parked and why", lines: Array.from({ length: parked }, (_, index) => `• ${parkedLine(index)}`) },
       { id: "health", title: "Night health", lines: ["• stopped at 19:39 EAT, picked up at 19:59 EAT from step 9 of 15 (review) in round 2", "Rounds: 4."] },
       { id: "tokens", title: "Tokens and value", lines: Array.from({ length: 40 }, (_, index) => `• tokens line ${index} ${"x".repeat(150)}`) },
       { id: "sonar", title: "SonarQube before and after", lines: ["• Before: 40 open issues", "• After: 10 open issues"] },
@@ -119,26 +133,31 @@ function assertWithinLimits(body: Received["body"]): void {
   }
 }
 
-test("a long report is cut at whole lines, oldest Parked lines first, and says where the full report is", () => {
+const REPORT_FILE = "2026-12-18/morning-report-night-1.md";
+
+test("a long report is cut at whole lines, the oldest What went wrong lines first, and says where the full report is", () => {
   const facts = longReport(300);
-  const body = build("morning_report", reportContent(facts, "window_closed", "2026-12-18/morning-report.md"));
+  const body = build("morning_report", reportContent(facts, "window_closed", REPORT_FILE));
   assertWithinLimits(body);
   const blocks = attachmentOf(body);
-  assert.equal(blocks.at(-2)?.text?.text, "Cut to fit Slack: the full report is in runs/2026-12-18/morning-report.md.");
+  assert.equal(blocks.at(-2)?.text?.text, `Cut to fit Slack: the full report is in runs/${REPORT_FILE}.`);
   const shown = blocks.flatMap(({ text }) => (text?.text ?? "").split("\n"));
-  for (const id of ["critical", "done", "held", "health"]) {
-    for (const line of facts.sections.find((section) => section.id === id)?.lines ?? []) assert.ok(shown.includes(line), `${id} in full: ${line}`);
+  for (const id of ["needs", "done", "health"]) {
+    for (const line of facts.sections.find((section) => section.id === id)?.lines ?? []) {
+      const text = typeof line === "string" ? line : line.text;
+      assert.ok(shown.includes(text), `${id} in full: ${text}`);
+    }
   }
   const parked = shown.filter((line) => line.startsWith("• PARKED"));
   assert.ok(parked.length > 0 && parked.length < 300);
-  const parkedSection = facts.sections.find(({ id }) => id === "parked");
-  for (const line of parked) assert.ok(parkedSection?.lines.includes(line), `a whole line: ${line}`);
+  const wrongSection = facts.sections.find(({ id }) => id === "wrong");
+  for (const line of parked) assert.ok(wrongSection?.lines.includes(line), `a whole line: ${line}`);
   assert.equal(parked.at(-1), `• ${parkedLine(299)}`, "the newest lines stay");
   assert.ok(shown.includes(`${300 - parked.length} older lines are not shown [cut]`));
 });
 
 test("a report that fits is not cut", () => {
-  const body = build("morning_report", reportContent(longReport(2), "window_closed", "2026-12-18/morning-report.md"));
+  const body = build("morning_report", reportContent(longReport(2), "window_closed", REPORT_FILE));
   assertWithinLimits(body);
   assert.ok(!JSON.stringify(body).includes("[cut]"));
 });

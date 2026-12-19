@@ -25,7 +25,28 @@ export const PALETTE: Readonly<Record<Severity, { readonly color: string; readon
 };
 
 /** A line. `emoji` and `bold` are the crew's own words; `text` and a plain string are values, masked and escaped. */
-export type Line = string | { readonly emoji?: string; readonly bold?: string; readonly text: string };
+export type Line =
+  | string
+  | {
+      readonly emoji?: string;
+      readonly bold?: string;
+      readonly text: string;
+      /** Links the crew built from checked values. Each must pass `slackLink`, or it is left out. */
+      readonly links?: readonly { readonly label: string; readonly url: string }[];
+    };
+
+/** The only links a message may carry: https to the fork on GitHub, SonarQube Cloud or the rules site. */
+const SLACK_LINK_URL = /^https:\/\/(?:github\.com|sonarcloud\.io|rules\.sonarsource\.com)\/[A-Za-z0-9._~/?=&%:-]*$/u;
+
+/**
+ * A link in Slack's form `<url|label>`, or nothing. The URL must fit the pattern and be left alone by the mask; `&` in it
+ * is escaped as Slack asks. The label is escaped like any value and loses `|`, so it cannot end the link early.
+ */
+export function slackLink({ label, url }: { readonly label: string; readonly url: string }, mask: Mask): string {
+  if (!SLACK_LINK_URL.test(url) || mask(url) !== url) return "";
+  const text = escapeSlack(hidePaths(mask(label))).replaceAll("|", "").replace(/\s+/gu, " ").slice(0, 80);
+  return text.trim() === "" ? "" : `<${url.replaceAll("&", "&amp;")}|${text}>`;
+}
 
 /** Which lines may go when a message is too long. A lower rank goes first; `start` drops the oldest lines. */
 export interface CutRule {
@@ -116,7 +137,9 @@ class Renderer {
     if (typeof line === "string") return this.safe(line, SECTION_ROOM);
     const emoji = line.emoji === undefined ? "" : `${this.safe(line.emoji, 40)} `;
     const bold = line.bold === undefined ? "" : `${this.bold(line.bold)}  `;
-    return `${emoji}${bold}${this.safe(line.text, SECTION_ROOM - charCount(emoji) - charCount(bold))}`;
+    const links = (line.links ?? []).map((link) => slackLink(link, this.mask)).filter((link) => link !== "");
+    const linked = links.length === 0 ? "" : ` ${links.join(" ")}`;
+    return `${emoji}${bold}${this.safe(line.text, SECTION_ROOM - charCount(emoji) - charCount(bold) - charCount(linked))}${linked}`;
   }
 
   /** Whole lines only, packed into as few sections as fit. */
@@ -165,7 +188,10 @@ interface Shown {
 
 const rankOf = (part: Part): number => (part.type === "lines" ? (part.cut?.rank ?? Number.POSITIVE_INFINITY) : Number.POSITIVE_INFINITY);
 
-/** The body: the parts with dividers between them. Lines go, lowest cut rank first, until it fits; then the hard limit wins. */
+/**
+ * The body: the parts with dividers between them. Lines go, lowest cut rank first, until it fits; then the dividers go,
+ * so a part that is never cut stays; then the hard limit wins.
+ */
 function body(content: SlackContent, render: Renderer, budget: number): Block[] {
   const shown: Shown[] = content.parts.map((part) => ({ part, dropped: 0 }));
   const note: Block[] = [{ type: "divider" }, { type: "section", text: mrkdwn(render.safe(content.cutNote ?? "Cut to fit Slack: the full text is in the run log in runs/.", SECTION_ROOM)) }];
@@ -176,7 +202,10 @@ function body(content: SlackContent, render: Renderer, budget: number): Block[] 
     const next = shown
       .filter(({ part }) => part.type === "lines" && part.cut !== undefined && part.lines.length > 0)
       .sort((a, b) => rankOf(a.part) - rankOf(b.part))[0];
-    if (next === undefined || next.part.type !== "lines") return [...blocks.slice(0, budget - note.length), ...note];
+    if (next === undefined || next.part.type !== "lines") {
+      const bare = blocks.filter(({ type }) => type !== "divider");
+      return [...bare.slice(0, budget - note.length), ...note];
+    }
     const lines = next.part.cut?.from === "start" ? next.part.lines.slice(1) : next.part.lines.slice(0, -1);
     shown[shown.indexOf(next)] = { part: { ...next.part, lines }, dropped: next.dropped + 1 };
   }

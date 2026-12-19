@@ -18,12 +18,27 @@ import { SlackWebhook } from "./slack.js";
 /** Slack takes about one message a second on a webhook. */
 export const PREVIEW_GAP_MS = 1_100;
 
+/** A sample fork: the preview's links point at GitHub's own placeholder repository, never at a real fork. */
+const SAMPLE_PULLS = "https://github.com/octocat/Hello-World/pull";
+
 const SAMPLE_REPORT: ReportFacts = {
   runId: "preview",
   fixed: 3,
   held: 1,
   parked: 1,
   critical: 1,
+  headline:
+    "Critical first: job.state PARKED(review_rejected) for python:S5754 in library/core.py at 02:10 EAT; the crew also fixed 3 SonarQube issues and merged 3 pull requests, 1 job was parked, and 2 things need you.",
+  tone: "critical",
+  needsYou: { empty: false, items: [] },
+  wentWrong: { empty: false, items: [] },
+  wentWell: { empty: false, items: [] },
+  changes: [],
+  signOffs: [],
+  followUps: { empty: false, items: [] },
+  timeline: [],
+  cost: "$1.20 at API prices",
+  costPerFix: "$0.40 at API prices",
   glance: [
     { label: "SonarQube open before", value: "42" },
     { label: "SonarQube open after", value: "39" },
@@ -36,29 +51,42 @@ const SAMPLE_REPORT: ReportFacts = {
     { label: "Cost", value: "$1.20 at API prices" },
   ],
   sections: [
-    { id: "critical", title: "Critical items", lines: ["• 02:10 EAT python:S5754 in library/core.py job.state PARKED(review_rejected): the Reviewer asked for changes"] },
+    {
+      id: "needs",
+      title: "Needs you",
+      lines: [
+        "• Critical: 02:10 EAT python:S5754 in library/core.py job.state PARKED(review_rejected): the Reviewer asked for changes",
+        { text: "• Held for a person, by policy, other changes are pr-only: pull request 15", links: [{ label: "pull request 15", url: `${SAMPLE_PULLS}/15` }] },
+      ],
+    },
+    {
+      id: "wrong",
+      title: "What went wrong",
+      lines: [
+        "• Parked: PARKED(review_rejected) python:S5754 in library/core.py: the Reviewer asked for changes",
+        "• Candidate 1 for python:S1192 in library/io.py failed because the pytest-3.14 check failed.",
+        "• The model was unreachable for 20 min, from 01:10 to 01:30 (UTC).",
+        "• 03:12 the process stopped. 03:13 picked up again from step 4 of 6.",
+      ],
+    },
     {
       id: "done",
       title: "Done",
       lines: [
-        "• python:S1481 in library/util.py, merged in pull request 12 at 00:40 EAT; behaviour check: same output",
-        "• python:S1192 in library/io.py, merged in pull request 13 at 01:15 EAT; behaviour check: same output",
-        "• python:S3776 in library/parse.py, merged in pull request 14 at 03:05 EAT; behaviour check: same output",
-        "Behaviour check: 3 same output, 0 different output, 0 not checked.",
+        { text: "• An unused local variable: python:S1481 in library/util.py, merged in pull request 12 at 00:40 EAT; behaviour check: held", links: [{ label: "pull request 12", url: `${SAMPLE_PULLS}/12` }] },
+        {
+          text: "• The same text written out several times: python:S1192 in library/io.py, merged in pull request 13 at 01:15 EAT; behaviour check: held; candidate 2 of 2",
+          links: [{ label: "pull request 13", url: `${SAMPLE_PULLS}/13` }],
+        },
+        { text: "• A function too complex to follow: python:S3776 in library/parse.py, merged in pull request 14 at 03:05 EAT; behaviour check: held", links: [{ label: "pull request 14", url: `${SAMPLE_PULLS}/14` }] },
+        "Behaviour check: 3 held, 0 broken, 0 not covered, 0 not run.",
       ],
     },
-    { id: "held", title: "Held for a person", lines: ["• by policy, other changes are pr-only: pull request 15"] },
-    {
-      id: "parked",
-      title: "Parked and why",
-      lines: [
-        "• SKIPPED: 14 issues in 2 files (.github/workflows/ci.yml, .github/workflows/release.yml), rules githubactions:S8541, S8544, S7637: must never be changed by a job",
-        "• PARKED(review_rejected) python:S5754 in library/core.py: the Reviewer asked for changes",
-      ],
-    },
-    { id: "health", title: "Night health", lines: ["No interruptions.", "Rounds: 4.", "Limits used up: none.", "Last stop: window_closed at 06:00 EAT."] },
+    { id: "well", title: "What went well", lines: ["• 3 fixes merged in 3 pull requests.", "• 3 SonarQube issues fewer: 42 open before, 39 after."] },
+    { id: "health", title: "Night health", lines: ["• stopped at 06:12 EAT, picked up at 06:13 EAT from step 4 of 6 (review)", "Rounds: 4.", "Limits used up: none.", "Last stop: window_closed at 06:00 EAT."] },
     { id: "tokens", title: "Tokens and value", lines: ["• Verdict: Worth it: 3 fixes merged, and 12% of the tokens went to jobs that did not merge (at most 40%).", "• Total: 310000 tokens in 8 runs, estimated $1.20 at API prices"] },
     { id: "sonar", title: "SonarQube before and after", lines: ["• Before: 42 open issues", "• After: 39 open issues"] },
+    { id: "follow", title: "Follow-ups", lines: ["• the model was unreachable for 20 min: check the sign-in", "• 1 pull request waits for a decision by a person"] },
   ],
 };
 
@@ -84,7 +112,7 @@ const SAMPLES: Readonly<Record<MessageKind, SlackContent>> = {
   model_reachable: modelReachableContent("2026-12-19T01:10:00.000Z", "2026-12-19T01:40:00.000Z", 30),
   night_start: nightStartContent(false, AUTONOMY, { gate: "OK", sha: "1a2b3c4", heldByCrew: false }, true),
   summary: summaryContent({ round: 3, jobs: { MERGED: 2, PARKED: 1, PLANNED: 4 }, pullRequests: 3, merges: 2, usedUp: [], criticalLines: 0, backlog: 0, heldBack: 0, mergesHeld: 0 }),
-  morning_report: reportContent(SAMPLE_REPORT, "window_closed", "2026-12-18/morning-report.md"),
+  morning_report: reportContent(SAMPLE_REPORT, "window_closed", "2026-12-18/morning-report-preview.md"),
   probe: probeContent([
     { name: "SonarQube", ok: true, text: "main was analysed at 1a2b3c4, and its gate is OK", credential: false },
     { name: "Admin reads", ok: false, text: "admin reads are allowed: /repos/owner/fork/hooks answered 200", credential: true },

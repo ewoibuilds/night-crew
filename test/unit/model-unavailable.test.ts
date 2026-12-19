@@ -218,7 +218,8 @@ test("an unreachable model returns the job to PLANNED with no Fixer run spent, a
 
   const report = night.report();
   assert.match(report, /Model unreachable: \d+ min, from \d\d:\d\d to \d\d:\d\d \(UTC\)\./u);
-  assert.match(report, /## 1\. Critical items\n\n- .*model\.unavailable/u);
+  assert.match(report, /## 2\. What went wrong\n\n(- .*\n)*- The model was unreachable for \d+ min, from \d\d:\d\d to \d\d:\d\d \(UTC\)\./u);
+  assert.match(report, /the model was unreachable for \d+ min: check the sign-in/u);
 });
 
 test("a Reviewer that cannot reach the model discards its attempt, and the next one pushes a branch of its own", async (t) => {

@@ -105,8 +105,8 @@ export class TestNight {
   }
 
   report(): string {
-    const date = this.events()[0]?.time.slice(0, 10) ?? "";
-    return readFileSync(join(this.folders.runs, date, "morning-report.md"), "utf8");
+    const [first] = this.events();
+    return readFileSync(join(this.folders.runs, first?.time.slice(0, 10) ?? "", `morning-report-${first?.run_id ?? ""}.md`), "utf8");
   }
 
   events(name?: string): LogLine[] {
