@@ -9,7 +9,8 @@ import type { JobRun } from "../omega/job-run.js";
 import { checkMainAfterMerge } from "../omega/main-gate.js";
 import { usedUpLimits } from "../omega/rounds.js";
 import { askAdapter, timeOf, type CrewServices } from "../omega/services.js";
-import { settle, sideEffect } from "../omega/side-effects.js";
+import { resolveIntent, settle, sideEffect } from "../omega/side-effects.js";
+import type { Intent } from "../store/intents.js";
 import { MAX_ATTEMPTS, usesAnAttempt, type Attempt } from "../store/attempts.js";
 import type { Job } from "../store/jobs.js";
 import { safePath } from "../util/safe-path.js";
@@ -177,11 +178,27 @@ export async function update(run: JobRun): Promise<StepResult> {
 }
 
 /**
+ * A merge intent without a result: a stop came between the intent and GitHub's answer, so the merge may have happened.
+ * When the job must not merge now (the switch, which the crew also turns on when main's gate is red, or the policy),
+ * GitHub is asked first. A merged pull request stays merged and is settled as before; one that is still open is not
+ * merged: the intent is resolved as refused and the job is held for a person.
+ */
+async function holdStartedMerge(run: JobRun, intent: Intent): Promise<StepResult | undefined> {
+  const hold = whyHeld(run);
+  if (hold === undefined) return undefined;
+  const seen = await sideEffect(run, "merge").look();
+  if (seen.kind !== "not_done") return undefined;
+  resolveIntent(run, intent, `refused: held by ${hold.heldBy ?? "the switch"}`);
+  return hold;
+}
+
+/**
  * Merges only the tested head. When GitHub answers that the head or main moved, nothing is merged and the job goes
  * back to `update`, which updates the branch again or parks the job.
  *
- * The switch is read again just before the merge. A merge intent saved before a crash is still settled, because the
- * merge may already have happened; only a merge that has not started is held, so a held job never uses the merge cap.
+ * The switch is read again just before the merge, even when a merge intent was saved before a crash: a pull request
+ * that is already merged is settled, one that is not is held. Only a merge that has not started uses no merge from
+ * the cap.
  *
  * After the merge, main's gate is read for the merge commit. When it is not OK, the crew turns `state/HOLD_MERGES` on,
  * so every later job is held for a person. A crash while it waits comes back here, and the check runs again.
@@ -189,7 +206,8 @@ export async function update(run: JobRun): Promise<StepResult> {
 export async function merge(run: JobRun): Promise<StepResult> {
   const { services, prNumber, job } = run;
   const testedSha = run.candidateSha;
-  const hold = services.store.intents.find(job.key, "merge", testedSha) === undefined ? whyHeld(run) : undefined;
+  const intent = services.store.intents.find(job.key, "merge", testedSha);
+  const hold = intent === undefined ? whyHeld(run) : intent.result === null ? await holdStartedMerge(run, intent) : undefined;
   if (hold !== undefined) return { ...hold, data: { ...hold.data, tested_sha: testedSha } };
   const settled = await settle(run, sideEffect(run, "merge"));
   if ("refused" in settled) {
