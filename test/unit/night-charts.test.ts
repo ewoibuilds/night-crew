@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { noteSwitches } from "../../src/process/switches.js";
 import { buildDashboard } from "../../src/report/dashboard.js";
-import { reportFacts } from "../../src/report/morning-report.js";
+import { buildReport, reportFacts } from "../../src/report/morning-report.js";
 import { SUGGEST } from "../../src/report/night-charts.js";
 import { SWITCH_COMMANDS } from "../../src/report/switches.js";
 import { createMask } from "../../src/runlog/mask.js";
@@ -221,8 +221,10 @@ test("three same-reason failures in a row: a serious flag, a rough tone and a he
   assert.equal(facts.tone, "rough");
   assert.equal(
     facts.headline,
-    "Rough night: the crew fixed 3 SonarQube issues and merged 3 pull requests, 0 jobs were parked, 3 candidates in a row ended with exit code 1, and nothing needs you urgently.",
+    "Rough night: the crew fixed 3 SonarQube issues and merged 3 pull requests, 0 jobs were parked, 3 candidates in a row ended with exit code 1, and one thing to check: candidates failed in a row with the same exit code.",
   );
+  assert.ok(!facts.headline.includes("nothing needs you"), "the headline agrees with the serious flag");
+  assert.ok(buildReport(night.lines, "UTC", { links: LINKS }).includes(facts.headline), "the Markdown report leads with the same headline");
   assert.deepEqual(facts.charts.flags, [
     {
       level: "serious",
@@ -240,7 +242,16 @@ test("three same-reason failures in a row: a serious flag, a rough tone and a he
   const calm = reportFacts(two.lines, "UTC", { links: LINKS });
   assert.equal(calm.tone, "clean", "two failures are no streak");
   assert.match(calm.headline, /^Quiet night, nobody woken: /u);
+  assert.match(calm.headline, /nothing needs you urgently\.$/u, "no serious flag, nothing to check");
   assert.equal(calm.charts.flags[0]?.level, "good");
+
+  const outage = signInNight();
+  outage.add(100, "supervisor", "model.unavailable", "not reachable", { since: outage.at(100) });
+  outage.add(145, "supervisor", "model.reachable", "reachable", { since: outage.at(100), until: outage.at(145) });
+  outage.add(240, "supervisor", "crew.stop", "window_closed");
+  const twoFlags = reportFacts(outage.lines, "UTC", { links: LINKS });
+  assert.deepEqual(twoFlags.charts.flags.map(({ level }) => level), ["serious", "serious"]);
+  assert.match(twoFlags.headline, /, and 2 things to check\.$/u);
 });
 
 test("one rules table on the night page, and every wide table in a card that scrolls sideways", () => {

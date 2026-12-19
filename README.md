@@ -156,7 +156,8 @@ the date being the UTC date the run started, so two runs on one date no longer o
 `node dist/src/main.js report --run <run id>` writes both again from the log.
 
 The report opens with one plain sentence about the night: what was fixed and merged, how many jobs were parked and
-whether anything needs you. A night with nothing merged says so first and gives the main reason; a night with a
+whether anything needs you. When Decide this morning holds a serious flag, the sentence never says nothing needs you: it
+names the flag as one thing to check, or counts them. A night with nothing merged says so first and gives the main reason; a night with a
 critical item leads with it; a night cut short leads with why it stopped. Then, in this order:
 
 - **Needs you**: critical items, pull requests held for a person (with links), parked jobs whose reason needs a

@@ -100,6 +100,19 @@ class Report {
     return this.options.links ?? {};
   }
 
+  private chartsOnce: NightCharts | undefined;
+
+  private charts(): NightCharts {
+    this.chartsOnce ??= new ChartFacts(this.events, this.story, this.links).all(this.v);
+    return this.chartsOnce;
+  }
+
+  /** The headline, which names the serious flags of Decide this morning, so the two always agree. */
+  private headline(): string {
+    const serious = this.charts().flags.filter(({ level }) => level === "serious").map(({ title }) => title);
+    return this.story.headline(this.v, serious);
+  }
+
   private runId(): string {
     return this.events[0]?.run_id ?? this.options.runId ?? "unknown";
   }
@@ -122,7 +135,7 @@ class Report {
     return [
       "# Morning Report",
       "",
-      this.story.headline(this.v),
+      this.headline(),
       "",
       `Run ${this.v(first?.run_id ?? this.options.runId)}, started at ${this.story.time(first?.time)}.`,
       "",
@@ -187,7 +200,7 @@ class Report {
       held,
       parked,
       critical,
-      headline: this.story.headline(this.v),
+      headline: this.headline(),
       tone: this.story.tone(),
       needsYou: { empty: needs.length === 0, items: needs.length === 0 ? [{ text: NOTHING_NEEDS_YOU }] : needs },
       wentWrong: { empty: wrong.length === 0, items: textItems(wrong.length === 0 ? [NOTHING_WENT_WRONG] : wrong) },
@@ -205,7 +218,7 @@ class Report {
       cost: tokens.cost(),
       costPerFix: tokens.costPerMergedFix(),
       spend: tokens.spend(),
-      charts: new ChartFacts(this.events, this.story, this.links).all(this.v),
+      charts: this.charts(),
       glance: [
         { label: "SonarQube open before", value: open("before") },
         { label: "SonarQube open after", value: open("after") },

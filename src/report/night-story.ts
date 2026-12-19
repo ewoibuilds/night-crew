@@ -956,11 +956,17 @@ export class NightStory {
     return groups.reduce<(typeof groups)[number] | undefined>((best, group) => (best === undefined || group.count > best.count ? group : best), undefined)?.text;
   }
 
-  /** One plain sentence from fixed templates, keyed on how the night went. Every figure is from the log. */
-  headline(v: ValueText): string {
+  /**
+   * One plain sentence from fixed templates, keyed on how the night went. Every figure is from the log. `toCheck` holds
+   * the titles of the serious flags of Decide this morning: when nothing needs you, the sentence still names them, so it
+   * never says nothing needs you beside a serious flag.
+   */
+  headline(v: ValueText, toCheck: readonly string[] = []): string {
     const { fixed, prs, parked } = this.counts();
     const urgent = this.needsYou(v).length;
-    const needs = urgent === 0 ? "nothing needs you urgently" : `${plural(urgent, "thing")} ${urgent === 1 ? "needs" : "need"} you`;
+    const check = toCheck.length === 1 ? `one thing to check: ${(toCheck[0] ?? "").toLowerCase()}` : `${toCheck.length} things to check`;
+    const calm = toCheck.length === 0 ? "nothing needs you urgently" : check;
+    const needs = urgent === 0 ? calm : `${plural(urgent, "thing")} ${urgent === 1 ? "needs" : "need"} you`;
     const work = `fixed ${plural(fixed, "SonarQube issue")} and merged ${plural(prs, "pull request")}`;
     const parkedWords = `${plural(parked, "job")} ${parked === 1 ? "was" : "were"} parked`;
     const tone = this.tone();

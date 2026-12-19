@@ -229,6 +229,15 @@ test("history groups by the local day it shows, newest first; short ids; success
     assert.equal(new Set(labels).size, labels.length, "never two identical labels");
     assert.ok(!trends.includes("dry-now"), "dry runs stay out of the trends");
     assert.match(merged, /<text class="axis range"[^>]*>max 3<\/text><text class="axis range"[^>]*>min 0<\/text>/u, "the y range at the left");
+    // The min and max labels end left of the plot area, and every bar and point starts right of it, so none overlaps a mark.
+    const ranges = [...trends.matchAll(/<text class="axis range" x="([\d.]+)"[^>]*text-anchor="end"/gu)].map(([, at]) => Number(at));
+    const marks = [
+      ...[...trends.matchAll(/<path d="M([\d.]+),/gu)].map(([, at]) => Number(at)),
+      ...[...trends.matchAll(/<circle cx="([\d.]+)" cy="[\d.]+" r="([\d.]+)"/gu)].map(([, at, r]) => Number(at) - Number(r)),
+    ];
+    assert.ok(ranges.length >= 4 && marks.length >= 4, `ranges ${ranges.length}, marks ${marks.length}`);
+    assert.ok(Math.max(...ranges) <= TREND.left, "the range labels end left of the plot area");
+    assert.ok(Math.min(...marks) > Math.max(...ranges) + 8, `the leftmost mark starts at ${Math.min(...marks)}, clear of the labels`);
     assert.equal([...merged.matchAll(/font-weight="600">0<\/text>/gu)].length, 1, "the last value is labelled");
     assert.ok(((TREND.bottom - TREND.top) / TREND.width) * 300 >= 140, "the plot is at least 140 px tall in a 300 px card");
   } finally {

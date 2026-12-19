@@ -162,7 +162,11 @@ interface TrendPoint {
 }
 
 /** A trend chart's drawing, in SVG units: at a 300 px card the plot between top and bottom is 150 px tall. */
-export const TREND = { width: 480, top: 24, bottom: 264, left: 80, right: 480 - 64 } as const;
+/**
+ * The trend plot area. `inset` keeps the first bar or point clear of the plot's left edge, where the min and max labels
+ * end, so no label overlaps a mark: the widest bar is 32 units, half of it left of its point.
+ */
+export const TREND = { width: 480, top: 24, bottom: 264, left: 80, right: 480 - 64, inset: 28, rangeGap: 8 } as const;
 const TW = TREND.width;
 const TH = TREND.bottom + 84;
 const T_LEFT = TREND.left;
@@ -245,8 +249,9 @@ class CrewPage extends NightPanels {
   private trend(title: string, points: readonly TrendPoint[], kind: "line" | "bars", fill: string): string {
     const known = points.map(({ value }) => value).filter((value): value is number => value !== undefined);
     const top = Math.max(1, ...known) * 1.15;
-    const step = points.length <= 1 ? 0 : (T_RIGHT - T_LEFT) / (points.length - 1);
-    const x = (index: number): number => (points.length <= 1 ? (T_LEFT + T_RIGHT) / 2 : T_LEFT + index * step);
+    const first = T_LEFT + TREND.inset;
+    const step = points.length <= 1 ? 0 : (T_RIGHT - first) / (points.length - 1);
+    const x = (index: number): number => (points.length <= 1 ? (first + T_RIGHT) / 2 : first + index * step);
     const y = (value: number): number => T_BOTTOM - (value / top) * (T_BOTTOM - T_TOP);
     const parts: string[] = [
       `<line x1="${T_LEFT}" y1="${T_BOTTOM}" x2="${T_RIGHT}" y2="${T_BOTTOM}" stroke="var(--line)"/>`,
@@ -262,12 +267,12 @@ class CrewPage extends NightPanels {
           : `<text class="axis" x="${at}" y="${T_BOTTOM + 24}" font-size="${LABEL - 2}" text-anchor="middle">${this.v(label)}</text>`,
       );
     });
-    // The y range as small text at the left: the highest and the lowest value, at their heights.
+    // The y range as small text left of the plot area, outside every mark: the highest and the lowest value, at their heights.
     const withValue = points.filter((point): point is TrendPoint & { value: number } => point.value !== undefined);
     const high = withValue.reduce<(typeof withValue)[number] | undefined>((best, point) => (best === undefined || point.value > best.value ? point : best), undefined);
     const low = withValue.reduce<(typeof withValue)[number] | undefined>((best, point) => (best === undefined || point.value < best.value ? point : best), undefined);
     const rangeText = (word: string, point: TrendPoint & { value: number }, dy: number): string =>
-      `<text class="axis range" x="${T_LEFT - 10}" y="${n(y(point.value) + dy)}" font-size="13" text-anchor="end">${word} ${this.v(point.shown)}</text>`;
+      `<text class="axis range" x="${T_LEFT - TREND.rangeGap}" y="${n(y(point.value) + dy)}" font-size="13" text-anchor="end">${word} ${this.v(point.shown)}</text>`;
     if (high !== undefined && low !== undefined) {
       if (high.value === low.value) parts.push(rangeText("all", high, 4));
       else {
