@@ -48,13 +48,41 @@ export const timeOf = ({ adapters }: Pick<CrewServices, "adapters">): string => 
 /** The messages of the scout and plan of one round. */
 export const nightThread = (runId: string, round: number): string => `night:${runId}:round:${round}`;
 
-/** Waits, unless a stop is asked first. Returns false when the wait was cut short. */
+/** The crew's own waits of one start, so the Sentinel never takes one for a stall. */
+export interface CrewWaits {
+  /** Waits under way now. */
+  active: number;
+  /** When the last wait ended, in ms on the crew's clock. */
+  endedAtMs: number | undefined;
+}
+
+const WAITS = new WeakMap<object, CrewWaits>();
+
+/** The waits of the start that owns this stop control. */
+export function crewWaits(stop: object): CrewWaits {
+  let waits = WAITS.get(stop);
+  if (waits === undefined) {
+    waits = { active: 0, endedAtMs: undefined };
+    WAITS.set(stop, waits);
+  }
+  return waits;
+}
+
+/**
+ * Waits, unless a stop is asked first. Returns false when the wait was cut short. Every wait the crew names in the log
+ * (pacing, an idle round, the scout's retry, the model) goes through here, so the Sentinel knows it is one.
+ */
 export async function pause({ adapters, stop }: Pick<CrewServices, "adapters" | "stop">, ms: number): Promise<boolean> {
   if (stop.drain.aborted) return false;
+  const waits = crewWaits(stop);
+  waits.active += 1;
   try {
     await adapters.clock.sleep(Math.max(0, ms), stop.drain);
   } catch (error) {
     if (!stop.drain.aborted) throw error;
+  } finally {
+    waits.active -= 1;
+    waits.endedAtMs = adapters.clock.now().getTime();
   }
   return !stop.drain.aborted;
 }

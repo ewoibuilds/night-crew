@@ -5,6 +5,8 @@ export const STOP_EXIT_CODES = {
   circuit_open: 3,
   crash_loop: 3,
   fatal: 4,
+  // A job stopped moving. systemd restarts the crew on this code, and the restart resumes from the last checkpoint.
+  stalled: 5,
 } as const;
 
 export type StopReason = keyof typeof STOP_EXIT_CODES;

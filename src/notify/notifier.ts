@@ -30,7 +30,7 @@ const ONCE = Number.POSITIVE_INFINITY;
 const CRITICAL_SEVERITIES = new Set(["BLOCKER", "CRITICAL"]);
 const STOPS_TO_SEND = new Set(["crash_loop", "circuit_open", "fatal", "preflight_failed"]);
 /** Kinds sent once for their key, however long ago the last one was. */
-const SENT_ONCE: ReadonlySet<MessageKind> = new Set<MessageKind>(["crew_stop", "night_start", "main_gate_red", "model_unavailable", "model_reachable"]);
+const SENT_ONCE: ReadonlySet<MessageKind> = new Set<MessageKind>(["crew_stop", "night_start", "main_gate_red", "model_unavailable", "model_reachable", "job_stalled"]);
 
 const isParkReason = (value: string): value is ParkReason => (PARK_REASONS as readonly string[]).includes(value);
 
@@ -236,6 +236,13 @@ export class Notifier {
       const since = text(line.data?.["since"]);
       const content = modelReachableContent(since, text(line.data?.["until"]), Number(line.data?.["minutes"]) || 0);
       return { kind: "model_reachable", key: `model_reachable:${runId}:${since}`, content };
+    }
+    if (line.event === "job.stalled" && line.jobId !== undefined) {
+      // The crew's own words and counts; the step is one of the crew's step names.
+      const step = text(line.data?.["step"]);
+      const about = `${text(line.data?.["rule"])} in ${text(line.data?.["file"])} at ${step}`;
+      const detail = [`no change for ${text(line.data?.["minutes"])} min at ${step}`, "if it does not move, the crew restarts from the last checkpoint"];
+      return { kind: "job_stalled", key: `job_stalled:${line.jobId}:${step}`, content: criticalContent("A job stopped moving.", about, detail) };
     }
     if (line.event === "merges.held_by_crew") {
       const sha = text(line.data?.["sha"]) || "an unknown commit";

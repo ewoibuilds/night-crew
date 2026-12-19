@@ -46,6 +46,7 @@ test("every stop reason has the exit code of the design", () => {
     circuit_open: 3,
     crash_loop: 3,
     fatal: 4,
+    stalled: 5,
   });
 });
 

@@ -66,7 +66,14 @@ service, when Tirion denies a permission in three jobs in a row, or on an error 
 Every wait is cut short by a stop request or the end of the window. The heartbeat, the Sentinel and the kill switch keep
 working while the crew waits. Every `aliveMs` the Sentinel writes `crew.alive` with the round, the active job and its
 state, and the job counts, so a quiet stretch still has lines and a quiet hour still has its own file. All of these live
-in `src/config/limits.ts`:
+in `src/config/limits.ts`.
+
+The Sentinel also watches the active job's last change. When it has not moved for `stepTimeoutMs` plus 10 minutes, it
+writes one critical `job.stalled` line (one Slack message per job and step). At twice that age, the crew stops with
+`stalled`, exit 5, and systemd restarts it from the last checkpoint. The crew's own waits (pacing, an idle round, the
+scout's retry, a model outage) never count: none while one lasts, and the age counts from its end.
+
+The limits:
 
 | Setting | Starting value |
 |---|---|
@@ -151,6 +158,7 @@ list the table.
 | 2 | `preflight_failed`, or another crew is already running |
 | 3 | `circuit_open`, `crash_loop` |
 | 4 | `fatal` |
+| 5 | `stalled` |
 
 ## The real services
 
@@ -212,7 +220,7 @@ ends as `fatal`, with a critical Slack message.
 
 | Route | Messages |
 |---|---|
-| `critical` | A BLOCKER or CRITICAL issue over the limits or not fixed, a job of any severity parked for a critical reason (`conflict`, `orphan_alive`, `permission_denied`, `review_changed_files`, `unexplained`) or quarantined, led by the reason, a broken invariant, a stop for `crash_loop`, `circuit_open`, `fatal` or `preflight_failed` (with its problems, masked), safe mode (not built yet), crew down |
+| `critical` | A BLOCKER or CRITICAL issue over the limits or not fixed, a job of any severity parked for a critical reason (`conflict`, `orphan_alive`, `permission_denied`, `review_changed_files`, `unexplained`) or quarantined, led by the reason, a broken invariant, a job that stopped moving (`job.stalled`, once per job and step), a stop for `crash_loop`, `circuit_open`, `fatal` or `preflight_failed` (with its problems, masked), safe mode (not built yet), crew down |
 | `report` | The hourly summary, the report at every stop (the Morning Report when the window closed, else `Stop report: <reason>`), the probe message, the previews |
 
 When the model cannot be reached, `critical` gets "The model is not reachable" once per outage, with the sign-in fix
@@ -398,6 +406,7 @@ shows the journal.
 | Exit 0: `window_closed`, `operator_stop` | Nothing. A person starts the next night |
 | Exit 2: `preflight_failed`, or the lock is held | Restarts after 30 s, with a longer pause each time, up to 5 minutes |
 | A crash or a kill (a signal) | Restarts the same way, and the crew resumes the night from SQLite |
+| Exit 5: `stalled` | Restarts the same way, and the crew resumes the job from its last checkpoint. Three in a row without a new checkpoint are a crash loop |
 | Exit 3: `circuit_open`, `crash_loop`. Exit 4: `fatal` | Never restarts. The crew wrote its own report |
 | More than 5 starts in an hour, or no Node | The unit stays failed, and `night-crew-down.service` writes the crew-down record |
 

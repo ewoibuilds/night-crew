@@ -113,6 +113,12 @@ export class JobStore {
     return row === undefined ? undefined : toJob(row);
   }
 
+  /** When the job last changed, on the crew's clock: every saved step changes it. */
+  updatedAt(key: string): string | undefined {
+    const row = this.db.prepare("SELECT updated_at FROM jobs WHERE job_key = ?").get(key);
+    return row === undefined ? undefined : String(row["updated_at"]);
+  }
+
   require(key: string): Job {
     const job = this.get(key);
     if (job === undefined) throw new Error(`There is no job ${key}.`);

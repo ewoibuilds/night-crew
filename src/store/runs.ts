@@ -11,7 +11,8 @@ export interface Start {
 }
 
 /** The process died, or stopped itself on an error it could not explain. A stop on request is not a crash. */
-export const wasCrash = ({ endedAt, stopReason }: Start): boolean => endedAt === null || stopReason === "fatal";
+// A stall stop is a restart systemd makes, like a crash, so three in a row without a checkpoint are a crash loop too.
+export const wasCrash = ({ endedAt, stopReason }: Start): boolean => endedAt === null || stopReason === "fatal" || stopReason === "stalled";
 
 function toStart(row: Record<string, SQLOutputValue>): Start {
   return {
