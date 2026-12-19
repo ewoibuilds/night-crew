@@ -11,8 +11,14 @@ import {
   TARGET_MIN_PYTHON,
   type AutonomyTable,
 } from "../../src/config/autonomy.js";
+import { mkdirSync } from "node:fs";
+import { stateFiles } from "../../src/crew.js";
+import { jobKey } from "../../src/domain/job-key.js";
 import { planJobs } from "../../src/domain/plan-jobs.js";
-import type { Job } from "../../src/store/jobs.js";
+import type { IssueFacts, Job } from "../../src/store/jobs.js";
+import { CrewStore } from "../../src/store/store.js";
+import { sha256 } from "../../src/util/hash.js";
+import { TestNight } from "../support/night.js";
 
 const JOB = {
   key: "key",
@@ -142,16 +148,70 @@ test("a denied path still wins over the rule table, and a row never loosens the 
   assert.deepEqual([skipped?.to, skipped?.note], ["SKIPPED", "library changes are skipped by policy"]);
 });
 
-test("a job planned before the rule table keeps its saved mode, and a library diff over 30 lines is pr-only at the merge", () => {
-  const saved = { ...JOB, rule: "python:S3776", file: "arrow/parser.py", changeKind: "library", autonomyMode: "automerge" } as const;
+test("a saved mode never loosens the rule table: the stricter of the saved mode and the table's mode now applies", () => {
+  const saved = { ...JOB, file: "arrow/util.py", changeKind: "library", autonomyMode: "automerge" } as const;
+  const s6546 = { ...saved, rule: "python:S6546" };
+  assert.deepEqual(autonomyOfJob(s6546, AUTONOMY), { kind: "library", mode: "skip" });
+  assert.equal(autonomyReason(s6546, AUTONOMY), "python:S6546 is skipped by policy: its fix needs Python 3.10 syntax, and the target declares Python 3.8");
+  const s1192 = { ...saved, rule: "python:S1192", file: "arrow/locales.py" };
+  assert.deepEqual(autonomyOfJob(s1192, AUTONOMY), { kind: "library", mode: "skip" });
+  assert.equal(autonomyReason(s1192, AUTONOMY), "python:S1192 is skipped by policy: sharing one string across unrelated languages is not a real fix");
+  const s3776 = { ...saved, rule: "python:S3776", file: "arrow/parser.py" };
+  assert.deepEqual(autonomyOfJob(s3776, AUTONOMY), { kind: "library", mode: "pr-only" });
+  assert.equal(autonomyReason(s3776, AUTONOMY), "python:S3776 is pr-only: a cognitive complexity change in the library needs a person's review");
+  assert.deepEqual(autonomyOfJob({ ...s3776, changeKind: null, autonomyMode: null }, AUTONOMY), { kind: "library", mode: "pr-only" });
+});
+
+test("a saved mode stricter than the table stays when the table allows a merge", () => {
+  const held = { ...JOB, rule: "python:S1481", file: "arrow/parser.py", changeKind: "library", autonomyMode: "pr-only" } as const;
+  assert.deepEqual(autonomyOfJob(held, AUTONOMY), { kind: "library", mode: "pr-only" });
+  assert.deepEqual(autonomyOfJob(held, ALL_AUTOMERGE), { kind: "library", mode: "pr-only" });
+  assert.equal(autonomyReason(held, AUTONOMY), "library changes are pr-only");
+});
+
+test("a library diff over 30 lines is pr-only at the merge", () => {
+  const saved = { ...JOB, rule: "python:S1481", file: "arrow/parser.py", changeKind: "library", autonomyMode: "automerge" } as const;
   assert.deepEqual(autonomyOfJob(saved, AUTONOMY), { kind: "library", mode: "automerge" });
-  assert.deepEqual(autonomyOfJob({ ...saved, changeKind: null, autonomyMode: null }, AUTONOMY), { kind: "library", mode: "pr-only" });
   assert.equal(LIBRARY_AUTOMERGE_MAX_LINES, 30);
   assert.deepEqual(autonomyOfJob({ ...saved, diffLines: 30 }, AUTONOMY), { kind: "library", mode: "automerge" });
   assert.deepEqual(autonomyOfJob({ ...saved, diffLines: 31 }, AUTONOMY), { kind: "library", mode: "pr-only" });
   assert.equal(autonomyReason({ ...saved, diffLines: 31 }, AUTONOMY), "a library diff of 31 changed lines is pr-only (the limit for a merge is 30)");
   const tests = { ...saved, file: "tests/test_parser.py", changeKind: "tests", diffLines: 90 } as const;
   assert.deepEqual(autonomyOfJob(tests, AUTONOMY), { kind: "tests", mode: "automerge" }, "only a library diff");
+});
+
+test("a PLANNED python:S6546 job saved automerge is skipped before any Fixer run, with the Planner's words", async (t) => {
+  const night = TestNight.with(t, { 1: {} });
+  const facts: IssueFacts = {
+    issueKey: "AZ-9",
+    rule: "python:S6546",
+    severity: "MINOR",
+    file: "library/module_9.py",
+    line: 1,
+    message: "Use the union type.",
+    fileHash: sha256("original"),
+  };
+  const key = jobKey(facts);
+  mkdirSync(night.folders.state, { recursive: true });
+  const store = CrewStore.open(stateFiles(night.folders.state).database);
+  try {
+    store.transaction(() => {
+      store.jobs.insert(key, facts, "scout", "2026-12-17T00:12:00.000Z");
+      const details = { planNote: "risk 1", changeKind: "library", autonomyMode: "automerge" } as const;
+      store.jobs.apply({ jobKey: key, generation: 1, to: "PLANNED", actor: "planner", reason: "risk 1", at: "2026-12-17T00:12:00.000Z", details });
+    });
+  } finally {
+    store.close();
+  }
+  assert.equal(await night.run(), "window_closed");
+  const note = "python:S6546 is skipped by policy: its fix needs Python 3.10 syntax, and the target declares Python 3.8";
+  const job = night.withStore((saved) => saved.jobs.require(key));
+  assert.deepEqual([job.state, job.planNote, job.autonomyMode], ["SKIPPED", note, "skip"]);
+  assert.deepEqual(night.jobs().find(({ issue }) => issue === "AZ-9"), { issue: "AZ-9", state: "SKIPPED", park: null, attempts: 0 });
+  assert.deepEqual(night.world.calls("fixer").filter(({ subject }) => subject.startsWith("AZ-9 ")), [], "no Fixer run");
+  assert.ok(night.world.calls("fixer").length > 0, "the other job still runs");
+  const skipped = night.events("job.state").find(({ data }) => data?.["issue"] === "AZ-9" && data["state"] === "SKIPPED");
+  assert.deepEqual([skipped?.data?.["from"], skipped?.data?.["note"]], ["PLANNED", note]);
 });
 
 test("the policy comes before risk, so a skipped kind says so even when its risk is over the limit", () => {

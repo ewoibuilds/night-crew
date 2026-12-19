@@ -162,8 +162,10 @@ stricter, the Planner reads it, and a denied path still wins:
 | `python:S3776` (cognitive complexity) in a library file | `pr-only` | A person reviews the change |
 | Any library diff over 30 changed lines, as the guards count them | `pr-only` at the merge decision | The pull request opens, then the job is held for a person |
 
-A job keeps the mode the Planner saved, so a table changed later does not change it. Only the diff size applies to
-every job, at the merge decision.
+A job runs with the stricter of the mode the Planner saved and the mode the tables give it now, so a table changed
+later never loosens a planned job, and a saved mode stricter than the table stays. A planned job whose mode is now
+`skip` is skipped before any Fixer run, with the Planner's words. Only the diff size applies to every job, at the merge
+decision.
 
 | Exit code | Stop reasons |
 |---|---|

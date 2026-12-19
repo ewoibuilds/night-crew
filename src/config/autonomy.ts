@@ -134,21 +134,27 @@ interface SavedAutonomy extends JobPath {
 const overLibraryLimit = ({ kind, mode }: { readonly kind: ChangeKind; readonly mode: AutonomyMode }, diffLines: number | null): boolean =>
   kind === "library" && mode === "automerge" && diffLines !== null && diffLines > LIBRARY_AUTOMERGE_MAX_LINES;
 
+/** The saved kind, and the stricter of the saved mode and the mode the Planner would give the job now. */
+function savedAutonomy(job: SavedAutonomy, table: AutonomyTable): { readonly kind: ChangeKind; readonly mode: AutonomyMode; readonly planned: ReturnType<typeof plannedAutonomy> } {
+  const planned = plannedAutonomy(job, table);
+  const mode = job.autonomyMode === null ? planned.mode : stricterMode(job.autonomyMode, planned.mode);
+  return { kind: job.changeKind ?? planned.kind, mode, planned };
+}
+
 /**
- * The kind and mode of a job at the merge decision: the ones the Planner saved, so a job keeps its mode when the table
- * changes later. A job planned before they were saved gets them as the Planner would now. A library diff over
+ * The kind and mode of a job: the stricter of the mode the Planner saved and the mode it would give the job now, so a
+ * table changed later never loosens a planned job, and a saved mode stricter than the table stays. A library diff over
  * `LIBRARY_AUTOMERGE_MAX_LINES` changed lines is `pr-only` whatever was saved.
  */
 export function autonomyOfJob(job: SavedAutonomy, table: AutonomyTable): { readonly kind: ChangeKind; readonly mode: AutonomyMode } {
-  const planned = plannedAutonomy(job, table);
-  const saved = { kind: job.changeKind ?? planned.kind, mode: job.autonomyMode ?? planned.mode };
+  const { kind, mode } = savedAutonomy(job, table);
+  const saved = { kind, mode };
   return overLibraryLimit(saved, job.diffLines) ? { ...saved, mode: "pr-only" } : saved;
 }
 
 /** The crew's words for why a job is not `automerge`: the diff size, a rule row, or else its kind. */
 export function autonomyReason(job: SavedAutonomy, table: AutonomyTable): string {
-  const planned = plannedAutonomy(job, table);
-  const saved = { kind: job.changeKind ?? planned.kind, mode: job.autonomyMode ?? planned.mode };
+  const { planned, ...saved } = savedAutonomy(job, table);
   if (overLibraryLimit(saved, job.diffLines)) {
     return `a library diff of ${job.diffLines ?? 0} changed lines is pr-only (the limit for a merge is ${LIBRARY_AUTOMERGE_MAX_LINES})`;
   }

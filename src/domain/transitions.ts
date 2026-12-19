@@ -5,7 +5,8 @@ const STOPPED = ["PARKED", "QUARANTINED"] as const;
 /** Every allowed move. Anything that is not listed here is UNKNOWN and is refused. */
 export const TRANSITIONS: Readonly<Record<JobState, readonly JobState[]>> = {
   DISCOVERED: ["PLANNED", "SKIPPED", "SUPERSEDED"],
-  PLANNED: ["LEASED", "SUPERSEDED", "PARKED"],
+  // SKIPPED when the job's mode is now `skip`: the table changed after it was planned, and no Fixer run is spent on it.
+  PLANNED: ["LEASED", "SKIPPED", "SUPERSEDED", "PARKED"],
   SKIPPED: [],
   LEASED: ["LEASED", "WORKTREE_READY", "SUPERSEDED", ...STOPPED],
   WORKTREE_READY: ["LEASED", "FIXING", "SUPERSEDED", ...STOPPED],

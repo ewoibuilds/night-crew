@@ -6,7 +6,9 @@ import {
 } from "@future-agi/omega-core";
 import { NoAnswerError } from "../adapters/ask.js";
 import { countOpenIssues } from "../agents/scout.js";
+import { autonomyOfJob, autonomyReason } from "../config/autonomy.js";
 import { isActive, type ParkReason } from "../domain/states.js";
+import { passed } from "../domain/step-result.js";
 import { FatalError } from "../domain/stop-reasons.js";
 import type { Job } from "../store/jobs.js";
 import { safePath } from "../util/safe-path.js";
@@ -15,6 +17,7 @@ import { modelIsOut, waitForModel } from "./model-outage.js";
 import { scoutAndPlan } from "./night-steps.js";
 import { endRound, isoTime, LIMIT_NAMES, nowMs, paceWait, roundNow, usedUpLimits, windowEnd, windowNote } from "./rounds.js";
 import { createRole, createRuntime, silentTrace } from "./runtime.js";
+import { saveUpdate } from "./save-step.js";
 import { pause, type CrewServices } from "./services.js";
 import { tidyWorktrees } from "./tidy-worktrees.js";
 
@@ -23,6 +26,18 @@ const UNANSWERED: ReadonlySet<ParkReason | null> = new Set<ParkReason | null>(["
 function nextJob({ store }: CrewServices): Job | undefined {
   const jobs = store.jobs.all();
   return jobs.find(({ state }) => isActive(state)) ?? jobs.find(({ state }) => state === "PLANNED");
+}
+
+/**
+ * Skips a PLANNED job whose mode is now `skip`, because the table changed after the Planner saved it, with the words the
+ * Planner uses for a skip. No Fixer run is spent on it. Returns whether the job was skipped.
+ */
+async function skipByPolicy(services: CrewServices, job: Job): Promise<boolean> {
+  if (job.state !== "PLANNED" || autonomyOfJob(job, services.autonomy).mode !== "skip") return false;
+  const note = autonomyReason(job, services.autonomy);
+  const result = passed(note, { details: { planNote: note, autonomyMode: "skip" } });
+  await saveUpdate(services, { job, actor: "planner", result, to: "SKIPPED" });
+  return true;
 }
 
 /** Jobs in a row that ended a way the night counts. Any other end of a job starts a count again. */
@@ -147,6 +162,7 @@ async function workInRounds(services: CrewServices): Promise<void> {
       await endRound(services, round);
       continue;
     }
+    if (await skipByPolicy(services, job)) continue;
     const wait = job.state === "PLANNED" ? paceWait(services) : undefined;
     if (wait !== undefined) {
       const data = { round: round.number, limit: wait.limit, blocked: wait.blocked.join(","), until: isoTime(wait.until) };
