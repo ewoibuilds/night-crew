@@ -22,6 +22,7 @@ import {
 } from "./night-story.js";
 import { list, oneLine, plain, type ValueText } from "./plain.js";
 import { TokensAndValue, type SpendFacts } from "./tokens-and-value.js";
+import { ChartFacts, type NightCharts } from "./night-charts.js";
 
 export { CONTINUED_RUN, NEW_RUN } from "./night-story.js";
 
@@ -200,6 +201,7 @@ class Report {
       cost: tokens.cost(),
       costPerFix: tokens.costPerMergedFix(),
       spend: tokens.spend(),
+      charts: new ChartFacts(this.events, this.story, this.links).all(this.v),
       glance: [
         { label: "SonarQube open before", value: open("before") },
         { label: "SonarQube open after", value: open("after") },
@@ -384,6 +386,8 @@ export interface ReportFacts {
   readonly costPerFix: string;
   /** The night's tokens and estimate as numbers, with how many runs reported them. */
   readonly spend: SpendFacts;
+  /** Lanes, outcomes, the rule scorecard, suggestions and the flags of the decision panel. */
+  readonly charts: NightCharts;
   /** Critical items that lead the Needs-you list. */
   readonly urgent?: number;
   /** Label and value. More figures can be added here without changing the message. */

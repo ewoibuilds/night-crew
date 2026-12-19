@@ -4,6 +4,7 @@ import { buildBlocks, MAX_ATTACHMENT_BLOCKS, MAX_BLOCKS, MAX_FIELD_CHARS, MAX_FI
 import { criticalContent, probeContent, reportContent, summaryContent, type ProbeCheck, type SummaryFacts } from "../../src/notify/messages.js";
 import type { MessageKind } from "../../src/notify/routes.js";
 import type { ReportFacts } from "../../src/report/morning-report.js";
+import { EMPTY_CHARTS } from "../../src/report/night-charts.js";
 import { createMask } from "../../src/runlog/mask.js";
 import { blocksOf, type Block, type Received } from "../fakes/slack-server.js";
 
@@ -106,6 +107,7 @@ function longReport(parked: number): ReportFacts {
     timeline: [],
     cost: "not reported",
     costPerFix: "not recorded",
+    charts: EMPTY_CHARTS,
     spend: { tokens: 0, runs: 0, runsWithoutTokens: 0, usdMicros: 0, runsWithUsd: 0, merged: 0 },
     glance: [{ label: "Issues fixed", value: "30" }],
     sections: [

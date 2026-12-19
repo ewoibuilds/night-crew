@@ -1,4 +1,5 @@
 import type { ReportFacts } from "../report/morning-report.js";
+import { EMPTY_CHARTS } from "../report/night-charts.js";
 import type { Mask } from "../runlog/mask.js";
 import type { Clock } from "../util/clock.js";
 import { buildBlocks, type SlackContent } from "./blocks.js";
@@ -40,6 +41,7 @@ const SAMPLE_REPORT: ReportFacts = {
   timeline: [],
   cost: "$1.20 at API prices",
   costPerFix: "$0.40 at API prices",
+  charts: EMPTY_CHARTS,
   spend: { tokens: 120_000, runs: 8, runsWithoutTokens: 0, usdMicros: 1_200_000, runsWithUsd: 8, merged: 3 },
   glance: [
     { label: "SonarQube open before", value: "42" },
