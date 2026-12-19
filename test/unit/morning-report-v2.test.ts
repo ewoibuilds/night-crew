@@ -326,3 +326,20 @@ test("the night page: a dated title, short tiles, an HTML legend, a scrolling st
   assert.ok(shown >= 1 && shown < 6, `close labels are skipped (${shown} shown)`);
   assert.equal([...crowded.matchAll(/<title>[^<]*merged: PR \d+<\/title>/gu)].length, 6, "every merge keeps its title");
 });
+
+test("the Breaker's sign-off counts only behaviour checks that ran, and claims none when every one was not run", () => {
+  const breaks = (verdicts: readonly (string | undefined)[]): LogLine[] => [
+    line("00:00", "crew.start", "new run"),
+    ...verdicts.map((behaviour, index) =>
+      line("00:10", "step.done", "break: passed", { step: "break", ...(behaviour === undefined ? {} : { behaviour }) }, `J${index}`),
+    ),
+    line("01:00", "crew.stop", "window_closed"),
+  ];
+  const breakerOf = (verdicts: readonly (string | undefined)[]): string[] =>
+    reportFacts(breaks(verdicts), "UTC").signOffs.filter((text) => text.startsWith("Breaker:"));
+  assert.deepEqual(breakerOf(["not_run", "not_run", "not_run"]), ["Breaker: no behaviour check ran for 3 candidates, and the report claims none."]);
+  assert.deepEqual(breakerOf(["not_run", undefined]), ["Breaker: no behaviour check ran for 2 candidates, and the report claims none."]);
+  assert.deepEqual(breakerOf(["held", "not_run", "not_covered"]), ["Breaker: ran the same inputs through the old and the new code for 2 candidates."]);
+  assert.deepEqual(breakerOf([]), [], "no break step, no Breaker line");
+  assert.match(buildReport(breaks(["not_run"]), "UTC"), /\n- Breaker: no behaviour check ran for 1 candidate, and the report claims none\.\n/u);
+});

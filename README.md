@@ -62,7 +62,8 @@ is expected.
 
 1. The **Scout** reads the open issues, and the **Planner** ranks them by safety and picks this round's jobs.
 2. For each job, the **Fixer** gets its own worktree and a narrow brief.
-3. The **Verifier** runs the guards and the tests, and the **Breaker** compares behaviour. The candidate is then pushed
+3. The **Verifier** runs the guards and the tests. The **Breaker** records that no behaviour proof was run and never
+   claims one; comparing the old and the new code on the same inputs is a planned check. The candidate is then pushed
    to a branch of its own, the fork's workflow analyses it, the Verifier reads the quality gate for that exact commit,
    and the **Reviewer** can veto.
 4. When candidate 1 fails a check or the Reviewer refuses it, and the night's Fixer runs allow one more, candidate 2
@@ -473,7 +474,8 @@ resolved, is the home folder or holds it, holds `~/.config/night-crew`, or lies 
 night as `fatal`.
 
 **The Breaker.** Until it is built, it says that it did not run. A pull request without a behaviour proof shows it as a
-warning row in its decision card.
+warning row in its decision card, and the Morning Report's sign-off says that no behaviour check ran and that the
+report claims none. Comparing the old and the new code on the same inputs is a planned check.
 
 **The decision card.** Each pull request is titled `fix(sonar): <rule> in <file>`, for example
 `fix(sonar): python:S1192 in arrow/locales.py`, in at most 72 characters (a long path is shortened from the left with

@@ -843,8 +843,11 @@ export class NightStory {
       const verdict = refused === 0 ? "refused none" : `refused ${plural(refused, "fix", "fixes")} and stands by ${refused === 1 ? "it" : "all of them"}`;
       lines.push(`Reviewer (Tirion, read-only): reviewed ${plural(reviews.length, "candidate")}, ${verdict}.`);
     }
-    const breaks = this.stepLines("break").length;
-    if (breaks > 0) lines.push(`Breaker: ran the same inputs through the old and the new code for ${plural(breaks, "candidate")}.`);
+    // Only a verdict other than not_run means a behaviour check ran. A break step without one claims nothing.
+    const breaks = this.stepLines("break");
+    const ran = breaks.filter(({ data }) => typeof data?.["behaviour"] === "string" && data["behaviour"] !== "not_run").length;
+    if (ran > 0) lines.push(`Breaker: ran the same inputs through the old and the new code for ${plural(ran, "candidate")}.`);
+    else if (breaks.length > 0) lines.push(`Breaker: no behaviour check ran for ${plural(breaks.length, "candidate")}, and the report claims none.`);
     const commits = new Set(this.stepLines("gate").flatMap(({ data }) => (typeof data?.["sha"] === "string" ? [data["sha"]] : [])));
     if (commits.size > 0) lines.push(`Verifier: read the SonarQube gate on ${plural(commits.size, "exact commit")}.`);
     const { prs, held } = this.counts();
