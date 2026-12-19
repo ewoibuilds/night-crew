@@ -1,4 +1,4 @@
-import { chip, pageShell, type Level } from "./html.js";
+import { chip, pageShell, tableCard, type Level } from "./html.js";
 import { localDate, localTime } from "./local-time.js";
 import type { ReportFacts } from "./morning-report.js";
 import { NOT_RECORDED, type TimelinePoint } from "./night-story.js";
@@ -150,7 +150,7 @@ class Page extends NightPanels {
       ];
       return `<tr>${cells.map((cell) => `<td>${cell}</td>`).join("")}</tr>`;
     });
-    return `<div class="scroll"><table><thead><tr>${head}</tr></thead><tbody>${rows.join("")}</tbody></table></div>`;
+    return tableCard(`<table><thead><tr>${head}</tr></thead><tbody>${rows.join("")}</tbody></table>`, 880);
   }
 
   private signOffs(): string {

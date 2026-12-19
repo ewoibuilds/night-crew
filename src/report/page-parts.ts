@@ -1,6 +1,6 @@
 import { isAllowedLink, type LinkSettings } from "../domain/links.js";
 import type { Mask } from "../runlog/mask.js";
-import { escapeHtml } from "./html.js";
+import { escapeHtml, shortId } from "./html.js";
 import { localTime } from "./local-time.js";
 import type { ReportFacts, ReportList } from "./morning-report.js";
 import { NOT_RECORDED, type ReportLink } from "./night-story.js";
@@ -55,6 +55,11 @@ export class PageParts {
     if (!isAllowedLink(url, this.options.links) || this.options.mask(url) !== url) return "";
     const hover = title === undefined ? "" : ` title="${this.v(title)}"`;
     return `<a href="${escapeHtml(url)}" rel="noopener noreferrer"${hover}>${this.v(label)}</a>`;
+  }
+
+  /** A run id on one line: the short id shown, the full one in the title. */
+  protected runIdCode(id: string): string {
+    return `<code class="id" title="${this.v(id)}">${this.v(shortId(id))}</code>`;
   }
 
   protected notRecorded(): string {

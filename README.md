@@ -129,11 +129,11 @@ suggestion (warning). Each card has a level chip with an icon and a word, what h
 there is one. A night with nothing to decide shows one card: "Nothing needs you. Go get coffee." Below it come the
 charts, each with a "Show the numbers" table and a tooltip on every mark: **Agent lanes** (one row per role, each job a
 span, a thin line where one role hands a job to the next, restarts and outages across all rows), **How the jobs ended**
-(one stacked bar), **Why jobs were parked** (bars by reason), the **Rule scorecard** (jobs, merges, parks, Reviewer
-refusals, gate fails and a success bar per rule) and **SonarQube before and after**. **Switches** shows the crew
+(one stacked bar), **Why jobs were parked** (bars by reason), the **Rule scorecard** (jobs tried, jobs skipped, merges,
+parks, Reviewer refusals, gate fails, a success bar and the rule's mode now) and **SonarQube before and after**. **Switches** shows the crew
 (running, stopped, or `state/STOP` present), the merge switch (`state/HOLD_MERGES`, and whether the crew turned it on
 after a red gate on main), the schedule (read on the host with `systemctl --user is-enabled night-crew.timer`, so the
-page does not say) and each rule's mode, each with the command a person runs. The page runs none of them: it has no
+page does not say) and the mode of each kind of change, each with the command a person runs. The page runs none of them: it has no
 form and no button. The crew writes a `switches.read` line at every start and whenever it finds `state/STOP` or
 `state/HOLD_MERGES` came or went, so the page reads the switches from the log.
 
@@ -142,12 +142,19 @@ more parked jobs of one rule in one file suggest pr-only for that rule there. Tw
 person reads the next fix of that rule. Three or more jobs of a rule, all merged with no refusal and no gate fail, say
 the rule works well and its mode can stay.
 
+Success counts only jobs that were tried: a job with at least one Fixer attempt. A job skipped by policy or by the
+limits, or superseded before a Fixer run, is in the Skipped column and is not a failure; a rule with no tried job reads
+"skipped by policy" or "not tried" instead of 0%. Three or more failed candidates in a row with the same exit code make
+a serious flag ("check the model sign-in before tonight") and a rough night.
+
 The **crew dashboard**, `runs/index.html`, covers every run under `runs/`: dry runs (the `runs/dry-run` folder and any
 kept copy such as `runs/dry-run.1`) and runs shorter than two hours included, each with a chip that says which. It
-opens with the latest night's sentence, its flags and its switches, then totals across nights (nights run, fixes
-merged, issues removed, merge success, cost per merged fix, critical lines), four small trend charts (SonarQube open
-issues at the start, merged, parked, cost per merged fix), the history grouped by day with a status chip and links to
-each night's page and Markdown report, and the rule scorecard summed over nights beside the mode the rule table gives
+opens with the latest night's sentence and its flags, then totals across nights (nights run, fixes merged, issues
+removed, merge success over tried jobs, cost per merged fix, critical lines), four small trend charts labelled with each
+night's local start (SonarQube open issues at the start, merged, parked, cost per merged fix; dry runs left out), the
+history grouped by the local day each run started, newest first, with a status chip, the short run id and links to
+each night's page and Markdown report, the latest switches (the rule table folded under "Rule modes"), and the rule
+scorecard summed over nights beside the mode the rule table gives
 each rule now, so a person sees where the table and the evidence differ. Each log is checked with the same hash chain
 check as `verify-log`; a night whose log does not verify is listed with a red "log does not verify" chip and no
 figures. The Reporter rewrites the crew dashboard after every Morning Report; if that fails, the crew logs a warning

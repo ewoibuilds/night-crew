@@ -1,5 +1,5 @@
-import { chip, numbersTable, OTHER, switchChip } from "./html.js";
-import type { Flag, LaneRole, LaneSpan } from "./night-charts.js";
+import { chip, numbersTable, OTHER, switchChip, tableCard } from "./html.js";
+import { notTriedWords, type Flag, type LaneRole, type LaneSpan, type RuleScore } from "./night-charts.js";
 import { duration, NOT_RECORDED } from "./night-story.js";
 import { barPath, LABEL, n, PageParts, W } from "./page-parts.js";
 import { ruleWords } from "./rule-words.js";
@@ -163,25 +163,24 @@ export class NightPanels extends PageParts {
 
   /** One row per rule, with an inline success bar and the night's suggestion. */
   scorecard(): string {
-    const { ruleScores, suggestions } = this.facts.charts;
+    const { ruleScores, suggestions, switches } = this.facts.charts;
     const title = "Rule scorecard";
     if (ruleScores.length === 0) return this.section(title, `<p class="muted">No rule was worked on.</p>`);
-    const head = ["Rule", "Jobs", "Merged", "Parked", "Refusals", "Gate fails", "Success", "Suggestion"];
-    const numeric = new Set([1, 2, 3, 4, 5]);
+    const head = ["Rule", "Jobs", "Skipped", "Merged", "Parked", "Refusals", "Gate fails", "Success", "Mode now", "Suggestion"];
+    const numeric = new Set([1, 2, 3, 4, 5, 6]);
     const rows = ruleScores.map((score) => {
       const advice = suggestions.filter(({ rule }) => rule === score.rule).map(({ advice: words }) => this.v(words));
-      const success =
-        score.successRate === undefined
-          ? this.notRecorded()
-          : `<span class="meter" aria-hidden="true"><span style="width:${Math.round(score.successRate * 100)}%"></span></span>${percent(score.successRate)}`;
+      const modes = [...new Set(switches.rules.filter(({ rule }) => rule === score.rule).map(({ mode }) => mode))].sort();
       const cells = [
         `${this.v(score.words)}${score.words === score.rule ? "" : ` <span class="muted small">${this.v(score.rule)}</span>`}`,
         String(score.jobs),
+        String(score.skipped),
         String(score.merged),
         String(score.parked),
         String(score.refusals),
         String(score.gateFails),
-        success,
+        this.success(score),
+        modes.length === 0 ? this.notRecorded() : modes.map((mode) => switchChip(mode === "automerge", mode)).join(" "),
         advice.length === 0 ? `<span class="muted">none</span>` : advice.join("; "),
       ];
       return `<tr>${cells.map((cell, index) => `<td${numeric.has(index) ? ' class="num"' : ""}>${cell}</td>`).join("")}</tr>`;
@@ -189,8 +188,14 @@ export class NightPanels extends PageParts {
     const header = head.map((name, index) => `<th scope="col"${numeric.has(index) ? ' class="num"' : ""}>${name}</th>`).join("");
     return this.section(
       title,
-      `<div class="scroll"><table><thead><tr>${header}</tr></thead><tbody>${rows.join("")}</tbody></table></div><p class="caption">A suggestion is never applied: the table in src/config/autonomy.ts decides.</p>`,
+      `${tableCard(`<table><thead><tr>${header}</tr></thead><tbody>${rows.join("")}</tbody></table>`, 960)}<p class="caption">Jobs counts the jobs with at least one Fixer attempt; Success is merged over those. Skipped holds the rest: skipped by policy or the limits, or superseded, never a failure. A suggestion is never applied: the table in src/config/autonomy.ts decides.</p>`,
     );
+  }
+
+  /** Merged over tried jobs with a bar, or why there is no rate. */
+  protected success(score: RuleScore): string {
+    if (score.successRate === undefined) return `<span class="muted">${score.jobs === 0 ? notTriedWords(score) : NOT_RECORDED}</span>`;
+    return `<span class="meter" aria-hidden="true"><span style="width:${Math.round(score.successRate * 100)}%"></span></span>${percent(score.successRate)}`;
   }
 
   /** The open issue count before and after, and the change, large. */
@@ -214,8 +219,12 @@ export class NightPanels extends PageParts {
     return `<div class="card flag"><div class="label muted small">${name}</div><div>${shown}</div><div class="why">${this.v(state.why)}</div><div class="small">To change it: <code>${this.v(state.command)}</code></div></div>`;
   }
 
-  /** The switches as the log last read them, with the commands a person runs. Text only: nothing here changes anything. */
-  switches(): string {
+  /**
+   * The switches as the log last read them, with the commands a person runs. Text only: nothing here changes anything.
+   * The night page shows the kinds of change only (its scorecard has each rule's mode); the crew dashboard adds the
+   * rule table, folded under "Rule modes".
+   */
+  switches(ruleTable: "none" | "folded" = "none"): string {
     const { crew, merges, schedule, kinds, rules } = this.facts.charts.switches;
     const scheduleCard = [
       `<div class="card flag"><div class="label muted small">Schedule</div>`,
@@ -229,14 +238,14 @@ export class NightPanels extends PageParts {
       return `<tr><td>${name}</td><td>${this.v(scope)}</td><td>${switchChip(mode === "automerge", mode)}</td><td>${suggestion === undefined ? `<span class="muted">none</span>` : this.v(suggestion)}</td></tr>`;
     });
     const table =
-      ruleRows.length === 0
+      ruleTable === "none" || ruleRows.length === 0
         ? ""
-        : `<div class="scroll"><table><thead><tr><th scope="col">Rule</th><th scope="col">Where</th><th scope="col">Mode</th><th scope="col">Tonight's suggestion</th></tr></thead><tbody>${ruleRows.join("")}</tbody></table></div>`;
+        : `<details><summary>Rule modes</summary>${tableCard(`<table><thead><tr><th scope="col">Rule</th><th scope="col">Where</th><th scope="col">Mode</th><th scope="col">Latest night's suggestion</th></tr></thead><tbody>${ruleRows.join("")}</tbody></table>`, 560)}</details>`;
     return this.section(
       "Switches",
       [
         `<div class="cards">${this.switchCard("Crew", crew)}${this.switchCard("Merges", merges)}${scheduleCard}</div>`,
-        `<h3>Rules</h3><div class="chips">${kindChips}</div>${table}`,
+        `<h3>Rules by kind of change</h3><div class="chips">${kindChips}</div>${table}`,
         `<p class="caption">This page changes nothing. A person runs a command above from the crew's folder; rule modes change only by pull request (${this.v("src/config/autonomy.ts")}).</p>`,
       ].join(""),
     );

@@ -11,7 +11,7 @@ import { SWITCH_COMMANDS } from "../../src/report/switches.js";
 import { createMask } from "../../src/runlog/mask.js";
 import type { EventFacts } from "../../src/runlog/journal.js";
 import type { LogLine } from "../../src/runlog/chain.js";
-import { cleanNight, NightLog, restartNight, roughNight, S1481 } from "../support/night-logs.js";
+import { cleanNight, NightLog, restartNight, roughNight, S1481, signInNight } from "../support/night-logs.js";
 
 const LINKS = { githubRepo: "owner/fork", sonarProject: "owner_fork" };
 const charts = (lines: readonly LogLine[]) => reportFacts(lines, "UTC", { links: LINKS }).charts;
@@ -54,7 +54,20 @@ test("outcomes count how each job ended, and parks by reason, most first", () =>
 test("the rule scorecard counts jobs, attempts, passes, merges, parks, refusals and gate fails per rule", () => {
   const scores = charts(roughNight()).ruleScores;
   const byRule = new Map(scores.map((score) => [score.rule, score]));
-  assert.deepEqual(byRule.get("python:S125"), { rule: "python:S125", words: "commented-out code", jobs: 2, attempts: 2, passed: 0, merged: 0, parked: 2, refusals: 0, gateFails: 0, successRate: 0 });
+  assert.deepEqual(byRule.get("python:S125"), {
+    rule: "python:S125",
+    words: "commented-out code",
+    jobs: 2,
+    skipped: 0,
+    skippedByPolicy: 0,
+    attempts: 2,
+    passed: 0,
+    merged: 0,
+    parked: 2,
+    refusals: 0,
+    gateFails: 0,
+    successRate: 0,
+  });
   assert.equal(byRule.get("python:S3776")?.refusals, 2);
   assert.deepEqual(byRule.get("python:S1481") && { jobs: byRule.get("python:S1481")?.jobs, merged: byRule.get("python:S1481")?.merged, rate: byRule.get("python:S1481")?.successRate }, { jobs: 2, merged: 1, rate: 0.5 });
   assert.equal(charts(cleanNight()).ruleScores[0]?.successRate, 1);
@@ -151,8 +164,8 @@ test("switches: read from the log, each with the command a person runs, and the 
   assert.ok(clean.includes("<code>systemctl --user is-enabled night-crew.timer</code>") && clean.includes("this page does not say"));
   assert.match(clean, /Schedule<\/div><div><span class="chip"><span class="icon" aria-hidden="true">\?<\/span>read on the host/u, "neither on nor off");
   assert.match(clean, /library: automerge.*other: pr-only/su);
-  assert.match(clean, /a function too complex to follow.*<td>1 file tonight<\/td><td><span class="chip off">.*pr-only<\/span><\/td><td>suggest a person reads the next python:S3776 fix<\/td>/su);
-  assert.ok(clean.includes("in arrow/locales.py"), "a table row with no job tonight is listed too");
+  assert.ok(!clean.includes("<table"), "the family chips stay; the rule modes are in the scorecard");
+  assert.match(sectionOf(page(lines), "Rule scorecard"), /a function too complex to follow.*?<span class="chip off">.*?pr-only<\/span><\/td><td>suggest a person reads the next python:S3776 fix<\/td>/su);
 
   const held = [...lines];
   const read = { ...(lines[0] as LogLine), event: "switches.read", result: "", data: { when: "changed", stop_present: true, hold_present: true } };
@@ -163,6 +176,83 @@ test("switches: read from the log, each with the command a person runs, and the 
   assert.match(switched, /merges off.*turned off by the crew after main&#39;s SonarQube gate read red.*<code>rm state\/HOLD_MERGES<\/code>/su);
   for (const html of [page(lines), page(held)]) assert.ok(!/<(form|button|input|select|textarea|script)\b/iu.test(html), "read-only");
   assert.equal(SWITCH_COMMANDS.stopCrew, "touch state/STOP");
+});
+
+/** One merged job of python:S1481, two left before a Fixer attempt; python:S125 only skipped by policy; python:S3776 only superseded. */
+function skippedNight(): LogLine[] {
+  const night = new NightLog("run-skips", "2026-12-18T21:00:00.000Z");
+  night.add(0, "supervisor", "crew.start", "new run");
+  night.job(10, "M", S1481("arrow/m.py"), { kind: "merged", pr: 5 });
+  const untried = (minutes: number, job: string, where: { rule: string; file: string }, state: string): void => {
+    night.state(minutes, "scout", job, where, "DISCOVERED");
+    night.state(minutes + 1, "planner", job, where, "PLANNED");
+    night.state(minutes + 2, "supervisor", job, where, state, { note: "by policy" });
+  };
+  untried(50, "S1", S1481("arrow/s1.py"), "SKIPPED");
+  untried(55, "S2", S1481("arrow/s2.py"), "SUPERSEDED");
+  untried(60, "P1", { rule: "python:S125", file: "arrow/p1.py" }, "SKIPPED");
+  untried(65, "P2", { rule: "python:S125", file: "arrow/p2.py" }, "SKIPPED");
+  untried(70, "C1", { rule: "python:S3776", file: "arrow/c1.py" }, "SUPERSEDED");
+  night.add(480, "supervisor", "crew.stop", "window_closed");
+  return night.lines;
+}
+
+test("success counts only tried jobs: a skip or a supersede before a Fixer attempt is in Skipped, never a failure", () => {
+  const byRule = new Map(charts(skippedNight()).ruleScores.map((score) => [score.rule, score]));
+  const pick = (rule: string) => {
+    const score = byRule.get(rule);
+    return score && { jobs: score.jobs, skipped: score.skipped, skippedByPolicy: score.skippedByPolicy, merged: score.merged, successRate: score.successRate };
+  };
+  assert.deepEqual(pick("python:S1481"), { jobs: 1, skipped: 2, skippedByPolicy: 1, merged: 1, successRate: 1 });
+  assert.deepEqual(pick("python:S125"), { jobs: 0, skipped: 2, skippedByPolicy: 2, merged: 0, successRate: undefined });
+  assert.deepEqual(pick("python:S3776"), { jobs: 0, skipped: 1, skippedByPolicy: 0, merged: 0, successRate: undefined });
+  const card = sectionOf(page(skippedNight()), "Rule scorecard");
+  assert.match(card, /<th scope="col">Rule<\/th><th scope="col" class="num">Jobs<\/th><th scope="col" class="num">Skipped<\/th><th scope="col" class="num">Merged<\/th>.*<th scope="col">Success<\/th><th scope="col">Mode now<\/th>/su);
+  assert.match(card, /an unused local variable.*?<td class="num">1<\/td><td class="num">2<\/td><td class="num">1<\/td>.*?100%/su);
+  assert.match(card, /commented-out code.*?<td class="num">0<\/td><td class="num">2<\/td>.*?<span class="muted">skipped by policy<\/span>/su);
+  assert.match(card, /a function too complex to follow.*?<span class="muted">not tried<\/span>/su);
+  assert.ok(!/>0%</u.test(card), "no rule with no tried job reads 0%");
+});
+
+test("three same-reason failures in a row: a serious flag, a rough tone and a headline that says so", () => {
+  const night = signInNight();
+  night.add(240, "supervisor", "crew.stop", "window_closed");
+  const facts = reportFacts(night.lines, "UTC", { links: LINKS });
+  assert.equal(facts.tone, "rough");
+  assert.equal(
+    facts.headline,
+    "Rough night: the crew fixed 3 SonarQube issues and merged 3 pull requests, 0 jobs were parked, 3 candidates in a row ended with exit code 1, and nothing needs you urgently.",
+  );
+  assert.deepEqual(facts.charts.flags, [
+    {
+      level: "serious",
+      title: "Candidates failed in a row with the same exit code",
+      why: "3 candidates in a row ended with exit code 1: 3 candidates in a row ended with exit code 1 between 22:42 and 22:54 UTC",
+      suggestion: "check the model sign-in before tonight",
+    },
+  ]);
+  const decide = sectionOf(page(night.lines), "Decide this morning");
+  assert.match(decide, /<span class="chip serious">.*Candidates failed in a row with the same exit code.*check the model sign-in before tonight/su);
+  assert.ok(!decide.includes("Go get coffee"));
+
+  const two = signInNight(2);
+  two.add(240, "supervisor", "crew.stop", "window_closed");
+  const calm = reportFacts(two.lines, "UTC", { links: LINKS });
+  assert.equal(calm.tone, "clean", "two failures are no streak");
+  assert.match(calm.headline, /^Quiet night, nobody woken: /u);
+  assert.equal(calm.charts.flags[0]?.level, "good");
+});
+
+test("one rules table on the night page, and every wide table in a card that scrolls sideways", () => {
+  const html = page(roughNight());
+  const ruleTables = [...html.matchAll(/<table><thead><tr><th scope="col">Rule<\/th>/gu)];
+  assert.equal(ruleTables.length, 1, "the scorecard only");
+  assert.ok(sectionOf(html, "Rule scorecard").includes("Mode now"));
+  assert.equal([...html.matchAll(/<table>/gu)].length, [...html.matchAll(/<div class="scroll tablecard[^"]*"><table>/gu)].length, "every table sits in a card");
+  assert.match(html, /<div class="scroll tablecard w960"><table><thead><tr><th scope="col">Rule<\/th>/u, "the scorecard keeps a minimum width");
+  assert.match(html, /\.tablecard\{overflow-x:auto;/u);
+  assert.match(html, /\.tablecard th:first-child,\.tablecard td:first-child\{position:sticky;left:0;/u, "the first column stays in view");
+  assert.match(html, /th\{[^}]*white-space:nowrap/u, "no column header is cut or wrapped");
 });
 
 test("a crafted rule, file or job key is escaped in every chart, tooltip and table", () => {

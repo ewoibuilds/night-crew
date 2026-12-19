@@ -6,8 +6,8 @@ import type { Mask } from "../runlog/mask.js";
 import { verifyLog } from "../runlog/verify.js";
 import { writeFileAtomic } from "../util/atomic-file.js";
 import { safePath } from "../util/safe-path.js";
-import { chip, escapeHtml, numbersTable, pageShell, type Level } from "./html.js";
-import { localDate, localTime, zoneLabel } from "./local-time.js";
+import { chip, escapeHtml, numbersTable, pageShell, shortId, tableCard, type Level } from "./html.js";
+import { localDate, localDay, localDayKey, localStart, localTime, zoneLabel } from "./local-time.js";
 import { reportFacts, reportFiles, type ReportFacts } from "./morning-report.js";
 import { scoreSuggestions, type RuleScore } from "./night-charts.js";
 import { NightPanels } from "./night-panels.js";
@@ -134,13 +134,16 @@ const kindChip = (kind: RunKind): string => `<span class="chip"><span class="ico
 
 const sumScores = (scores: readonly RuleScore[]): RuleScore => {
   const [head] = scores;
-  const total = (key: "jobs" | "attempts" | "passed" | "merged" | "parked" | "refusals" | "gateFails"): number => scores.reduce((sum, score) => sum + score[key], 0);
+  const total = (key: "jobs" | "skipped" | "skippedByPolicy" | "attempts" | "passed" | "merged" | "parked" | "refusals" | "gateFails"): number =>
+    scores.reduce((sum, score) => sum + score[key], 0);
   const jobs = total("jobs");
   const merged = total("merged");
   return {
     rule: head?.rule ?? "",
     words: head?.words ?? "",
     jobs,
+    skipped: total("skipped"),
+    skippedByPolicy: total("skippedByPolicy"),
     attempts: total("attempts"),
     passed: total("passed"),
     merged,
@@ -158,12 +161,14 @@ interface TrendPoint {
   readonly shown: string;
 }
 
-const TW = 480;
-const TH = 220;
-const T_LEFT = 24;
-const T_RIGHT = TW - 56;
-const T_TOP = 24;
-const T_BOTTOM = 160;
+/** A trend chart's drawing, in SVG units: at a 300 px card the plot between top and bottom is 150 px tall. */
+export const TREND = { width: 480, top: 24, bottom: 264, left: 80, right: 480 - 64 } as const;
+const TW = TREND.width;
+const TH = TREND.bottom + 84;
+const T_LEFT = TREND.left;
+const T_RIGHT = TREND.right;
+const T_TOP = TREND.top;
+const T_BOTTOM = TREND.bottom;
 
 class CrewPage extends NightPanels {
   constructor(
@@ -204,7 +209,10 @@ class CrewPage extends NightPanels {
     const nights = this.runs.filter(({ kind }) => kind === "night").length;
     const others = this.runs.length - nights;
     const merged = facts.reduce((sum, { charts }) => sum + charts.outcomes.merged, 0);
-    const jobs = facts.reduce((sum, { charts }) => sum + charts.ruleScores.reduce((all, { jobs: count }) => all + count, 0), 0);
+    const scores = facts.flatMap(({ charts }) => charts.ruleScores);
+    const tried = scores.reduce((sum, { jobs: count }) => sum + count, 0);
+    const triedMerged = scores.reduce((sum, { merged: count }) => sum + count, 0);
+    const skipped = scores.reduce((sum, { skipped: count }) => sum + count, 0);
     const both = facts.filter(({ openBefore, openAfter }) => openBefore !== undefined && openAfter !== undefined);
     const removed = both.reduce((sum, { openBefore, openAfter }) => sum + ((openBefore ?? 0) - (openAfter ?? 0)), 0);
     const usd = facts.reduce((sum, { spend }) => sum + spend.usdMicros, 0);
@@ -218,7 +226,11 @@ class CrewPage extends NightPanels {
         this.tile("Nights run", String(nights), others === 0 ? "" : `and ${others} dry or short ${others === 1 ? "run" : "runs"}`),
         this.tile("Fixes merged", String(merged), "dry runs left out"),
         this.tile("Issues removed", both.length === 0 ? notRecorded : String(removed), both.length === 0 ? "no night with both counts" : `from ${both.length} ${both.length === 1 ? "night" : "nights"} with both counts`),
-        this.tile("Merge success", jobs === 0 ? notRecorded : `${Math.round((merged / jobs) * 100)}%`, jobs === 0 ? "no job worked on" : `${merged} of ${jobs} jobs`),
+        this.tile(
+          "Merge success",
+          tried === 0 ? notRecorded : `${Math.round((triedMerged / tried) * 100)}%`,
+          tried === 0 ? `no job tried; ${skipped} skipped` : `${triedMerged} of ${tried} jobs tried; ${skipped} skipped`,
+        ),
         this.tile(
           "Cost per merged fix",
           withUsd === 0 || merged === 0 ? notRecorded : money(usd / merged),
@@ -240,15 +252,31 @@ class CrewPage extends NightPanels {
       `<line x1="${T_LEFT}" y1="${T_BOTTOM}" x2="${T_RIGHT}" y2="${T_BOTTOM}" stroke="var(--line)"/>`,
       `<line x1="${T_LEFT}" y1="${n(y(top / 1.15))}" x2="${T_RIGHT}" y2="${n(y(top / 1.15))}" stroke="var(--grid)"/>`,
     ];
-    const tilt = points.length > 6;
+    // A label such as "18 Dec 19:30" is about 100 units wide: closer than that, the labels tilt.
+    const tilt = points.length > 1 && step < 110;
     points.forEach(({ label }, index) => {
       const at = n(x(index));
       parts.push(
         tilt
-          ? `<text class="axis" x="${at}" y="${T_BOTTOM + 18}" font-size="13" text-anchor="end" transform="rotate(-40 ${at} ${T_BOTTOM + 18})">${this.v(label)}</text>`
+          ? `<text class="axis" x="${at}" y="${T_BOTTOM + 18}" font-size="13" text-anchor="end" transform="rotate(-35 ${at} ${T_BOTTOM + 18})">${this.v(label)}</text>`
           : `<text class="axis" x="${at}" y="${T_BOTTOM + 24}" font-size="${LABEL - 2}" text-anchor="middle">${this.v(label)}</text>`,
       );
     });
+    // The y range as small text at the left: the highest and the lowest value, at their heights.
+    const withValue = points.filter((point): point is TrendPoint & { value: number } => point.value !== undefined);
+    const high = withValue.reduce<(typeof withValue)[number] | undefined>((best, point) => (best === undefined || point.value > best.value ? point : best), undefined);
+    const low = withValue.reduce<(typeof withValue)[number] | undefined>((best, point) => (best === undefined || point.value < best.value ? point : best), undefined);
+    const rangeText = (word: string, point: TrendPoint & { value: number }, dy: number): string =>
+      `<text class="axis range" x="${T_LEFT - 10}" y="${n(y(point.value) + dy)}" font-size="13" text-anchor="end">${word} ${this.v(point.shown)}</text>`;
+    if (high !== undefined && low !== undefined) {
+      if (high.value === low.value) parts.push(rangeText("all", high, 4));
+      else {
+        // Two values close together are pulled apart so both stay readable.
+        const gap = y(low.value) - y(high.value);
+        const spread = gap >= 16 ? 0 : (16 - gap) / 2;
+        parts.push(rangeText("max", high, 4 - spread), rangeText("min", low, 4 + spread));
+      }
+    }
     if (kind === "line") {
       let path = "";
       points.forEach(({ value }, index) => {
@@ -278,7 +306,12 @@ class CrewPage extends NightPanels {
   private trends(): string {
     const nights = this.counted();
     if (nights.length === 0) return this.section("Trends", `<p class="muted">No night with a log that verifies yet.</p>`);
-    const label = (run: RunEntry): string => (run.first === undefined ? NOT_RECORDED : localDate(run.first, this.options.timeZone).replace(/ \d{4}$/u, ""));
+    // The local start of each night; two nights that would read the same add their short run ids.
+    const start = (run: RunEntry): string => (run.first === undefined ? NOT_RECORDED : localStart(run.first, this.options.timeZone));
+    const seen = new Map<string, number>();
+    for (const run of nights) seen.set(start(run), (seen.get(start(run)) ?? 0) + 1);
+    const labels = new Map(nights.map((run) => [run, (seen.get(start(run)) ?? 0) > 1 ? `${start(run)} ${shortId(run.runId)}` : start(run)]));
+    const label = (run: RunEntry): string => labels.get(run) ?? NOT_RECORDED;
     const point = (run: RunEntry, value: number | undefined, shown: (value: number) => string, words: string): TrendPoint => ({
       label: label(run),
       value,
@@ -303,16 +336,16 @@ class CrewPage extends NightPanels {
   }
 
   /** A link to a report below `runs/`, relative, only for a checked path. */
-  private reportLink(path: string | undefined, word: string): string {
+  private reportLink(path: string | undefined, word: string, runId: string): string {
     if (path === undefined || !SAFE_RELATIVE.test(path)) return "";
-    return `<a href="${escapeHtml(path)}" rel="noopener noreferrer">${word}</a>`;
+    return `<a href="${escapeHtml(path)}" rel="noopener noreferrer" title="${word} of run ${this.v(runId)}">${word}</a>`;
   }
 
   private runRow(run: RunEntry): string {
-    const when = run.first === undefined ? NOT_RECORDED : `${localDate(run.first, this.options.timeZone)}, ${localTime(run.first, this.options.timeZone)}`;
-    const reports = [this.reportLink(run.html, "night page"), this.reportLink(run.markdown, "Markdown")].filter((link) => link !== "");
+    const when = run.first === undefined ? NOT_RECORDED : localTime(run.first, this.options.timeZone);
+    const reports = [this.reportLink(run.html, "night page", run.runId), this.reportLink(run.markdown, "Markdown", run.runId)].filter((link) => link !== "");
     const reportCell = reports.length === 0 ? `<span class="muted">no report yet</span>` : reports.join(" ");
-    const head = [`<td>${this.v(when)}</td>`, `<td><code>${this.v(run.runId)}</code></td>`, `<td>${kindChip(run.kind)}</td>`];
+    const head = [`<td>${this.v(when)}</td>`, `<td>${this.runIdCode(run.runId)}</td>`, `<td>${kindChip(run.kind)}</td>`];
     if (!run.verified || run.facts === undefined) {
       return `<tr>${head.join("")}<td>${chip("critical", "log does not verify")}</td><td colspan="8" class="muted">no figures: the hash chain of this log does not verify</td><td>${reportCell}</td></tr>`;
     }
@@ -334,21 +367,29 @@ class CrewPage extends NightPanels {
     return `<tr>${head.join("")}${cells.map((cell, index) => `<td${index === 0 ? "" : ' class="num"'}>${cell}</td>`).join("")}<td>${reportCell}</td></tr>`;
   }
 
-  /** Every run under one heading per UTC day, newest first, with the day's summary line. */
+  /**
+   * Every run under one heading per local day of its start, in the report's time zone, newest day first and the newest
+   * run first inside a day, with the day's summary line.
+   */
   private history(): string {
     if (this.runs.length === 0) return this.section("History by day", `<p class="muted">No run log under runs/ yet.</p>`);
-    const days = new Map<string, RunEntry[]>();
-    for (const run of [...this.runs].reverse()) {
-      const day = run.first?.slice(0, 10) ?? NOT_RECORDED;
-      days.set(day, [...(days.get(day) ?? []), run]);
+    const zone = this.options.timeZone;
+    const byDay = new Map<string, RunEntry[]>();
+    for (const run of this.runs) {
+      const day = run.first === undefined ? "" : localDayKey(run.first, zone);
+      byDay.set(day, [...(byDay.get(day) ?? []), run]);
     }
+    const newest = (a: RunEntry, b: RunEntry): number => (b.first ?? "").localeCompare(a.first ?? "", "en") || b.runId.localeCompare(a.runId, "en");
+    // Newest day first; runs with no time in their log come last.
+    const days = [...byDay]
+      .sort(([a], [b]) => (a === "" ? 1 : b === "" ? -1 : b.localeCompare(a, "en")))
+      .map(([day, runs]) => [day, [...runs].sort(newest)] as const);
     const names = ["Started", "Run", "Kind", "Status", "Merged", "Held", "Parked", "Critical", "Open before", "Open after", "Hours", "Cost", "Reports"];
     const numeric = new Set([4, 5, 6, 7, 8, 9, 10, 11]);
     const head = names.map((name, index) => `<th scope="col"${numeric.has(index) ? ' class="num"' : ""}>${name}</th>`).join("");
-    const blocks = [...days].map(([day, runs]) => {
+    const blocks = days.map(([, runs]) => {
       const first = runs.find(({ first: time }) => time !== undefined)?.first;
-      const title = first === undefined ? NOT_RECORDED : localDate(first, this.options.timeZone);
-      const zone = first === undefined ? "" : ` <span class="muted small">${this.v(zoneLabel(first, this.options.timeZone))}, UTC day ${this.v(day)}</span>`;
+      const title = first === undefined ? `Start ${NOT_RECORDED}` : `${localDay(first, zone)}, ${zoneLabel(first, zone)}`;
       const withFacts = runs.flatMap(({ facts }) => (facts === undefined ? [] : [facts]));
       const sum = (pick: (facts: ReportFacts) => number): number => withFacts.reduce((total, facts) => total + pick(facts), 0);
       const unchecked = runs.length - withFacts.length;
@@ -359,7 +400,8 @@ class CrewPage extends NightPanels {
         `${sum(({ critical }) => critical)} critical`,
         ...(unchecked === 0 ? [] : [`${unchecked} without figures`]),
       ].join(", ");
-      return `<div class="day"><h3>${this.v(title)}${zone}</h3><p class="muted small">${summary}</p><div class="scroll"><table><thead><tr>${head}</tr></thead><tbody>${runs.map((run) => this.runRow(run)).join("")}</tbody></table></div></div>`;
+      const table = `<table><thead><tr>${head}</tr></thead><tbody>${runs.map((run) => this.runRow(run)).join("")}</tbody></table>`;
+      return `<div class="day"><h3>${this.v(title)}</h3><p class="muted small">${summary}</p>${tableCard(table, 960)}</div>`;
     });
     return this.section("History by day", blocks.join(""));
   }
@@ -389,38 +431,38 @@ class CrewPage extends NightPanels {
         const keep = found.some(({ kind }) => kind === "keep");
         const differ = (stricter && modes.includes("automerge")) || (keep && !modes.includes("automerge"));
         const modeCell = modes.length === 0 ? `<span class="muted">${NOT_RECORDED}</span>` : modes.map((mode) => this.v(mode)).join(", ");
-        const rate = score.successRate === undefined ? `<span class="muted">${NOT_RECORDED}</span>` : `<span class="meter" aria-hidden="true"><span style="width:${Math.round(score.successRate * 100)}%"></span></span>${Math.round(score.successRate * 100)}%`;
         const cells = [
           `${this.v(score.words)}${score.words === score.rule ? "" : ` <span class="muted small">${this.v(score.rule)}</span>`}`,
           String(count),
           String(score.jobs),
+          String(score.skipped),
           String(score.merged),
           String(score.parked),
           String(score.refusals),
           String(score.gateFails),
-          rate,
+          this.success(score),
           modeCell,
           `${words.length === 0 ? `<span class="muted">none</span>` : words.map((text) => this.v(text)).join("; ")}${differ ? ` ${chip("warning", "table and evidence differ")}` : ""}`,
         ];
-        return `<tr>${cells.map((cell, index) => `<td${index >= 1 && index <= 6 ? ' class="num"' : ""}>${cell}</td>`).join("")}</tr>`;
+        return `<tr>${cells.map((cell, index) => `<td${index >= 1 && index <= 7 ? ' class="num"' : ""}>${cell}</td>`).join("")}</tr>`;
       });
-    const names = ["Rule", "Nights", "Jobs", "Merged", "Parked", "Refusals", "Gate fails", "Success", "Mode now", "Suggestion"];
-    const head = names.map((name, index) => `<th scope="col"${index >= 1 && index <= 6 ? ' class="num"' : ""}>${name}</th>`).join("");
+    const names = ["Rule", "Nights", "Jobs", "Skipped", "Merged", "Parked", "Refusals", "Gate fails", "Success", "Mode now", "Suggestion"];
+    const head = names.map((name, index) => `<th scope="col"${index >= 1 && index <= 7 ? ' class="num"' : ""}>${name}</th>`).join("");
     return this.section(
       "Rules across all nights",
-      `<div class="scroll"><table><thead><tr>${head}</tr></thead><tbody>${rows.join("")}</tbody></table></div><p class="caption">The mode is the rule table's now. A suggestion is never applied: the table in src/config/autonomy.ts decides.</p>`,
+      `${tableCard(`<table><thead><tr>${head}</tr></thead><tbody>${rows.join("")}</tbody></table>`, 960)}<p class="caption">Jobs counts the jobs with at least one Fixer attempt; Success is merged over those. Skipped holds the rest, never a failure. The mode is the rule table's now. A suggestion is never applied: the table in src/config/autonomy.ts decides.</p>`,
     );
   }
 
   build(): string {
-    const latestSwitches = this.latest?.facts === undefined ? "" : this.switches();
+    const latestSwitches = this.latest?.facts === undefined ? "" : this.switches("folded");
     const body = [
       this.header(),
       this.flagsNow(),
-      latestSwitches,
       this.glance(),
       this.trends(),
       this.history(),
+      latestSwitches,
       this.rules(),
       `<footer><p>Built from the run logs only. Rebuild with <code>${DASHBOARD_COMMAND}</code>; check the logs with <code>${VERIFY_COMMAND}</code>.</p></footer>`,
     ].join("\n");

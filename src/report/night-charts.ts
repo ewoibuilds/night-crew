@@ -52,16 +52,30 @@ export type ParkGroup = "model" | "checks" | "branch" | "review" | "safety" | "o
 export interface RuleScore {
   readonly rule: string;
   readonly words: string;
+  /** Jobs tried: at least one Fixer attempt. */
   readonly jobs: number;
+  /** Jobs never tried: skipped by policy or the limits, superseded, or left before a Fixer attempt. Not failures. */
+  readonly skipped: number;
+  /** Of the skipped ones, those that ended SKIPPED (by policy or over the limits). */
+  readonly skippedByPolicy: number;
   readonly attempts: number;
   readonly passed: number;
   readonly merged: number;
   readonly parked: number;
   readonly refusals: number;
   readonly gateFails: number;
-  /** Merged over jobs, only when there was a job. */
+  /** Merged over tried jobs, only when a job was tried. */
   readonly successRate?: number;
 }
+
+/** What the Success cell says for a rule with no tried job. */
+export const notTriedWords = ({ skipped, skippedByPolicy }: Pick<RuleScore, "skipped" | "skippedByPolicy">): string =>
+  skipped > 0 && skippedByPolicy === skipped ? "skipped by policy" : "not tried";
+
+/** Steps that show a Fixer attempt on a job. */
+const TRIED_STEPS: ReadonlySet<string> = new Set(["begin_attempt", "fix"]);
+/** Ends only a tried job reaches, for logs that miss the attempt line. */
+const TRIED_ENDS: ReadonlySet<string> = new Set(["MERGED", HELD]);
 
 export type SuggestionKind = "pr_only" | "person_reads" | "keep";
 
@@ -271,26 +285,32 @@ export class ChartFacts {
       rules.set(rule, (rules.get(rule) ?? new Set()).add(job));
     }
     const steps = this.events.filter(({ event }) => event === "step.done");
+    const attempted = new Set(steps.flatMap(({ job_id: job, data }) => (job !== null && TRIED_STEPS.has(String(data?.["step"])) ? [job] : [])));
+    const stateOf = (job: string): string => String(this.lastStates.get(job)?.data?.["state"]);
     return [...rules]
       .map(([rule, jobs]) => {
         const mine = steps.filter(({ job_id: job }) => job !== null && jobs.has(job));
         const of = (step: string): LogLine[] => mine.filter(({ data }) => data?.["step"] === step);
-        const ends = [...jobs].map((job) => String(this.lastStates.get(job)?.data?.["state"]));
+        const ends = [...jobs].map(stateOf);
         const merged = ends.filter((state) => state === "MERGED").length;
+        const tried = [...jobs].filter((job) => attempted.has(job) || TRIED_ENDS.has(stateOf(job))).length;
+        const untried = [...jobs].filter((job) => !attempted.has(job) && !TRIED_ENDS.has(stateOf(job)));
         return {
           rule,
           words: ruleWords(rule),
-          jobs: jobs.size,
+          jobs: tried,
+          skipped: untried.length,
+          skippedByPolicy: untried.filter((job) => stateOf(job) === "SKIPPED").length,
           attempts: of("begin_attempt").length,
           passed: of("decide").filter(({ data }) => typeof data?.["candidate_failed"] !== "string").length,
           merged,
           parked: ends.filter((state) => state === "PARKED" || state === "QUARANTINED").length,
           refusals: of("review").filter(({ result }) => result.startsWith("review: failed")).length,
           gateFails: of("gate").filter(({ result }) => !/: passed\b/u.test(result)).length,
-          ...(jobs.size >= 1 ? { successRate: merged / jobs.size } : {}),
+          ...(tried >= 1 ? { successRate: merged / tried } : {}),
         };
       })
-      .sort((a, b) => b.jobs - a.jobs || a.rule.localeCompare(b.rule, "en"));
+      .sort((a, b) => b.jobs - a.jobs || b.skipped - a.skipped || a.rule.localeCompare(b.rule, "en"));
   }
 
   /** Fixed thresholds; a suggestion is never applied. */
@@ -364,6 +384,16 @@ export class ChartFacts {
         title: outage.ended ? "The model was unreachable for a long time" : "The model is still unreachable",
         why: outage.ended ? `it was unreachable for ${duration(outage.to - outage.from)}` : `unreachable since ${this.story.clock(new Date(outage.from).toISOString())}, with no recovery in the log`,
         suggestion: "sign in again before tonight's start",
+      });
+    }
+    const streaks = this.story.signInStreaks();
+    const streakWords = this.story.signInStreakWords();
+    if (streakWords !== undefined) {
+      flags.push({
+        level: "serious",
+        title: "Candidates failed in a row with the same exit code",
+        why: `${streakWords}: ${streaks.map(({ text }) => text.replace(/: check the model sign-in\.$/u, "")).join("; ")}`,
+        suggestion: "check the model sign-in before tonight",
       });
     }
     for (const found of suggestions.filter(({ kind }) => kind !== "keep")) {

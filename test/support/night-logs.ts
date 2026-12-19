@@ -100,6 +100,32 @@ export function roughNight(runId = "run-rough", start = "2026-12-16T21:00:00.000
   return night.lines;
 }
 
+/**
+ * A night whose model sign-in was lost for a while: candidate 1 of three jobs failed in a row (the first `failed` of them
+ * with exit code 1), then candidate 2 of each merged. No stop line: the caller ends the night.
+ */
+export function signInNight(failed = 3, runId = "night-fd055c", start = "2026-12-18T22:30:00.000Z"): NightLog {
+  const night = new NightLog(runId, start);
+  night.add(0, "supervisor", "crew.start", "new run");
+  const jobs = ["F1", "F2", "F3"];
+  jobs.forEach((job, index) => {
+    const at = 10 + index * 6;
+    night.state(at, "supervisor", job, S1481(`arrow/f${index}.py`), "LEASED", { from: "PLANNED" });
+    night.step(at + 1, "supervisor", job, "begin_attempt", "passed", { candidate: 1, candidates: 2 });
+    const reason = index < failed ? { candidate_failed: "the Fixer ended with exit code 1" } : {};
+    night.step(at + 2, "supervisor", job, "decide", "passed", { candidate: 1, ...reason });
+  });
+  jobs.forEach((job, index) => {
+    const at = 60 + index * 20;
+    night.step(at, "supervisor", job, "begin_attempt", "passed", { candidate: 2, candidates: 2 });
+    night.step(at + 5, "fixer", job, "fix", "passed", { runs: 1 });
+    night.step(at + 10, "supervisor", job, "decide", "passed", { candidate: 2 });
+    night.step(at + 12, "supervisor", job, "merge", "passed");
+    night.state(at + 13, "supervisor", job, S1481(`arrow/f${index}.py`), "MERGED", { pr: 60 + index });
+  });
+  return night;
+}
+
 /** A night with a crash in the middle of a job; the crew picks the job up again and merges it. */
 export function restartNight(runId = "run-restart", start = "2026-12-17T21:00:00.000Z"): LogLine[] {
   const night = new NightLog(runId, start);

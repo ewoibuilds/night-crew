@@ -3,14 +3,14 @@ import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSyn
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
-import { buildCrewDashboard, crewRuns, DASHBOARD_FILE, writeCrewDashboard } from "../../src/report/crew-dashboard.js";
+import { buildCrewDashboard, crewRuns, DASHBOARD_FILE, TREND, writeCrewDashboard } from "../../src/report/crew-dashboard.js";
 import { DASHBOARD_CSP } from "../../src/report/html.js";
 import { reportFiles, writeMorningReport } from "../../src/report/morning-report.js";
 import { hashLine, FIRST_HASH, type LogLine } from "../../src/runlog/chain.js";
 import { hourFile } from "../../src/runlog/log-files.js";
 import { createMask } from "../../src/runlog/mask.js";
 import { verifyLog } from "../../src/runlog/verify.js";
-import { cleanNight, NightLog, restartNight, roughNight, S1481 } from "../support/night-logs.js";
+import { cleanNight, NightLog, restartNight, roughNight, S1481, signInNight } from "../support/night-logs.js";
 
 const LINKS = { githubRepo: "owner/fork", sonarProject: "owner_fork" };
 const mask = createMask();
@@ -107,10 +107,12 @@ test("the crew page: latest headline and flags, tiles across nights, trends, his
     writeMorningReport({ runsFolder: runs, runId: "run-clean", mask, links: LINKS, timeZone: "UTC", warn: (note) => assert.fail(note) });
     const html = readFileSync(join(runs, DASHBOARD_FILE), "utf8");
     assert.match(html, /<h1>Night Crew<\/h1><p class="sub">Latest night: 17 Dec 2026, run <code>run-restart<\/code><\/p><p class="headline">/u);
-    assert.ok(html.indexOf("<h2>Flags now") < html.indexOf("<h2>Switches") && html.indexOf("<h2>Switches") < html.indexOf("<h2>At a glance"));
+    const order = ["Flags now", "At a glance", "Trends", "History by day", "Switches", "Rules across all nights"].map((title) => html.indexOf(`<h2>${title}`));
+    assert.ok(html.indexOf('class="headline"') < (order[0] ?? 0) && order.every((at, index) => at > 0 && (index === 0 || at > (order[index - 1] ?? 0))), order.join(" "));
     const glance = sectionOf(html, "At a glance");
     assert.match(glance, /Nights run<\/div><div class="value">4<\/div><div class="note">and 4 dry or short runs<\/div>/u);
     assert.match(glance, /Fixes merged<\/div><div class="value">5<\/div>/u);
+    assert.match(glance, /Merge success<\/div><div class="value">56%<\/div><div class="note">5 of 9 jobs tried; 0 skipped<\/div>/u);
     assert.match(glance, /Issues removed<\/div><div class="value">5<\/div><div class="note">from 3 nights with both counts<\/div>/u);
     assert.match(glance, /Critical lines<\/div><div class="value">1<\/div><div class="note">see each night&#39;s page|Critical lines<\/div><div class="value">1<\/div><div class="note">see each night's page/u, "the rough night's unreachable model");
 
@@ -123,20 +125,30 @@ test("the crew page: latest headline and flags, tiles across nights, trends, his
     assert.equal([...merged.matchAll(/font-weight="600"/gu)].length, 1, "the value on the last point only");
 
     const history = sectionOf(html, "History by day");
-    const days = [...history.matchAll(/<h3>([^<]+) <span class="muted small">UTC, UTC day (\d{4}-\d{2}-\d{2})<\/span><\/h3>/gu)].map(([, , day]) => day);
-    assert.deepEqual(days, ["2026-12-19", "2026-12-18", "2026-12-17", "2026-12-16", "2026-12-15", "2026-12-14", "2026-12-13"], "newest first, one heading per UTC day");
-    assert.match(history, /<code>run-broken<\/code><\/td><td><span class="chip">[^]*?night<\/span><\/td><td><span class="chip critical"><span class="icon" aria-hidden="true">&#x2715;<\/span>log does not verify<\/span><\/td><td colspan="8" class="muted">no figures/u);
-    assert.match(history, /<code>dry-now<\/code><\/td><td><span class="chip"><span class="icon" aria-hidden="true">&#x25CC;<\/span>dry run<\/span>/u);
-    assert.match(history, /<code>dry-older<\/code>/u, "a kept copy such as dry-run.0219 is read too");
-    assert.match(history, /<code>run-short<\/code><\/td><td><span class="chip"><span class="icon" aria-hidden="true">&#x25D1;<\/span>short run<\/span>/u);
-    assert.match(history, /<code>run-clean<\/code>.*?<span class="chip good">[^]*?clean<\/span>.*?<a href="2026-12-15\/morning-report-run-clean\.html" rel="noopener noreferrer">night page<\/a> <a href="2026-12-15\/morning-report-run-clean\.md"/su);
-    assert.match(history, /<code>run-rough<\/code>.*?no report yet/su, "a run with no report still shows its log figures");
+    const days = [...history.matchAll(/<h3>([^<]+)<\/h3>/gu)].map(([, day]) => day);
+    assert.deepEqual(
+      days,
+      ["Sat 19 Dec 2026, UTC", "Fri 18 Dec 2026, UTC", "Thu 17 Dec 2026, UTC", "Wed 16 Dec 2026, UTC", "Tue 15 Dec 2026, UTC", "Mon 14 Dec 2026, UTC", "Sun 13 Dec 2026, UTC"],
+      "newest first, one heading per local day with its zone",
+    );
+    assert.match(history, /<code class="id" title="run-broken">broken<\/code><\/td><td><span class="chip">[^]*?night<\/span><\/td><td><span class="chip critical"><span class="icon" aria-hidden="true">&#x2715;<\/span>log does not verify<\/span><\/td><td colspan="8" class="muted">no figures/u);
+    assert.match(history, /<code class="id" title="dry-now">ry-now<\/code><\/td><td><span class="chip"><span class="icon" aria-hidden="true">&#x25CC;<\/span>dry run<\/span>/u);
+    assert.match(history, /<code class="id" title="dry-older">-older<\/code>/u, "a kept copy such as dry-run.0219 is read too");
+    assert.match(history, /<code class="id" title="run-short">-short<\/code><\/td><td><span class="chip"><span class="icon" aria-hidden="true">&#x25D1;<\/span>short run<\/span>/u);
+    assert.match(
+      history,
+      /title="run-clean">-clean<\/code>.*?<span class="chip good">[^]*?clean<\/span>.*?<a href="2026-12-15\/morning-report-run-clean\.html" rel="noopener noreferrer" title="night page of run run-clean">night page<\/a> <a href="2026-12-15\/morning-report-run-clean\.md"/su,
+    );
+    assert.match(history, /title="run-rough">-rough<\/code>.*?no report yet/su, "a run with no report still shows its log figures");
     assert.match(history, /2 runs, 0 merged, 0 parked, 0 critical, 1 without figures/u);
 
     const rules = sectionOf(html, "Rules across all nights");
-    assert.match(rules, /an unused local variable.*?<td class="num">3<\/td><td class="num">6<\/td><td class="num">5<\/td>/su);
+    assert.match(rules, /an unused local variable.*?<td class="num">3<\/td><td class="num">6<\/td><td class="num">0<\/td><td class="num">5<\/td>/su);
     assert.match(rules, /commented-out code.*?automerge<\/td><td>suggest pr-only for python:S125 in arrow\/parser\.py <span class="chip warning">.*?table and evidence differ/su);
     assert.match(rules, /a function too complex to follow.*?pr-only<\/td><td>suggest a person reads the next python:S3776 fix<\/td>/su, "the table already agrees");
+    const switches = sectionOf(html, "Switches");
+    assert.match(switches, /<details><summary>Rule modes<\/summary><div class="scroll tablecard w560"><table>/u, "the rule table is folded, closed by default");
+    assert.ok(!switches.includes("<details open") && switches.includes("in arrow/locales.py"), "a table row with no job that night is listed too");
     assert.match(html, /<footer><p>Built from the run logs only\. Rebuild with <code>node dist\/src\/main\.js dashboard<\/code>; check the logs with <code>node dist\/src\/main\.js verify-log<\/code>\.<\/p><\/footer>/u);
   });
 });
@@ -161,6 +173,67 @@ test("the crew page has no script, the CSP line, only the three hosts, and relat
     }
     assert.equal([...html.matchAll(/<a /gu)].length, [...html.matchAll(/rel="noopener noreferrer"/gu)].length);
   });
+});
+
+test("history groups by the local day it shows, newest first; short ids; success over tried jobs; a sign-in streak is rough", () => {
+  const runs = mkdtempSync(join(tmpdir(), "crew-local-"));
+  try {
+    // EAT is UTC+3: the second night starts on UTC day 2026-12-18 but on Saturday 19 December in Nairobi.
+    const day = new NightLog("night-aa11aa", "2026-12-18T08:00:00.000Z");
+    day.add(0, "supervisor", "crew.start", "new run");
+    day.job(10, "A", S1481("arrow/a.py"), { kind: "merged", pr: 1 });
+    day.add(240, "supervisor", "crew.stop", "window_closed");
+    const lost = signInNight();
+    for (const [index, rule] of ["python:S125", "python:S125", "python:S125", "python:S125"].entries()) {
+      const where = { rule, file: `arrow/skip${index}.py` };
+      lost.state(150 + index, "scout", `S${index}`, where, "DISCOVERED").state(150 + index, "planner", `S${index}`, where, "PLANNED").state(150 + index, "supervisor", `S${index}`, where, "SKIPPED");
+    }
+    lost.job(200, "P", { rule: "python:S3776", file: "arrow/p.py" }, { kind: "parked" });
+    lost.add(240, "supervisor", "crew.stop", "window_closed");
+    const short = new NightLog("short-cc33cc", "2026-12-19T03:00:00.000Z");
+    short.add(0, "supervisor", "crew.start", "new run");
+    short.add(30, "supervisor", "crew.stop", "operator_stop");
+    let chain = writeLog(runs, day.lines);
+    chain = writeLog(runs, lost.lines, chain);
+    writeLog(runs, short.lines, chain);
+    writeLog(join(runs, "dry-run"), dryRun("dry-now", "2026-12-19T08:00:00.000Z"));
+    writeMorningReport({ runsFolder: runs, runId: "night-fd055c", mask, links: LINKS, timeZone: "Africa/Nairobi", warn: (note) => assert.fail(note) });
+    const html = readFileSync(join(runs, DASHBOARD_FILE), "utf8");
+
+    const history = sectionOf(html, "History by day");
+    const groups = history.split('<div class="day">').slice(1);
+    assert.deepEqual(
+      groups.map((group) => [/<h3>([^<]+)<\/h3>/u.exec(group)?.[1], [...group.matchAll(/<code class="id" title="([^"]+)">([^<]+)<\/code>/gu)].map(([, full, shown]) => `${full}=${shown}`)]),
+      [
+        ["Sat 19 Dec 2026, EAT", ["dry-now=ry-now", "short-cc33cc=cc33cc", "night-fd055c=fd055c"]],
+        ["Fri 18 Dec 2026, EAT", ["night-aa11aa=aa11aa"]],
+      ],
+      "one group per local day, newest run first inside it",
+    );
+    assert.match(history, /title="night-fd055c">fd055c<\/code>.*?<span class="chip warning"><span class="icon" aria-hidden="true">&#x25B2;<\/span>rough<\/span>/su);
+    assert.match(history, /<a href="2026-12-18\/morning-report-night-fd055c\.html" rel="noopener noreferrer" title="night page of run night-fd055c">night page<\/a>/u);
+    assert.match(html, /\.tablecard\{overflow-x:auto;/u);
+    assert.match(html, /code\.id\{white-space:nowrap;overflow-wrap:normal\}/u, "an id never breaks across lines");
+    assert.equal([...html.matchAll(/<table>/gu)].length, [...html.matchAll(/<div class="scroll tablecard[^"]*"><table>/gu)].length, "every table sits in a card that scrolls sideways");
+
+    assert.match(html, /<p class="headline">Rough night: [^<]*3 candidates in a row ended with exit code 1/u);
+    assert.match(sectionOf(html, "Flags now"), /<span class="chip serious">.*?Candidates failed in a row with the same exit code.*?check the model sign-in before tonight/su);
+    assert.match(sectionOf(html, "At a glance"), /Merge success<\/div><div class="value">80%<\/div><div class="note">4 of 5 jobs tried; 4 skipped<\/div>/u);
+    const rules = sectionOf(html, "Rules across all nights");
+    assert.match(rules, /commented-out code.*?<td class="num">1<\/td><td class="num">0<\/td><td class="num">4<\/td>.*?<span class="muted">skipped by policy<\/span>/su);
+
+    const trends = sectionOf(html, "Trends");
+    const merged = trends.slice(trends.indexOf("<h3>Merged</h3>"), trends.indexOf("<h3>Parked</h3>"));
+    const labels = [...merged.matchAll(/<text class="axis"[^>]*>([^<]+)<\/text>/gu)].map(([, label]) => label);
+    assert.deepEqual(labels, ["18 Dec 11:00", "19 Dec 01:30", "19 Dec 06:00"], "the local start of each run, dry run left out");
+    assert.equal(new Set(labels).size, labels.length, "never two identical labels");
+    assert.ok(!trends.includes("dry-now"), "dry runs stay out of the trends");
+    assert.match(merged, /<text class="axis range"[^>]*>max 3<\/text><text class="axis range"[^>]*>min 0<\/text>/u, "the y range at the left");
+    assert.equal([...merged.matchAll(/font-weight="600">0<\/text>/gu)].length, 1, "the last value is labelled");
+    assert.ok(((TREND.bottom - TREND.top) / TREND.width) * 300 >= 140, "the plot is at least 140 px tall in a 300 px card");
+  } finally {
+    rmSync(runs, { recursive: true, force: true });
+  }
 });
 
 test("a crafted rule, file and run id are escaped on the crew page", () => {

@@ -76,6 +76,12 @@ li{margin:6px 0}
 .legend{display:flex;flex-wrap:wrap;gap:8px 18px;font-size:13px;color:var(--muted);margin:14px 0 0;padding:0;list-style:none}
 .legend li{display:inline-flex;align-items:center;gap:6px;margin:0}
 .scroll{overflow-x:auto;-webkit-overflow-scrolling:touch}
+.tablecard{overflow-x:auto;-webkit-overflow-scrolling:touch;background:var(--card);border:1px solid var(--line);border-radius:12px;margin-top:8px}
+.tablecard table{min-width:100%}.tablecard tr:last-child td{border-bottom:0}
+.tablecard.w480 table{min-width:480px}.tablecard.w560 table{min-width:560px}.tablecard.w720 table{min-width:720px}.tablecard.w880 table{min-width:880px}.tablecard.w960 table{min-width:960px}
+.tablecard th:first-child,.tablecard td:first-child{position:sticky;left:0;z-index:1;background:var(--card)}
+.tablecard.w720 td:first-child,.tablecard.w880 td:first-child,.tablecard.w960 td:first-child{min-width:9em}
+code.id{white-space:nowrap;overflow-wrap:normal}
 .wide{min-width:720px}
 svg{display:block;width:100%;height:auto}
 svg text{fill:var(--fg);font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;font-variant-numeric:tabular-nums}
@@ -100,7 +106,7 @@ footer{margin-top:64px;padding-top:20px;border-top:1px solid var(--line);color:v
 @media (max-width:600px){main{padding:28px 16px 56px}h1{font-size:28px}.headline{font-size:17px}.tile .value{font-size:22px}.big .value{font-size:36px}.card{padding:16px}}
 @media print{:root{color-scheme:light;--bg:#ffffff;--fg:#191919;--muted:#555555;--line:#d9d9d9;--grid:#eeeeee;--card:#ffffff;--soft:#f6f6f6;--link:#191919;
 --c1:#257de0;--c2:#f47230;--c3:#00b894;--c4:#f2a600;--c0:#a3a3a3}
-main{max-width:none;padding:0}.scroll{overflow:visible}.wide{min-width:0}.card,.tile,table,svg{break-inside:avoid}h2{break-after:avoid}details>summary{display:none}}
+main{max-width:none;padding:0}.scroll,.tablecard{overflow:visible}.wide,.tablecard table{min-width:0}.tablecard th:first-child,.tablecard td:first-child{position:static}.card,.tile,table,svg{break-inside:avoid}h2{break-after:avoid}details>summary{display:none}}
 `;
 
 /** A whole page: the CSP line, no script, no referrer, the shared stylesheet. */
@@ -124,10 +130,19 @@ export function pageShell(title: string, body: string): string {
   ].join("\n");
 }
 
+/** Minimum table widths, in CSS pixels, so a wide table scrolls sideways on a phone instead of crushing its columns. */
+export type TableWidth = 0 | 480 | 560 | 720 | 880 | 960;
+
+/** A table in a card that scrolls sideways, with its first column kept in view. */
+export const tableCard = (table: string, width: TableWidth): string => `<div class="scroll tablecard${width === 0 ? "" : ` w${width}`}">${table}</div>`;
+
+/** The last 6 characters of a run id, such as `fd055c`: the full id goes in the title. */
+export const shortId = (id: string): string => [...id].slice(-6).join("");
+
 /** A `<details>` table under a chart, so no number is in colour or hover only. Cells are already escaped. */
 export function numbersTable(head: readonly string[], rows: readonly (readonly string[])[], numeric: ReadonlySet<number> = new Set()): string {
   const cls = (index: number): string => (numeric.has(index) ? ' class="num"' : "");
   const header = head.map((name, index) => `<th scope="col"${cls(index)}>${name}</th>`).join("");
   const body = rows.map((row) => `<tr>${row.map((cell, index) => `<td${cls(index)}>${cell}</td>`).join("")}</tr>`).join("");
-  return `<details><summary>Show the numbers</summary><div class="scroll"><table><thead><tr>${header}</tr></thead><tbody>${body}</tbody></table></div></details>`;
+  return `<details><summary>Show the numbers</summary>${tableCard(`<table><thead><tr>${header}</tr></thead><tbody>${body}</tbody></table>`, head.length >= 4 ? 480 : 0)}</details>`;
 }

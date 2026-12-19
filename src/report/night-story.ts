@@ -195,6 +195,15 @@ export interface Restart {
   readonly resumed?: { readonly time: string; readonly number: unknown; readonly of: unknown; readonly step: unknown; readonly round: unknown };
 }
 
+/** Three or more failed candidates in a row with one reason. `code` is the exit code, when the reason names one. */
+export interface FailureStreak {
+  readonly count: number;
+  readonly code?: string;
+  readonly from: number;
+  readonly to: number;
+  readonly text: string;
+}
+
 export interface Outage {
   readonly from: number;
   readonly to: number;
@@ -699,8 +708,26 @@ export class NightStory {
    * exit code is named; any other reason is not repeated here, as the lines above name it.
    */
   failureStreaks(): string[] {
+    return this.streaks().map(({ text }) => text);
+  }
+
+  /** Streaks that name an exit code: the Fixer could not run, most often because the model sign-in was lost. */
+  signInStreaks(): FailureStreak[] {
+    return this.streaks().filter(({ code }) => code !== undefined);
+  }
+
+  /** The sign-in streaks in a few words, such as "8 candidates ended with exit code 1 in 2 streaks", or undefined. */
+  signInStreakWords(): string | undefined {
+    const streaks = this.signInStreaks();
+    if (streaks.length === 0) return undefined;
+    const total = streaks.reduce((sum, { count }) => sum + count, 0);
+    const codes = [...new Set(streaks.map(({ code }) => code))].join(" or ");
+    return streaks.length === 1 ? `${total} candidates in a row ended with exit code ${codes}` : `${total} candidates ended with exit code ${codes} in ${streaks.length} streaks`;
+  }
+
+  private streaks(): FailureStreak[] {
     const failures = this.failures().filter(({ ms }) => !Number.isNaN(ms));
-    const streaks: string[] = [];
+    const streaks: FailureStreak[] = [];
     let index = 0;
     while (index < failures.length) {
       const first = failures[index] as (typeof failures)[number];
@@ -714,7 +741,13 @@ export class NightStory {
         const hint = code === undefined ? "worth a look by a person" : "check the model sign-in";
         const from = new Date(first.ms).toISOString();
         const to = new Date(last.ms).toISOString();
-        streaks.push(`${count} candidates in a row ${what} between ${this.clock(from)} and ${this.time(to)}: ${hint}.`);
+        streaks.push({
+          count,
+          ...(code === undefined ? {} : { code }),
+          from: first.ms,
+          to: last.ms,
+          text: `${count} candidates in a row ${what} between ${this.clock(from)} and ${this.time(to)}: ${hint}.`,
+        });
       }
       index = end + 1;
     }
@@ -904,7 +937,7 @@ export class NightStory {
     const { fixed, parked } = this.counts();
     if (fixed === 0) return "did_nothing";
     if (this.restarts().length > 0) return "recovered";
-    if (this.outages().length > 0 || this.named("log.repaired").length > 0 || parked > fixed || this.redMainGate() !== undefined) return "rough";
+    if (this.outages().length > 0 || this.named("log.repaired").length > 0 || parked > fixed || this.redMainGate() !== undefined || this.signInStreaks().length > 0) return "rough";
     return "clean";
   }
 
@@ -963,7 +996,8 @@ export class NightStory {
     if (tone === "rough") {
       const outage = this.outages().reduce((sum, { from, to }) => sum + (to - from), 0);
       const model = outage > 0 ? `, the model was unreachable for ${duration(outage)}` : "";
-      return `Rough night: the crew ${work}, ${parkedWords}${model}, and ${needs}.`;
+      const streak = this.signInStreakWords();
+      return `Rough night: the crew ${work}, ${parkedWords}${model}${streak === undefined ? "" : `, ${streak}`}, and ${needs}.`;
     }
     return `Quiet night, nobody woken: while you slept the crew ${work}; ${parkedWords} and ${needs}.`;
   }
