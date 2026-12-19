@@ -652,8 +652,11 @@ The target is the fork of the Python library that the crew works on. Set it up l
 
 ## AI tools used
 
-- **Tirion** (builder): wrote the code, and is the Fixer that the crew calls
-- **Claude Code** (review): reviews the changes
+- **Tirion** (Sonar): wrote the project code, and is the Fixer and the Reviewer the crew calls at night.
+- **Claude models through Tirion**: the Fixer runs Claude Opus 5.5 and the Reviewer Claude Sonnet 5.5, through
+  Tirion's Claude plan provider.
+- **Claude Code** (Anthropic): code review, test-suite runs and pull request handling. It wrote none of the project
+  code.
 
 ## Contributing
 
