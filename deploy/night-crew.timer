@@ -1,0 +1,14 @@
+# Starts night-crew.service once a day at 19:00 UTC. No script enables it; a person does, as the README says in
+# "Run it every night". state/STOP and `systemctl --user disable night-crew.timer` still win.
+[Unit]
+Description=Night Crew: start the night on a schedule
+
+[Timer]
+OnCalendar=*-*-* 19:00:00 UTC
+# A start missed while the machine was off or the timer was stopped is never run late.
+Persistent=false
+AccuracySec=1min
+Unit=night-crew.service
+
+[Install]
+WantedBy=timers.target

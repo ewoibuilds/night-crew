@@ -583,6 +583,24 @@ restricts for user units on this host. They need a system unit with `User=nightc
 Check the units without installing them, as `nightcrew`: `systemd-analyze --user verify deploy/*.service deploy/*.timer`.
 It names a missing `~/.local/bin/node` or `~/night-crew`.
 
+## Run it every night
+
+`deploy/night-crew.timer` starts `night-crew.service` every day at 19:00 UTC (`OnCalendar=*-*-* 19:00:00 UTC`). It has
+`Persistent=false`, so a start missed while the machine was off is never run late: the crew waits for the next evening.
+No script enables it. To use it, as `nightcrew`, after the install above:
+
+```sh
+systemctl --user link ~/night-crew/deploy/night-crew.timer
+systemctl --user daemon-reload
+systemctl --user enable --now night-crew.timer
+```
+
+See the next start with `systemctl --user list-timers night-crew.timer`. To change the time, `systemctl --user edit
+night-crew.timer` sets another `OnCalendar=`.
+
+The switches still win. A night the timer starts while `state/STOP` is present stops at once, and
+`systemctl --user disable --now night-crew.timer` ends the schedule; the next start is then by hand again.
+
 ## Tests
 
 ```sh
