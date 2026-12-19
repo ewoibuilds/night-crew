@@ -54,7 +54,8 @@ export class CheckpointHandler {
   /** Only now, with the step saved, is its message acknowledged and the next one sent. */
   private async handOver(): Promise<void> {
     const { services, job, finished } = this.run;
-    if (isTerminal(job.state)) finished.abort();
+    // A job back in PLANNED waits for its next run, which starts again from the lease.
+    if (isTerminal(job.state) || job.state === "PLANNED") finished.abort();
     await services.mailbox.acknowledgeDone();
     const next = services.store.deliveries.current(job.key);
     if (next !== undefined) await services.mailbox.send(next);

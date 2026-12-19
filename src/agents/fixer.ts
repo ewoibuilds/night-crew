@@ -3,7 +3,7 @@ import { asksText } from "../adapters/tirion-stream.js";
 import type { Finding } from "../domain/findings.js";
 import type { WorktreeState } from "../adapters/types.js";
 import { fixCommitMessage } from "../domain/job-key.js";
-import { failedAttempt, parked, passed, skipped, type StepResult } from "../domain/step-result.js";
+import { failedAttempt, parked, passed, returned, skipped, type StepResult } from "../domain/step-result.js";
 import { FatalError } from "../domain/stop-reasons.js";
 import type { JobRun } from "../omega/job-run.js";
 import type { TokenSpend } from "../store/tokens.js";
@@ -12,7 +12,8 @@ import { buildBrief } from "./fixer-brief.js";
 
 function briefFor({ job, attempt, services }: JobRun): string {
   const { attempts, findings } = services.store;
-  const earlier = attempts.ofJob(job.key).filter(({ number }) => number < attempt.number);
+  // A discarded attempt never reached the model, so it has nothing to tell the next one.
+  const earlier = attempts.ofJob(job.key).filter(({ number, status }) => number < attempt.number && status !== "discarded");
   return buildBrief(
     job,
     earlier.map((item) => ({ attempt: item, findings: findings.ofAttempt(item.id) })),
@@ -63,6 +64,11 @@ export async function fix(run: JobRun): Promise<StepResult> {
   const data = { attempt: attempt.number, session: result.sessionId, exit: result.exitCode, classification: result.classification };
   const { action, reason } = judge(run, result);
   if (action === "fatal") throw new FatalError(`The Fixer cannot run: ${services.mask(reason)}.`);
+  if (action === "model_unavailable") {
+    // Tirion's text stays out of the note: only the run log keeps its masked, cut `failed` message.
+    const note = `the Fixer could not reach the model (${reason}); attempt ${attempt.number} is discarded and the job waits for the model`;
+    return returned(attempt.id, note, { role: "fixer", failed: result.failedMessage ?? null }, { data });
+  }
   if (action === "park_denied") {
     const counts = { denied: result.permissionsDenied ?? null, tool_calls: result.toolCalls ?? null, tool_successes: result.toolSuccesses ?? null };
     return parked("permission_denied", `the Fixer was denied a permission: ${reason}; no retry tonight`, {

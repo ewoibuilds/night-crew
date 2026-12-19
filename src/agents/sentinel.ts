@@ -14,8 +14,10 @@ function problemsOf(store: CrewStore, job: Job): string[] {
   if ((job.state === "PR_OPEN" || job.state === "MERGED" || job.state === "HELD_FOR_PERSON") && job.prNumber === null) problems.push(`${job.key} is ${job.state} without a pull request`);
   const merged = job.candidateSha === null ? undefined : store.intents.find(job.key, "merge", job.candidateSha)?.result;
   if (job.state === "MERGED" && merged !== job.candidateSha) problems.push(`${job.key} is MERGED without a confirmed merge`);
-  // A finished job can make no new attempt, and one finished under an earlier, higher limit is no problem.
-  if (!isTerminal(job.state) && store.attempts.ofJob(job.key).length > MAX_ATTEMPTS) problems.push(`${job.key} has more than ${MAX_ATTEMPTS} attempts`);
+  // A finished job can make no new attempt, and one finished under an earlier, higher limit is no problem. A discarded
+  // attempt never reached the model and counts as not started.
+  const counted = store.attempts.ofJob(job.key).filter(({ status }) => status !== "discarded");
+  if (!isTerminal(job.state) && counted.length > MAX_ATTEMPTS) problems.push(`${job.key} has more than ${MAX_ATTEMPTS} attempts`);
   return problems;
 }
 

@@ -6,6 +6,7 @@ import { DeliveryStore } from "./deliveries.js";
 import { FindingStore } from "./findings.js";
 import { IntentStore } from "./intents.js";
 import { JobStore } from "./jobs.js";
+import { ModelOutages } from "./model-outages.js";
 import { NightCounts } from "./night-counts.js";
 import { NightHolds } from "./night-holds.js";
 import { Outbox } from "./outbox.js";
@@ -31,6 +32,7 @@ export class CrewStore {
   readonly counts: NightCounts;
   readonly slack: SlackMessageStore;
   readonly holds: NightHolds;
+  readonly outages: ModelOutages;
 
   constructor(readonly db: Database) {
     this.jobs = new JobStore(db);
@@ -48,6 +50,7 @@ export class CrewStore {
     this.counts = new NightCounts(db);
     this.slack = new SlackMessageStore(db);
     this.holds = new NightHolds(db);
+    this.outages = new ModelOutages(db);
   }
 
   static open(file: string): CrewStore {

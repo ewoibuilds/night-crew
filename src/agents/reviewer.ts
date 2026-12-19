@@ -1,13 +1,13 @@
 import type { ReviewOutcome } from "../adapters/types.js";
 import type { Finding } from "../domain/findings.js";
-import { failedAttempt, parked, passed, skipped, type StepResult } from "../domain/step-result.js";
+import { failedAttempt, parked, passed, returned, skipped, type StepResult } from "../domain/step-result.js";
 import type { JobRun } from "../omega/job-run.js";
 import type { ReviewVerdict } from "../store/reviews.js";
 import type { TokenSpend } from "../store/tokens.js";
 import { MAX_REVIEW_DIFF_BYTES, reviewDiffBytes } from "./reviewer-brief.js";
 import { candidateIsUnchanged } from "./verifier.js";
 
-const OUTCOMES: ReadonlySet<unknown> = new Set(["approved", "refused", "undecided", "permission_denied"]);
+const OUTCOMES: ReadonlySet<unknown> = new Set(["approved", "refused", "undecided", "permission_denied", "model_unavailable"]);
 
 const NO_REASON = "no reason was given";
 
@@ -68,6 +68,10 @@ export async function review(run: JobRun): Promise<StepResult> {
     return parked("review_changed_files", "the worktree changed during a review that must only read", { spend });
   }
   if (!isOutcome(answer)) return parked("unexplained", "the Reviewer's verdict was not recognised", { spend });
+  if (answer.outcome === "model_unavailable") {
+    const note = `${answer.cause}; attempt ${run.attempt.number} is discarded and the job waits for the model`;
+    return returned(run.attempt.id, note, { role: "reviewer", failed: answer.failedMessage ?? null });
+  }
   // Every note below is the crew's own text. The model's reasons are saved as findings only.
   const findings = { findings: asFindings(answer.reasons), findingsAttemptId: run.attempt.id, spend };
   if (answer.outcome === "permission_denied") return parked("permission_denied", answer.cause, findings);

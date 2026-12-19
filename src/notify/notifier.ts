@@ -10,7 +10,7 @@ import type { SlackMessageStore } from "../store/slack-messages.js";
 import type { CrewStore } from "../store/store.js";
 import type { Clock } from "../util/clock.js";
 import { buildBlocks, type SlackContent } from "./blocks.js";
-import { criticalContent, nightStartContent, summaryContent, type SummaryFacts } from "./messages.js";
+import { criticalContent, modelReachableContent, modelUnavailableContent, nightStartContent, summaryContent, type SummaryFacts } from "./messages.js";
 import { ACTIVE_ROUTES, ROUTES, routeOf, type MessageKind, type RouteName } from "./routes.js";
 import { SlackWebhook, type SendResult, type SlackSettings } from "./slack.js";
 
@@ -28,7 +28,7 @@ const ONCE = Number.POSITIVE_INFINITY;
 const CRITICAL_SEVERITIES = new Set(["BLOCKER", "CRITICAL"]);
 const STOPS_TO_SEND = new Set(["crash_loop", "circuit_open", "fatal"]);
 /** Kinds sent once for their key, however long ago the last one was. */
-const SENT_ONCE: ReadonlySet<MessageKind> = new Set<MessageKind>(["crew_stop", "night_start", "main_gate_red"]);
+const SENT_ONCE: ReadonlySet<MessageKind> = new Set<MessageKind>(["crew_stop", "night_start", "main_gate_red", "model_unavailable", "model_reachable"]);
 
 const text = (value: unknown): string => (typeof value === "string" || typeof value === "number" ? String(value) : "");
 
@@ -199,8 +199,22 @@ export class Notifier {
     if (line.event === "crew.start" && line.result === NEW_RUN) {
       const gate = line.data?.["main_gate"];
       const main = typeof gate === "string" ? { gate, sha: text(line.data?.["main_gate_sha"]) || null, heldByCrew: line.data?.["held_by_crew"] === true } : undefined;
-      const content = nightStartContent(line.data?.["hold_merges"] === true, this.options.autonomy ?? AUTONOMY, main);
+      const reachable = line.data?.["model_reachable"];
+      const model = typeof reachable === "boolean" ? reachable : undefined;
+      const content = nightStartContent(line.data?.["hold_merges"] === true, this.options.autonomy ?? AUTONOMY, main, model);
       return { kind: "night_start", key: `night_start:${runId}`, content };
+    }
+    // Both are built from the crew's own times and counts only; Tirion's message in the line is never read here.
+    if (line.event === "model.unavailable") {
+      const since = text(line.data?.["since"]);
+      const minutes = Number(line.data?.["probe_minutes"]);
+      const content = modelUnavailableContent(since, Number.isInteger(minutes) && minutes > 0 ? minutes : 10);
+      return { kind: "model_unavailable", key: `model_unavailable:${runId}:${since}`, content };
+    }
+    if (line.event === "model.reachable") {
+      const since = text(line.data?.["since"]);
+      const content = modelReachableContent(since, text(line.data?.["until"]), Number(line.data?.["minutes"]) || 0);
+      return { kind: "model_reachable", key: `model_reachable:${runId}:${since}`, content };
     }
     if (line.event === "merges.held_by_crew") {
       const sha = text(line.data?.["sha"]) || "an unknown commit";

@@ -1,4 +1,4 @@
-export const SCHEMA_VERSION = 8;
+export const SCHEMA_VERSION = 9;
 
 /** The tables of version 1. A new database gets them and then every migration, so it is the same as a migrated one. */
 export const SCHEMA = `
@@ -225,5 +225,13 @@ ALTER TABLE jobs ADD COLUMN checks_since TEXT;
 ALTER TABLE jobs ADD COLUMN change_kind TEXT CHECK (change_kind IS NULL OR change_kind IN ('tests', 'docs', 'library', 'other'));
 ALTER TABLE jobs ADD COLUMN autonomy_mode TEXT CHECK (autonomy_mode IS NULL OR autonomy_mode IN ('automerge', 'pr-only', 'skip'));
 ALTER TABLE jobs ADD COLUMN held_by TEXT CHECK (held_by IS NULL OR held_by IN ('policy', 'switch'));
+`,
+  9: `
+CREATE TABLE model_outages (
+  run_id TEXT NOT NULL REFERENCES runs (run_id),
+  started_at TEXT NOT NULL,
+  ended_at TEXT,
+  PRIMARY KEY (run_id, started_at)
+) STRICT;
 `,
 };

@@ -5,6 +5,7 @@ import { UnknownTransitionError } from "../domain/transitions.js";
 import type { Job } from "../store/jobs.js";
 import { sumOf, type TokenSpend } from "../store/tokens.js";
 import { limitText, MAX_EVIDENCE_BYTES, MAX_FINDING_BYTES } from "../util/limit-text.js";
+import { beginOutage } from "./model-outage.js";
 import { timeOf, type CrewServices } from "./services.js";
 
 export interface StepCheckpoint {
@@ -28,6 +29,7 @@ function targetState({ result, to, checkpoint }: JobUpdate): JobState | undefine
   if (result.result === "parked") return "PARKED";
   if (result.result === "superseded") return "SUPERSEDED";
   if (result.result === "held") return "HELD_FOR_PERSON";
+  if (result.result === "returned") return "PLANNED";
   return result.result === "passed" && checkpoint !== undefined ? STATE_AFTER[checkpoint.step] : undefined;
 }
 
@@ -82,6 +84,7 @@ function saveInTransaction(services: CrewServices, update: JobUpdate, to: JobSta
   }
   if (result.diff !== undefined) store.attempts.keepDiff(result.diff.attemptId, limitText(mask(result.diff.patch), MAX_EVIDENCE_BYTES));
   if (result.hold !== undefined) store.holds.add(services.runId, { ...result.hold, at, note: mask(result.hold.note) });
+  if (result.outage !== undefined) beginOutage(services, at, { ...result.outage, job });
   const spent = result.spend === undefined ? {} : saveSpend(services, job, result.spend, at);
   if (checkpoint !== undefined) {
     journal.save({
@@ -115,7 +118,8 @@ function saveInTransaction(services: CrewServices, update: JobUpdate, to: JobSta
       },
     });
   }
-  if (isTerminal(saved.state)) {
+  // A job back in PLANNED starts its next run from the lease, with no checkpoint and no open message.
+  if (isTerminal(saved.state) || saved.state === "PLANNED") {
     store.checkpoints.clear(job.key);
     store.deliveries.finish(job.key, at);
   } else if (checkpoint?.nextStep !== undefined) {

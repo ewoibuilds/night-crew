@@ -114,6 +114,27 @@ export function readDeniedAsks(stream: string, worktree: string, mask: Mask = cr
   return total === 0 ? undefined : { lines, total };
 }
 
+/** The most characters of a `failed` message that the run log keeps. */
+export const MAX_FAILED_CHARS = 200;
+
+/**
+ * The message of the last `failed` event in the stream, without control characters, masked, then cut. Empty when the
+ * event has no message; undefined when the stream holds no `failed` event. It is Tirion's text: for the run log only.
+ */
+export function readFailedMessage(stream: string, mask: Mask = createMask()): string | undefined {
+  let found: string | undefined;
+  for (const line of stream.split("\n")) {
+    const event = eventOf(line);
+    if (event?.type !== "failed") continue;
+    const message = event.data["message"];
+    found = typeof message === "string" ? message : "";
+  }
+  if (found === undefined) return undefined;
+  const clean = mask(withoutControls(found).replace(/\s+/gu, " ").trim());
+  const chars = [...clean];
+  return chars.length <= MAX_FAILED_CHARS ? clean : `${chars.slice(0, MAX_FAILED_CHARS).join("").trimEnd()}...`;
+}
+
 /** The asks in words for a reason or a finding: the lines, or that none were recorded. */
 export function asksText(asks: DeniedAsks | undefined): string {
   if (asks === undefined) return ASKS_NOT_RECORDED;

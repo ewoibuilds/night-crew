@@ -65,6 +65,10 @@ export class TirionReviewer implements Reviewer {
     const { action, reason } = judgeRun(result, { crewStopped: context.signal.aborted });
     if (action === "fatal") throw new FatalError(`The Reviewer cannot run: ${reason}.`);
     const spent = { tokens: result.tokens, usdMicros: result.usdMicros ?? null };
+    if (action === "model_unavailable") {
+      const failed = result.failedMessage === undefined ? {} : { failedMessage: result.failedMessage };
+      return { outcome: "model_unavailable", reasons: [], cause: `the Reviewer could not reach the model (${reason})`, ...spent, ...failed };
+    }
     if (action === "park_denied") {
       return { outcome: "permission_denied", reasons: [asksText(result.deniedAsks)], cause: `the Reviewer was denied a permission: ${reason}`, ...spent };
     }

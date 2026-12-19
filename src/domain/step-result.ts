@@ -13,9 +13,10 @@ import type { ParkReason } from "./states.js";
 export interface StepResult {
   /**
    * `skipped` passes an earlier failure on without doing the step's work. `held` ends the job with its pull request
-   * open for a person; only `update` and `merge` return it.
+   * open for a person; only `update` and `merge` return it. `returned` sends the job back to PLANNED with its attempt
+   * discarded, because the model could not be reached; only `fix` and `review` return it.
    */
-  readonly result: "passed" | "failed" | "skipped" | "parked" | "superseded" | "held";
+  readonly result: "passed" | "failed" | "skipped" | "parked" | "superseded" | "held" | "returned";
   readonly note: string;
   /** Only `decide` sets this: whether the workflow goes back to a new attempt. */
   readonly again: boolean;
@@ -34,6 +35,11 @@ export interface StepResult {
   readonly diff?: { readonly attemptId: string; readonly patch: string };
   /** A limit an outside cap used up for the rest of the night, saved with the step. */
   readonly hold?: { readonly what: HeldLimit; readonly note: string };
+  /**
+   * Only a `returned` result sets this: the model could not be reached. `failed` is the masked, cut message of Tirion's
+   * `failed` event, for the run log only.
+   */
+  readonly outage?: { readonly role: "fixer" | "reviewer"; readonly failed: string | null };
 }
 
 type Extra = Omit<StepResult, "result" | "note" | "again">;
@@ -67,7 +73,36 @@ export const failedAttempt = (id: string, note: string, findings: readonly Findi
   ...extra,
 });
 
-const RESULTS: ReadonlySet<unknown> = new Set(["passed", "failed", "skipped", "parked", "superseded", "held"]);
+/** The details of a job that holds no attempt, as before its worktree was made. */
+const NO_ATTEMPT: Partial<JobDetails> = {
+  attemptId: null,
+  baseSha: null,
+  candidateSha: null,
+  fingerprint: null,
+  behaviour: null,
+  checksSince: null,
+};
+
+/**
+ * The model was not reached, so the attempt is discarded as if it never started and the job goes back to PLANNED. It
+ * uses no attempt and no Fixer run. `note` is the crew's own words.
+ */
+export const returned = (
+  attemptId: string,
+  note: string,
+  outage: NonNullable<StepResult["outage"]>,
+  extra: Omit<Extra, "attempt" | "outage" | "details"> = {},
+): StepResult => ({
+  result: "returned",
+  note,
+  again: false,
+  attempt: { id: attemptId, status: "discarded", detail: note },
+  details: NO_ATTEMPT,
+  outage,
+  ...extra,
+});
+
+const RESULTS: ReadonlySet<unknown> = new Set(["passed", "failed", "skipped", "parked", "superseded", "held", "returned"]);
 
 export const toToolOutput = (result: StepResult): JsonObject => JSON.parse(JSON.stringify(result)) as JsonObject;
 

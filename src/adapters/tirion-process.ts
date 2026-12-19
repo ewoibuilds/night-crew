@@ -6,7 +6,7 @@ import { ATTEMPT_ID_VARIABLE } from "../domain/attempt-id.js";
 import { FatalError } from "../domain/stop-reasons.js";
 import type { Mask } from "../runlog/mask.js";
 import { readResultFile, readTirionResult, type TirionResult } from "./tirion-result.js";
-import { readDeniedAsks, streamToKeep } from "./tirion-stream.js";
+import { readDeniedAsks, readFailedMessage, streamToKeep } from "./tirion-stream.js";
 import type { AttemptContext } from "./types.js";
 
 /** The only names a Tirion child gets. Every other variable of the crew, tokens and webhooks above all, stays out. */
@@ -72,5 +72,10 @@ export async function runTirion(context: AttemptContext, host: HostPaths, run: T
   keepStream(run.streamFile, stdout);
   const result = readTirionResult(exitCode, readResultFile(run.resultFile));
   const deniedAsks = readDeniedAsks(stdout, context.worktree, run.mask);
-  return deniedAsks === undefined ? result : { ...result, deniedAsks };
+  const failedMessage = readFailedMessage(stdout, run.mask);
+  return {
+    ...result,
+    ...(deniedAsks === undefined ? {} : { deniedAsks }),
+    ...(failedMessage === undefined ? {} : { failedMessage }),
+  };
 }

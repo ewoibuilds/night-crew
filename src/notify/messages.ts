@@ -66,6 +66,26 @@ export function reportContent(facts: ReportFacts, reason: string, file: string):
   };
 }
 
+/** What a person does when the model cannot be reached. */
+export const MODEL_SIGN_IN_FIX = "Sign in again as the nightcrew user (`claude auth login`), then check `tirion providers show claude-plan`.";
+
+/** Once per outage of the model. Every word is the crew's own: Tirion's text never reaches it. */
+export function modelUnavailableContent(since: string, probeMinutes: number): SlackContent {
+  return criticalContent("The model is not reachable: the crew's Claude sign-in may have been lost.", `not reachable since ${since}`, [
+    MODEL_SIGN_IN_FIX,
+    `The crew checks again every ${probeMinutes} minutes and goes on by itself.`,
+  ]);
+}
+
+/** Once when a probe reaches the model again after an outage. */
+export function modelReachableContent(since: string, until: string, minutes: number): SlackContent {
+  return {
+    severity: "info",
+    fact: "The model is reachable again",
+    parts: [{ type: "lines", lines: [`The model was not reachable for ${minutes} min, from ${since} to ${until}.`, "The night goes on from its next job."] }],
+  };
+}
+
 /** Main's gate as the crew read it at the start of a night. */
 export interface MainGateAtStartFacts {
   /** The gate's status, or why it was not read. */
@@ -79,15 +99,17 @@ export interface MainGateAtStartFacts {
  * Sent once when a new run starts: the merge switch as read at the start, main's gate, and the autonomy table the night
  * runs with. The switch is read again at every merge, so it can change during the night.
  */
-export function nightStartContent(holdMerges: boolean, autonomy: AutonomyTable, main?: MainGateAtStartFacts): SlackContent {
+export function nightStartContent(holdMerges: boolean, autonomy: AutonomyTable, main?: MainGateAtStartFacts, modelReachable?: boolean): SlackContent {
   const switchWords = mergeSwitchWords(holdMerges);
   const mainGate = main === undefined ? [] : [{ label: "Main's gate", value: main.sha === null ? main.gate : `${main.gate} at ${main.sha}` }];
+  const model =
+    modelReachable === undefined ? [] : [{ label: "Model", value: modelReachable ? "reachable" : "not reachable, the night waits for it" }];
   const heldByCrew = main?.heldByCrew === true;
   return {
-    severity: heldByCrew ? "warning" : "info",
+    severity: heldByCrew || modelReachable === false ? "warning" : "info",
     fact: switchWords,
     parts: [
-      { type: "fields", fields: [{ label: "Merge switch", value: `${switchWords} (state/HOLD_MERGES ${holdMerges ? "present" : "absent"})` }, ...mainGate] },
+      { type: "fields", fields: [{ label: "Merge switch", value: `${switchWords} (state/HOLD_MERGES ${holdMerges ? "present" : "absent"})` }, ...mainGate, ...model] },
       ...(heldByCrew
         ? [
             { type: "lines" as const, lines: [`Main's gate is ${main?.gate ?? ""} at ${main?.sha ?? ""}; the crew turned merges off for this night and later ones.`] },

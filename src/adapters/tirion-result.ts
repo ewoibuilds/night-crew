@@ -32,6 +32,13 @@ export interface TirionResult {
   readonly toolSuccesses?: number | null;
   /** The asks Tirion denied, read from the run's event stream. Missing when the stream recorded none. */
   readonly deniedAsks?: DeniedAsks;
+  /** `model_steps` from the result file: the model requests that were answered. Missing or null when not reported. */
+  readonly modelSteps?: number | null;
+  /**
+   * Set when the event stream holds a `failed` event: its message, cleaned, masked and cut, for the run log only. It is
+   * Tirion's text, so it never reaches a note, Slack or a pull request. Empty when the event had no message.
+   */
+  readonly failedMessage?: string;
 }
 
 /**
@@ -42,9 +49,19 @@ export interface TirionResult {
  * - `retry_once`: the connection was lost.
  * - `crew_stopped`: the crew stopped the run, so the run decides nothing; on restart the attempt is settled as `killed`.
  * - `park_denied`: Tirion denied a permission. The job parks, with no retry tonight, since a retry would ask again.
+ * - `model_unavailable`: the run failed before the model answered any request. An outage of an outside service: the
+ *   attempt is not spent, the job goes back to PLANNED and the night waits for the model.
  * - `count_attempt`: anything else uses the attempt.
  */
-export type CrewAction = "continue" | "count_attempt" | "retry_once" | "fatal" | "hold_fixer_runs" | "crew_stopped" | "park_denied";
+export type CrewAction =
+  | "continue"
+  | "count_attempt"
+  | "retry_once"
+  | "fatal"
+  | "hold_fixer_runs"
+  | "crew_stopped"
+  | "park_denied"
+  | "model_unavailable";
 
 export interface RunJudgement {
   readonly action: CrewAction;
@@ -66,6 +83,16 @@ export const permissionCounts = ({ permissionsDenied, toolCalls, toolSuccesses }
   `denied ${countText(permissionsDenied)}, tool calls ${countText(toolCalls)}, tool successes ${countText(toolSuccesses)}`;
 
 /**
+ * The run failed before the model answered a single request: no model step and no token count in the result file, and
+ * a `failed` event in the stream. Only fields the crew already reads decide it, never Tirion's text.
+ */
+export function modelNeverAnswered({ exitCode, classification, modelSteps, tokens, failedMessage }: TirionResult): boolean {
+  if (exitCode === 0 || classification === "success") return false;
+  const noStep = modelSteps === undefined || modelSteps === null || modelSteps === 0;
+  return noStep && tokens === null && failedMessage !== undefined;
+}
+
+/**
  * Judges a run by its exit code and the classification in its result file. A wrong command stops the night, so it can
  * never use up the attempts of every job. A denied permission parks only its own job: the denial already protected the
  * crew. `crewStopped` is true when the crew's own stop ended the run. The final text never reaches the reason: it can
@@ -81,6 +108,9 @@ export function judgeRun(result: TirionResult, { crewStopped }: { readonly crewS
   }
   if (classification === "budget_cap") return { action: "hold_fixer_runs", reason: `Tirion's budget cap was reached: ${ended(result)}` };
   if (KILLED.has(exitCode) && crewStopped) return { action: "crew_stopped", reason: `the crew stopped the run: ${ended(result)}` };
+  if (modelNeverAnswered(result)) {
+    return { action: "model_unavailable", reason: `the model answered no request (no model step, no token count): ${ended(result)}` };
+  }
   if (exitCode === 75 || classification === "connection_lost") return { action: "retry_once", reason: `the connection was lost: ${ended(result)}` };
   return { action: "count_attempt", reason: ended(result) };
 }
@@ -158,6 +188,7 @@ export function readTirionResult(exitCode: number, resultText: string | undefine
     permissionsDenied: countOf(fields, "permissions", "denied"),
     toolCalls: countOf(fields, "tools", "calls"),
     toolSuccesses: countOf(fields, "tools", "successes"),
+    modelSteps: countOf({ steps: fields }, "steps", "model_steps"),
     ...(fields?.["structured_output"] === undefined ? {} : { structuredOutput: fields["structured_output"] }),
   };
 }
