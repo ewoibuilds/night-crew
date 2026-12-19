@@ -92,6 +92,8 @@ summary{cursor:pointer;color:var(--muted);font-size:13px}
 .flag .do{font-size:14px}
 .meter{display:inline-block;width:64px;height:8px;border-radius:4px;background:var(--grid);vertical-align:middle;margin-right:8px;overflow:hidden}
 .meter span{display:block;height:8px;border-radius:4px;background:var(--c3)}
+.trends{grid-template-columns:repeat(auto-fill,minmax(340px,1fr))}
+.card h3{margin:0 0 12px}
 .day{margin-top:40px}
 .day h3{display:flex;gap:10px;align-items:baseline;flex-wrap:wrap;margin:0 0 6px}
 footer{margin-top:64px;padding-top:20px;border-top:1px solid var(--line);color:var(--muted);font-size:13px}

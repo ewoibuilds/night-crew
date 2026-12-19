@@ -1,3 +1,4 @@
+import { basename, dirname } from "node:path";
 import { isAllowedLink, type LinkSettings } from "../domain/links.js";
 import { hashLine, type LogLine } from "../runlog/chain.js";
 import { listLogFiles, readCompleteLines, readEvents } from "../runlog/log-files.js";
@@ -23,6 +24,7 @@ import {
 import { list, oneLine, plain, type ValueText } from "./plain.js";
 import { TokensAndValue, type SpendFacts } from "./tokens-and-value.js";
 import { ChartFacts, type NightCharts } from "./night-charts.js";
+import { DRY_RUN_COPY, writeCrewDashboard } from "./crew-dashboard.js";
 
 export { CONTINUED_RUN, NEW_RUN } from "./night-story.js";
 
@@ -33,6 +35,8 @@ export interface ReportTarget {
   readonly timeZone?: string;
   /** The fork and the SonarQube project, for links. Without them the report names pull requests without links. */
   readonly links?: LinkSettings;
+  /** Where a warning goes, such as the crew dashboard not written. Without it, standard error. */
+  readonly warn?: (note: string) => void;
 }
 
 export interface ReportOptions {
@@ -416,7 +420,7 @@ function lastLogHash(runsFolder: string): string | undefined {
  * Uses nothing but the log. The folder is the UTC date on which the run started. Writes the Markdown report and the
  * HTML dashboard beside it, both masked and written atomically. Returns the Markdown report's path below the runs folder.
  */
-export function writeMorningReport({ runsFolder, runId, mask, timeZone, links }: ReportTarget): string {
+export function writeMorningReport({ runsFolder, runId, mask, timeZone, links, warn }: ReportTarget): string {
   const events = readEvents(runsFolder, runId);
   const { markdown, html } = reportFiles(events, runId);
   const options: ReportOptions = { runId, ...(links === undefined ? {} : { links }) };
@@ -425,6 +429,18 @@ export function writeMorningReport({ runsFolder, runId, mask, timeZone, links }:
   const hash = lastLogHash(runsFolder);
   const page = buildDashboard(facts, { timeZone, links: links ?? {}, mask, markdownFile: markdown, ...(hash === undefined ? {} : { lastHash: hash }) });
   writeFileAtomic(safePath(runsFolder, html), mask(page));
+  // Best effort: the crew dashboard is derived, so a failure is a warning and the night's report stands.
+  const top = DRY_RUN_COPY.test(basename(runsFolder)) ? dirname(runsFolder) : runsFolder;
+  try {
+    writeCrewDashboard({ runsFolder: top, mask, ...(timeZone === undefined ? {} : { timeZone }), ...(links === undefined ? {} : { links }) });
+  } catch (error) {
+    const why = error instanceof Error ? error.message : String(error);
+    (warn ?? warnOnStderr)(`the crew dashboard runs/index.html was not written: ${mask(why).split("\n", 1)[0] ?? ""}`);
+  }
   return markdown;
 }
+
+const warnOnStderr = (note: string): void => {
+  process.stderr.write(`Warning: ${note}\n`);
+};
 

@@ -32,6 +32,12 @@ export function barPath(x: number, y: number, width: number, height: number): st
   return `M${n(x)},${n(y)}H${n(x + width - r)}A${n(r)},${n(r)} 0 0 1 ${n(x + width)},${n(y + r)}V${n(y + height - r)}A${n(r)},${n(r)} 0 0 1 ${n(x + width - r)},${n(y + height)}H${n(x)}Z`;
 }
 
+/** A vertical bar standing on its base: 4-unit rounded corners at the top, the data end. */
+export function vbarPath(x: number, y: number, width: number, height: number): string {
+  const r = Math.max(0, Math.min(4, width / 2, height / 2));
+  return `M${n(x)},${n(y + height)}V${n(y + r)}A${n(r)},${n(r)} 0 0 1 ${n(x + r)},${n(y)}H${n(x + width - r)}A${n(r)},${n(r)} 0 0 1 ${n(x + width)},${n(y + r)}V${n(y + height)}Z`;
+}
+
 /** The part of a page every chart shares: values masked then escaped, links checked. */
 export class PageParts {
   constructor(

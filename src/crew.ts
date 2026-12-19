@@ -307,7 +307,8 @@ async function finish({ services, log, start, notifier }: OpenedCrew, { reason, 
   });
   journal.flush();
   const links = linkSettingsOf(services);
-  const reportFile = await report({ runsFolder: folders.runs, runId, mask, links });
+  const warn = (note: string): void => journal.write({ agent: "reporter", event: "report.warning", result: note });
+  const reportFile = await report({ runsFolder: folders.runs, runId, mask, links, warn });
   if (notifier !== undefined) await notifier.finish(reportMessage(folders.runs, runId, reason, reportFile, links));
   store.runs.end(start, reason, adapters.clock.now().toISOString());
   log.close();

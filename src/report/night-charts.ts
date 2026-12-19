@@ -171,6 +171,16 @@ function resultOf(line: LogLine): string {
   return "worked";
 }
 
+/** The suggestions a rule's own figures give, at the fixed thresholds. `when` names the span, such as "tonight". */
+export function scoreSuggestions(score: RuleScore, when = "tonight"): RuleSuggestion[] {
+  const found: RuleSuggestion[] = [];
+  if (score.refusals >= SUGGEST.refusals) found.push(suggestion("person_reads", score.rule, `suggest a person reads the next ${score.rule} fix`, `${score.refusals} Reviewer refusals ${when}`));
+  if (score.jobs >= SUGGEST.workingJobs && score.merged === score.jobs && score.refusals === 0 && score.gateFails === 0) {
+    found.push(suggestion("keep", score.rule, `${score.rule} is working well, keep its mode`, `${score.merged} of ${score.jobs} merged, no refusal, no gate fail`));
+  }
+  return found;
+}
+
 /** The facts behind the night's charts and its decision panel, from the log only. */
 export class ChartFacts {
   private readonly lastStates: Map<string, LogLine>;
@@ -298,12 +308,7 @@ export class ChartFacts {
     for (const { rule, file, jobs } of parkedIn.values()) {
       if (jobs >= SUGGEST.parkedInFile) found.push(suggestion("pr_only", rule, `suggest pr-only for ${rule} in ${file}`, `${jobs} jobs parked there tonight`, file));
     }
-    for (const score of scores) {
-      if (score.refusals >= SUGGEST.refusals) found.push(suggestion("person_reads", score.rule, `suggest a person reads the next ${score.rule} fix`, `${score.refusals} Reviewer refusals tonight`));
-      if (score.jobs >= SUGGEST.workingJobs && score.merged === score.jobs && score.refusals === 0 && score.gateFails === 0) {
-        found.push(suggestion("keep", score.rule, `${score.rule} is working well, keep its mode`, `${score.merged} of ${score.jobs} merged, no refusal, no gate fail`));
-      }
-    }
+    for (const score of scores) found.push(...scoreSuggestions(score));
     return found;
   }
 

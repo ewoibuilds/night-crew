@@ -33,6 +33,7 @@ import { createMask } from "./runlog/mask.js";
 import { verifyLog } from "./runlog/verify.js";
 import { readEvents } from "./runlog/log-files.js";
 import { dashboardOf, writeMorningReport } from "./report/morning-report.js";
+import { DRY_RUN_FOLDER, writeCrewDashboard } from "./report/crew-dashboard.js";
 import { linkSettingsOf, type LinkSettings } from "./domain/links.js";
 import { systemClock } from "./util/clock.js";
 import { safePath } from "./util/safe-path.js";
@@ -40,7 +41,7 @@ import { safePath } from "./util/safe-path.js";
 const STATE_FOLDER = resolve("state");
 const RUNS_FOLDER = resolve("runs");
 const WORKTREES_FOLDER = resolve("worktrees");
-const DRY_RUN = "dry-run";
+const DRY_RUN = DRY_RUN_FOLDER;
 const PROBLEM_FOUND = 1;
 /** The crew's own scripts, beside `dist`: `sandbox.sh` and `verify/`. */
 const SCRIPTS = fileURLToPath(new URL("../../scripts/", import.meta.url));
@@ -242,6 +243,17 @@ function reportCommand(): number {
   return 0;
 }
 
+/** `dashboard` writes `runs/index.html` from every run log under `runs/`, dry runs included. */
+function dashboardCommand(): number {
+  if (process.argv.length > 3) {
+    print(["Usage: night-crew dashboard. Nothing written."]);
+    return PROBLEM_FOUND;
+  }
+  const { file, runs } = writeCrewDashboard({ runsFolder: RUNS_FOLDER, mask: createMask(checkConfig(process.env).secrets), links: reportLinks() });
+  print([`Written: runs/${file} (${runs} ${runs === 1 ? "run" : "runs"})`]);
+  return 0;
+}
+
 /** Exits 0 only when a reboot should start the crew again. */
 function nightOpen(): number {
   const { resume, why } = nightToResume(stateFiles(STATE_FOLDER).database);
@@ -258,6 +270,7 @@ const COMMANDS: Readonly<Record<string, () => number | Promise<number>>> = {
   probe,
   "slack-preview": slackPreviewCommand,
   report: reportCommand,
+  dashboard: dashboardCommand,
 };
 
 disableTelemetry();
