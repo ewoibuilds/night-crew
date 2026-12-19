@@ -109,12 +109,15 @@ test("the At a glance fields come first, with figures from the log", () => {
   );
 });
 
-test("14 SKIPPED lines on two workflow files are one line with the count, the files and the rules", () => {
-  const parked = linesOf(message(night18Dec(), "fatal")).filter((text) => text.startsWith("• SKIPPED") || text.startsWith("• PARKED"));
-  assert.deepEqual(parked, [
-    `• SKIPPED: 14 issues in 2 files (${WORKFLOWS.join(", ")}), rules githubactions:S8541, S8544, S7637: must never be changed by a job`,
-    "• PARKED(permission_denied) python:S1481 in tests/test_util.py: the Fixer asked twice",
-  ]);
+test("14 SKIPPED lines on two workflow files are one line with the count, the files and the rules, left alone on purpose and not a failure", () => {
+  const lines = linesOf(message(night18Dec(), "fatal"));
+  const wrong = lines.slice(lines.indexOf("*What went wrong*"), lines.indexOf("*Done*"));
+  assert.ok(wrong.includes("• python:S1481 in tests/test_util.py parked: the Fixer asked twice"), wrong.join("\n"));
+  assert.ok(!wrong.some((text) => /skipped|SKIPPED|PARKED/u.test(text)), wrong.join("\n"));
+  assert.ok(
+    lines.includes(`• Left alone on purpose: 14 jobs skipped by policy or over the limits, in 2 files (${WORKFLOWS.join(", ")}), rules githubactions:S8541, S8544, S7637.`),
+    lines.join("\n"),
+  );
 });
 
 test("only a window_closed stop is the Morning Report; any other is a stop report named by its reason", () => {
@@ -137,14 +140,14 @@ test("only a window_closed stop is the Morning Report; any other is a stop repor
   assert.equal(warning.attachments?.[0]?.color, "#ECB22E");
 });
 
-test("an incident and the stop it caused are one critical item naming both events, and Needs you leads with it", () => {
+test("an incident and the stop it caused are one critical item naming both events, and Needs you leads with the critical items, oldest first", () => {
   const lines = linesOf(message(night18Dec(), "fatal"));
   const from = lines.indexOf("*Needs you*");
   assert.equal(lines.slice(0, from).filter((text) => /^\*[^*]+\*$/u.test(text)).join(), "*At a glance*", "Needs you is the first part after At a glance");
   const needs = lines.slice(from + 1, lines.indexOf("*What went wrong*")).filter((text) => text !== "");
   assert.deepEqual(needs, [
+    "• Critical: A job was stopped: python:S1481 in tests/test_util.py, parked: the Fixer asked twice",
     "• Critical: 20:20 EAT crew.incident unexpected error, crew.stop fatal: GitHub refused NIGHTCREW_GITHUB_TOKEN (permission_fail in tests/test_util.py)",
-    "• Needs a person: PARKED(permission_denied) python:S1481 in tests/test_util.py: the Fixer asked twice",
   ]);
 });
 

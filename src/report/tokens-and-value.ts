@@ -54,6 +54,18 @@ function runsWithUsdOf(data: NonNullable<LogLine["data"]>, runs: number): number
   return Math.max(0, runs - countOf(data["runs_without_usd"]));
 }
 
+export interface SpendFacts {
+  readonly tokens: number;
+  /** Model runs of the Fixer and the Reviewer. */
+  readonly runs: number;
+  readonly runsWithoutTokens: number;
+  /** Tirion's estimate at API prices, over `runsWithUsd` runs only. */
+  readonly usdMicros: number;
+  readonly runsWithUsd: number;
+  /** Jobs whose last state is MERGED. */
+  readonly merged: number;
+}
+
 /** Every number comes from the log, and a run without a count is named, never guessed. */
 export class TokensAndValue {
   private readonly spent: readonly Spent[];
@@ -100,6 +112,12 @@ export class TokensAndValue {
       `- Costliest park reasons: ${this.costliestParks().join("; ") || "none"}`,
       ...this.withoutCount(total),
     ];
+  }
+
+  /** The night's figures as numbers, for tiles and charts. Nothing is guessed: runs without a figure are counted apart. */
+  spend(): SpendFacts {
+    const { tokens, runs, missing, usdMicros, runsWithUsd } = totalOf(this.spent);
+    return { tokens, runs, runsWithoutTokens: missing, usdMicros, runsWithUsd, merged: this.merged() };
   }
 
   /** The night's estimate at API prices, or `not reported` when no run reported one. */

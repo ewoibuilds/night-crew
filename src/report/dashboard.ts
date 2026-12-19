@@ -1,22 +1,14 @@
 import { isAllowedLink, type LinkSettings } from "../domain/links.js";
 import type { Mask } from "../runlog/mask.js";
-import { localTime } from "./local-time.js";
+import { chip, escapeHtml, pageShell, type Level } from "./html.js";
+import { localDate, localTime } from "./local-time.js";
 import type { ReportFacts, ReportList } from "./morning-report.js";
-import { NOT_RECORDED, utcClock, type ReportLink, type TimelinePoint } from "./night-story.js";
+import { NOT_RECORDED, type ReportLink, type TimelinePoint } from "./night-story.js";
 
-/** No script, no request: inline styles only, images only as data, nothing else from anywhere. */
-export const DASHBOARD_CSP = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:">`;
+export { DASHBOARD_CSP, escapeHtml } from "./html.js";
 
 const VERIFY = "node dist/src/main.js verify-log";
-
-/** The one escape for every value that goes into the page, in text or in an attribute. */
-export const escapeHtml = (value: unknown): string =>
-  String(value ?? "")
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;")
-    .replaceAll("'", "&#39;");
+const HOUR = 3_600_000;
 
 export interface DashboardOptions {
   readonly timeZone: string | undefined;
@@ -28,173 +20,214 @@ export interface DashboardOptions {
   readonly lastHash?: string;
 }
 
-const CSS = `
-:root{color-scheme:light dark;--bg:#fbfbf8;--fg:#1d2126;--muted:#545b64;--card:#ffffff;--line:#d9dcd6;--ok:#1d7a4f;--warn:#8a5a00;--bad:#b3261e;--wait:#8a9099;--accent:#2b5c8a}
-@media (prefers-color-scheme:dark){:root{--bg:#15181c;--fg:#e8eaed;--muted:#aab1ba;--card:#1e2227;--line:#363c44;--ok:#5fd39a;--warn:#f0b54a;--bad:#ff8a80;--wait:#8d949e;--accent:#8ab8e6}}
-*{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif}
-main{max-width:1200px;margin:0 auto;padding:24px 16px 48px}
-h1{font-size:1.4rem;margin:0}
-h2{font-size:1.1rem;margin:32px 0 8px;border-bottom:1px solid var(--line);padding-bottom:4px}
-.night{color:var(--muted);margin:4px 0 16px}
-.headline{font-size:1.6rem;line-height:1.3;margin:8px 0 24px;font-weight:600}
-.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px}
-.tile{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:12px}
-.tile .label{color:var(--muted);font-size:.85rem}
-.tile .value{font-size:1.4rem;font-weight:600}
-.bar{height:8px;background:var(--line);border-radius:4px;margin-top:4px}
-.bar span{display:block;height:8px;border-radius:4px;background:var(--accent)}
-ul{padding-left:20px}
-li{margin:4px 0}
-a{color:var(--accent)}
-.tag{display:inline-block;font-size:.75rem;font-weight:700;border:1px solid currentColor;border-radius:4px;padding:0 4px;margin-right:6px}
-.ok{color:var(--ok)}.warn{color:var(--warn)}.bad{color:var(--bad)}.muted{color:var(--muted)}
-.scroll{overflow-x:auto}
-table{border-collapse:collapse;width:100%;font-size:.9rem}
-th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line);vertical-align:top}
-.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px}
-.card{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:12px;font-size:.95rem}
-svg{width:100%;height:auto;display:block}
-svg text{fill:var(--fg);font:11px system-ui,sans-serif}
-.legend{display:flex;flex-wrap:wrap;gap:12px;font-size:.85rem;color:var(--muted);margin-top:4px}
-footer{margin-top:40px;color:var(--muted);font-size:.85rem;word-break:break-all}
-code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
-`;
+/** The strip's drawing width in SVG units. At its 720 px minimum, a 16-unit label is 12 px. */
+const W = 960;
+const LEFT = 16;
+const RIGHT = W - 16;
+const LABEL = 16;
+/** About how wide one character of a label is, in SVG units. */
+const CHAR = LABEL * 0.56;
 
-class Page {
+const money = (micros: number): string => `$${(micros / 1_000_000).toFixed(2)}`;
+const hours = (ms: number): string => `${(ms / HOUR).toFixed(1)} h`;
+
+/** The part of the night page every chart shares: values masked then escaped, links checked. */
+export class PageParts {
   constructor(
-    private readonly facts: ReportFacts,
-    private readonly options: DashboardOptions,
+    protected readonly facts: ReportFacts,
+    protected readonly options: DashboardOptions,
   ) {}
 
   /** A value from the log or the settings: masked, then escaped. */
-  private v(value: unknown): string {
+  v(value: unknown): string {
     return escapeHtml(this.options.mask(String(value ?? "")));
   }
 
-  /** A link only to the allowed hosts; otherwise nothing. */
-  link({ url, label }: ReportLink): string {
+  /** A link only to the allowed hosts; otherwise nothing. The title, when given, is shown on hover. */
+  link({ url, label }: ReportLink, title?: string): string {
     if (!isAllowedLink(url, this.options.links) || this.options.mask(url) !== url) return "";
-    return `<a href="${escapeHtml(url)}" rel="noopener noreferrer">${this.v(label)}</a>`;
+    const hover = title === undefined ? "" : ` title="${this.v(title)}"`;
+    return `<a href="${escapeHtml(url)}" rel="noopener noreferrer"${hover}>${this.v(label)}</a>`;
   }
 
-  private linkOr(link: ReportLink | undefined): string {
-    const shown = link === undefined ? "" : this.link(link);
-    return shown === "" ? `<span class="muted">${NOT_RECORDED}</span>` : shown;
+  protected notRecorded(): string {
+    return `<span class="muted">${NOT_RECORDED}</span>`;
   }
 
-  private list({ items }: ReportList, tag?: { readonly word: string; readonly css: string }): string {
+  protected linkOr(link: ReportLink | undefined, title?: string): string {
+    const shown = link === undefined ? "" : this.link(link, title);
+    return shown === "" ? this.notRecorded() : shown;
+  }
+
+  protected list({ items }: ReportList): string {
     const lines = items.map(({ text, links }) => {
       const shown = (links ?? []).map((link) => this.link(link)).filter((html) => html !== "");
-      const mark = tag === undefined ? "" : `<span class="tag ${tag.css}">${tag.word}</span>`;
-      return `<li>${mark}${this.v(text)}${shown.length === 0 ? "" : ` (${shown.join(", ")})`}</li>`;
+      return `<li>${this.v(text)}${shown.length === 0 ? "" : ` (${shown.join(", ")})`}</li>`;
     });
     return `<ul>${lines.join("")}</ul>`;
   }
 
-  private time(utc: string | undefined): string {
+  protected plainList(lines: readonly string[]): string {
+    return `<ul>${lines.map((line) => `<li>${this.v(line)}</li>`).join("")}</ul>`;
+  }
+
+  protected time(utc: string | undefined): string {
     return utc === undefined ? NOT_RECORDED : localTime(utc, this.options.timeZone);
   }
 
-  private header(): string {
-    const { window, runId } = this.facts;
-    const night =
-      window === undefined
-        ? "The log holds no times for this run."
-        : `${this.v(window.start.slice(0, 10))}, ${this.v(this.time(window.start))} to ${this.v(this.time(window.end))} (${utcClock(Date.parse(window.start))} to ${utcClock(Date.parse(window.end))} UTC)`;
-    return `<header><h1>Night Crew: the night of run <code>${this.v(runId)}</code></h1><p class="night">${night}</p><p class="headline">${this.v(this.facts.headline)}</p></header>`;
+  /** A local time of day without the zone. */
+  protected clock(ms: number): string {
+    return localTime(new Date(ms).toISOString(), this.options.timeZone).split(" ", 1)[0] ?? "";
   }
 
-  private tile(label: string, value: string, status?: { readonly word: string; readonly css: string }, extra = ""): string {
-    const word = status === undefined ? "" : `<span class="tag ${status.css}">${status.word}</span>`;
-    return `<div class="tile"><div class="label">${label}</div><div class="value">${word}${value}</div>${extra}</div>`;
+  protected section(title: string, body: string, status = ""): string {
+    return `<section><h2>${title}${status}</h2>${body}</section>`;
+  }
+}
+
+class Page extends PageParts {
+  private header(): string {
+    const { window, runId } = this.facts;
+    if (window === undefined) {
+      return `<header><h1>Night Crew, a night with no times in its log</h1><p class="sub">Run <code>${this.v(runId)}</code></p><p class="headline">${this.v(this.facts.headline)}</p></header>`;
+    }
+    const zone = localTime(window.start, this.options.timeZone).split(" ").slice(1).join(" ");
+    const span = `${this.v(this.time(window.start))} to ${this.v(this.time(window.end))}`;
+    return [
+      `<header><h1>Night Crew, night of ${this.v(localDate(window.start, this.options.timeZone))}</h1>`,
+      `<p class="sub">Run <code>${this.v(runId)}</code>, ${span}, times in ${this.v(zone)}</p>`,
+      `<p class="headline">${this.v(this.facts.headline)}</p></header>`,
+    ].join("");
+  }
+
+  private tile(label: string, value: string, note = ""): string {
+    return `<div class="tile"><div class="label">${label}</div><div class="value">${value}</div>${note === "" ? "" : `<div class="note">${note}</div>`}</div>`;
+  }
+
+  /** The cost tiles: a short figure, and over how many runs it is in the note. */
+  private costTiles(): string[] {
+    const { usdMicros, runs, runsWithUsd, merged } = this.facts.spend;
+    const counted = runsWithUsd === runs ? `all ${runs} runs counted` : `${runsWithUsd} of ${runs} runs counted`;
+    if (runsWithUsd === 0) {
+      return [this.tile("Cost", this.notRecorded(), "no run reported a cost"), this.tile("Cost per merged fix", this.notRecorded(), merged === 0 ? "no fix merged" : "no run reported a cost")];
+    }
+    return [
+      this.tile("Cost", money(usdMicros), `API prices, ${counted}`),
+      merged === 0 ? this.tile("Cost per merged fix", "none", "no fix merged") : this.tile("Cost per merged fix", money(usdMicros / merged), `API prices, ${counted}`),
+    ];
   }
 
   private tiles(): string {
-    const { openBefore, openAfter, workedMs, cost, costPerFix, held, parked, critical, changes } = this.facts;
-    const most = Math.max(openBefore ?? 0, openAfter ?? 0, 1);
-    const bar = (count: number | undefined): string =>
-      count === undefined ? "" : `<div class="bar" aria-hidden="true"><span style="width:${Math.round((count / most) * 100)}%"></span></div>`;
-    const count = (value: number | undefined): string => (value === undefined ? `<span class="muted">${NOT_RECORDED}</span>` : String(value));
-    const recorded = (text: string): string => (text === "not reported" || text === "not recorded" ? `<span class="muted">${NOT_RECORDED}</span>` : this.v(text));
+    const { openBefore, openAfter, workedMs, window, held, parked, critical, changes } = this.facts;
+    const count = (value: number | undefined): string => (value === undefined ? this.notRecorded() : String(value));
     const merged = new Set(changes.map(({ prText }) => prText)).size;
-    return `<section aria-label="At a glance"><h2>At a glance</h2><div class="tiles">${[
-      this.tile("SonarQube open before", count(openBefore), undefined, bar(openBefore)),
-      this.tile("SonarQube open after", count(openAfter), undefined, bar(openAfter)),
-      this.tile("Merged", String(merged), merged > 0 ? { word: "OK", css: "ok" } : undefined),
-      this.tile("Held for a person", String(held), held > 0 ? { word: "WAITS", css: "warn" } : undefined),
-      this.tile("Parked", String(parked), parked > 0 ? { word: "PARKED", css: "warn" } : undefined),
-      this.tile("Critical", String(critical), critical > 0 ? { word: "CRITICAL", css: "bad" } : { word: "NONE", css: "ok" }),
-      this.tile("Hours worked", workedMs === undefined ? `<span class="muted">${NOT_RECORDED}</span>` : `${(workedMs / 3_600_000).toFixed(1)} h`),
-      this.tile("Cost", recorded(cost)),
-      this.tile("Cost per merged fix", recorded(costPerFix)),
-    ].join("")}</div></section>`;
+    const span = window === undefined ? undefined : Date.parse(window.end) - Date.parse(window.start);
+    const removed = openBefore !== undefined && openAfter !== undefined ? openBefore - openAfter : undefined;
+    return this.section(
+      "At a glance",
+      `<div class="tiles">${[
+        this.tile("SonarQube open before", count(openBefore)),
+        this.tile("SonarQube open after", count(openAfter), removed === undefined ? "" : removed >= 0 ? `${removed} fewer` : `${-removed} more`),
+        this.tile("Merged", String(merged), merged === 1 ? "pull request" : "pull requests"),
+        this.tile("Held for a person", String(held), held > 0 ? "waits for a decision" : ""),
+        this.tile("Parked", String(parked)),
+        this.tile("Critical", String(critical), critical > 0 ? "see Needs you" : "none"),
+        this.tile("Time on jobs", workedMs === undefined ? this.notRecorded() : hours(workedMs), span === undefined ? "" : `of an ${hours(span)} window`),
+        ...this.costTiles(),
+      ].join("")}</div>`,
+    );
   }
 
   private timeline(): string {
     const { window, timeline } = this.facts;
-    if (window === undefined || timeline.length === 0) return `<section><h2>The night</h2><p class="muted">The log holds no times to draw.</p></section>`;
+    if (window === undefined || timeline.length === 0) return this.section("The night", `<p class="muted">The log holds no times to draw.</p>`);
     const start = Date.parse(window.start);
     const end = Math.max(Date.parse(window.end), start + 1);
-    const x = (ms: number): number => Math.round(20 + ((Math.min(Math.max(ms, start), end) - start) / (end - start)) * 960);
+    const x = (ms: number): number => Math.round(LEFT + ((Math.min(Math.max(ms, start), end) - start) / (end - start)) * (RIGHT - LEFT));
     const marks = timeline.map((point) => this.mark(point, x)).join("");
-    const axis = `<line x1="20" y1="140" x2="980" y2="140" stroke="var(--line)"/><text x="20" y="156">${utcClock(start)} UTC</text><text x="980" y="156" text-anchor="end">${utcClock(end)} UTC</text>`;
-    const rows = timeline.map(({ ms, endMs, label, kind }) => `<li>${utcClock(ms)}${endMs === undefined ? "" : ` to ${utcClock(endMs)}`} UTC: <span class="tag">${KIND_WORDS[kind]}</span>${this.v(label)}</li>`).join("");
-    const legend = [
-      `<span><svg width="12" height="12" aria-hidden="true"><circle cx="6" cy="6" r="5" fill="var(--ok)"/></svg> merged</span>`,
-      `<span><svg width="12" height="12" aria-hidden="true"><polygon points="6,0 12,6 6,12 0,6" fill="var(--warn)"/></svg> parked</span>`,
-      `<span><svg width="12" height="12" aria-hidden="true"><rect width="12" height="12" fill="var(--bad)"/></svg> critical</span>`,
-      `<span><svg width="12" height="12" aria-hidden="true"><rect width="12" height="12" fill="var(--wait)" opacity=".4"/></svg> waiting</span>`,
-      `<span><svg width="12" height="12" aria-hidden="true"><rect width="12" height="12" fill="var(--bad)" opacity=".2"/></svg> model unreachable</span>`,
-      `<span><svg width="12" height="12" aria-hidden="true"><line x1="6" y1="0" x2="6" y2="12" stroke="var(--fg)" stroke-width="2"/></svg> restart</span>`,
-    ].join("");
-    return `<section><h2>The night</h2><svg viewBox="0 0 1000 165" role="img" aria-label="The night from ${utcClock(start)} to ${utcClock(end)} UTC">${axis}${marks}</svg><div class="legend">${legend}</div><details><summary>The night as a list</summary><ol>${rows}</ol></details></section>`;
+    const labels = this.prLabels(timeline, x);
+    const svg = `<svg class="wide" viewBox="0 0 ${W} 210" role="img" aria-label="The night from ${this.v(this.time(window.start))} to ${this.v(this.time(window.end))}">${this.axis(start, end, x)}${marks}${labels}</svg>`;
+    const rows = timeline
+      .map(({ ms, endMs, label, kind }) => `<li>${this.clock(ms)}${endMs === undefined ? "" : ` to ${this.clock(endMs)}`}: ${KIND_WORDS[kind]}, ${this.v(label)}</li>`)
+      .join("");
+    return this.section(
+      "The night",
+      `<div class="card"><div class="scroll">${svg}</div><ul class="legend">${LEGEND}</ul></div><details><summary>The night as a list</summary><ol>${rows}</ol></details>`,
+    );
+  }
+
+  /** Hour ticks in local time, a light grid, and the axis. */
+  private axis(start: number, end: number, x: (ms: number) => number): string {
+    const every = end - start > 12 * HOUR ? 2 * HOUR : HOUR;
+    const ticks: string[] = [];
+    for (let at = Math.ceil(start / every) * every; at <= end; at += every) {
+      ticks.push(`<line x1="${x(at)}" y1="40" x2="${x(at)}" y2="176" stroke="var(--grid)"/><text class="axis" x="${x(at)}" y="198" font-size="${LABEL}" text-anchor="middle">${this.clock(at)}</text>`);
+    }
+    return `${ticks.join("")}<line x1="${LEFT}" y1="176" x2="${RIGHT}" y2="176" stroke="var(--line)"/>`;
+  }
+
+  /** PR labels above their merges; a label closer to the last shown one than their widths is left out, its title stays. */
+  private prLabels(timeline: readonly TimelinePoint[], x: (ms: number) => number): string {
+    let lastEnd = Number.NEGATIVE_INFINITY;
+    return timeline
+      .filter(({ kind }) => kind === "merge")
+      .flatMap(({ ms, label }) => {
+        const at = x(ms);
+        const half = (label.length * CHAR) / 2;
+        if (at - half < lastEnd + 8) return [];
+        lastEnd = at + half;
+        return [`<text x="${at}" y="62" font-size="${LABEL}" text-anchor="middle" aria-hidden="true">${this.v(label)}</text>`];
+      })
+      .join("");
   }
 
   private mark({ ms, endMs, kind, label }: TimelinePoint, x: (ms: number) => number): string {
-    const title = `<title>${utcClock(ms)} UTC ${KIND_WORDS[kind]}: ${this.v(label)}</title>`;
+    const title = `<title>${this.v(this.clock(ms))} ${KIND_WORDS[kind]}: ${this.v(label)}</title>`;
     const at = x(ms);
-    const width = Math.max(2, x(endMs ?? ms) - at);
+    const width = Math.max(3, x(endMs ?? ms) - at);
     switch (kind) {
       case "wait":
-        return `<rect x="${at}" y="62" width="${width}" height="26" fill="var(--wait)" opacity=".4">${title}</rect>`;
+        return `<rect x="${at}" y="70" width="${width}" height="22" rx="3" fill="var(--c0)" opacity=".35">${title}</rect>`;
       case "outage":
-        return `<g>${title}<rect x="${at}" y="36" width="${width}" height="96" fill="var(--bad)" opacity=".2"/><text x="${at + 2}" y="130">model unreachable</text></g>`;
+        return `<rect x="${at}" y="40" width="${width}" height="136" fill="var(--critical)" opacity=".12">${title}</rect>`;
       case "merge":
-        return `<g>${title}<circle cx="${at}" cy="75" r="6" fill="var(--ok)"/><text x="${at}" y="58" text-anchor="middle">${this.v(label)}</text></g>`;
+        return `<circle cx="${at}" cy="81" r="7" fill="var(--c3)">${title}</circle>`;
       case "park":
-        return `<polygon points="${at},94 ${at + 6},100 ${at},106 ${at - 6},100" fill="var(--warn)">${title}</polygon>`;
+        return `<polygon points="${at},106 ${at + 7},114 ${at},122 ${at - 7},114" fill="var(--c2)">${title}</polygon>`;
       case "critical":
-        return `<g>${title}<rect x="${at - 5}" y="110" width="10" height="10" fill="var(--bad)"/><text x="${at}" y="119" text-anchor="middle" style="fill:#fff">!</text></g>`;
+        return `<rect x="${at - 6}" y="134" width="12" height="12" rx="2" fill="var(--critical)">${title}</rect>`;
       case "restart":
-        return `<g>${title}<line x1="${at}" y1="20" x2="${at}" y2="138" stroke="var(--fg)" stroke-width="2"/><text x="${at + 4}" y="30">${this.v(label)}</text></g>`;
+        return `<line x1="${at}" y1="40" x2="${at}" y2="176" stroke="var(--fg)" stroke-width="2">${title}</line>`;
       case "start":
       case "stop":
-        return `<g>${title}<line x1="${at}" y1="40" x2="${at}" y2="138" stroke="var(--muted)" stroke-dasharray="3 3"/><text x="${at}" y="14" text-anchor="${kind === "start" ? "start" : "end"}">${this.v(label)}</text></g>`;
+        return `<g>${title}<line x1="${at}" y1="40" x2="${at}" y2="176" stroke="var(--muted)" stroke-dasharray="4 4"/><text x="${at}" y="28" font-size="${LABEL}" text-anchor="${kind === "start" ? "start" : "end"}">${kind}</text></g>`;
     }
   }
 
   private wrong(): string {
-    const { wentWrong, closestCall } = this.facts;
-    if (!wentWrong.empty) return this.list(wentWrong, { word: "WRONG", css: "warn" });
-    return `${this.list(wentWrong, { word: "OK", css: "ok" })}${closestCall === undefined ? "" : `<p>${this.v(closestCall)}</p>`}`;
+    const { wentWrong, closestCall, critical } = this.facts;
+    if (wentWrong.empty) return this.section("What went wrong", `${this.list(wentWrong)}${closestCall === undefined ? "" : `<p>${this.v(closestCall)}</p>`}`, chip("good", "nothing"));
+    const level: Level = critical > 0 ? "critical" : "warning";
+    return this.section("What went wrong", this.list(wentWrong), chip(level, `${wentWrong.items.length} ${wentWrong.items.length === 1 ? "item" : "items"}`));
   }
 
   private changes(): string {
     const { changes } = this.facts;
     if (changes.length === 0) return `<p>Nothing was merged.</p>`;
-    const head = ["Pull request", "What it fixed", "File", "Line", "Candidate", "Behaviour", "Merged", "Commit", "Issue"].map((name) => `<th scope="col">${name}</th>`).join("");
+    const withLine = changes.some(({ line }) => line !== undefined);
+    const names = ["Pull request", "What it fixed", "File", ...(withLine ? ["Line"] : []), "Candidate", "Behaviour", "Merged", "Commit", "Issue"];
+    const head = names.map((name) => `<th scope="col">${name}</th>`).join("");
     const rows = changes.map((change) => {
       const cells = [
         change.prUrl === undefined || change.pr === undefined ? this.v(change.prText) : this.linkOr({ label: `#${change.pr}`, url: change.prUrl }),
         `${this.v(change.ruleWords)}${change.ruleWords === change.rule ? "" : ` <span class="muted">(${this.v(change.rule)})</span>`}${change.rulePageUrl === undefined ? "" : ` ${this.link({ label: "rule", url: change.rulePageUrl })}`}`,
         `<code>${this.v(change.file)}</code>`,
-        change.line === undefined ? `<span class="muted">${NOT_RECORDED}</span>` : String(change.line),
-        change.candidate === undefined ? `<span class="muted">${NOT_RECORDED}</span>` : `${change.candidate.number} of ${this.v(change.candidate.of)}`,
-        this.v(change.behaviour),
-        `${this.v(this.time(change.mergedAt))}`,
-        change.commitUrl === undefined || change.commit === undefined ? `<span class="muted">${NOT_RECORDED}</span>` : this.linkOr({ label: change.commit, url: change.commitUrl }),
-        change.issueUrl === undefined ? `<span class="muted">${NOT_RECORDED}</span>` : this.linkOr({ label: change.issue ?? "issue", url: change.issueUrl }),
+        ...(withLine ? [change.line === undefined ? this.notRecorded() : String(change.line)] : []),
+        change.candidate === undefined ? this.notRecorded() : `${change.candidate.number} of ${this.v(change.candidate.of)}`,
+        change.behaviour === "not run" ? "no check ran" : this.v(change.behaviour),
+        this.v(this.time(change.mergedAt)),
+        change.commitUrl === undefined || change.commit === undefined ? this.notRecorded() : this.linkOr({ label: change.commit, url: change.commitUrl }),
+        change.issueUrl === undefined ? this.notRecorded() : this.linkOr({ label: "issue", url: change.issueUrl }, change.issue),
       ];
       return `<tr>${cells.map((cell) => `<td>${cell}</td>`).join("")}</tr>`;
     });
@@ -207,45 +240,49 @@ class Page {
     return `<div class="cards">${signOffs.map((line) => `<div class="card">${this.v(line)}</div>`).join("")}</div>`;
   }
 
+  /** Lines of a report section, without the Slack bullets. */
+  private sectionLines(id: string): string[] {
+    const lines = this.facts.sections.find((section) => section.id === id)?.lines ?? [];
+    return lines.map((line) => (typeof line === "string" ? line : line.text).replace(/^\s*[•◦]\s*/u, ""));
+  }
+
+  /** The runs without a token count fold into one line: the Markdown report lists them. */
   private tokens(): string {
-    const lines = this.facts.sections.find(({ id }) => id === "tokens")?.lines ?? [];
-    return `<ul>${lines.map((line) => `<li>${this.v((typeof line === "string" ? line : line.text).replace(/^[•◦]\s*/u, ""))}</li>`).join("")}</ul>`;
+    const missing = this.facts.spend.runsWithoutTokens;
+    const raw = this.facts.sections.find(({ id }) => id === "tokens")?.lines ?? [];
+    const kept = raw
+      .map((line) => (typeof line === "string" ? line : line.text))
+      .filter((line) => !line.startsWith("    ◦") && !line.includes("Runs without a token count"))
+      .map((line) => line.replace(/^\s*[•◦]\s*/u, ""));
+    const fold = missing === 0 ? "Every run had a token count." : `${missing} ${missing === 1 ? "run had" : "runs had"} no token count: listed in the Markdown report.`;
+    return this.plainList([...kept, fold]);
+  }
+
+  private needs(): string {
+    const { needsYou, critical } = this.facts;
+    const status = needsYou.empty ? chip("good", "nothing") : chip(critical > 0 ? "critical" : "serious", `${needsYou.items.length} ${needsYou.items.length === 1 ? "item" : "items"}`);
+    return this.section("Needs you", this.list(needsYou), status);
   }
 
   build(): string {
-    const { needsYou, wentWell, followUps, runId } = this.facts;
-    const needs = needsYou.empty ? this.list(needsYou, { word: "OK", css: "ok" }) : this.list(needsYou, { word: "ACT", css: "bad" });
+    const { wentWell, followUps, alsoHappened, runId } = this.facts;
     const hash = this.options.lastHash === undefined ? NOT_RECORDED : this.v(this.options.lastHash);
     const body = [
       this.header(),
       this.tiles(),
-      `<section><h2>Needs you</h2>${needs}</section>`,
+      this.needs(),
       this.timeline(),
-      `<section><h2>What went wrong</h2>${this.wrong()}</section>`,
-      `<section><h2>Every change</h2>${this.changes()}</section>`,
-      `<section><h2>What went well</h2>${this.list(wentWell)}</section>`,
-      `<section><h2>Sign-offs</h2>${this.signOffs()}</section>`,
-      `<section><h2>Tokens and value</h2>${this.tokens()}</section>`,
-      `<section><h2>Follow-ups</h2>${this.list(followUps)}</section>`,
+      this.wrong(),
+      ...(alsoHappened.length === 0 ? [] : [this.section("Also happened", this.plainList(alsoHappened))]),
+      this.section("Every change", this.changes()),
+      this.section("What went well", this.list(wentWell)),
+      this.section("Night health", this.plainList(this.sectionLines("health"))),
+      this.section("Sign-offs", this.signOffs()),
+      this.section("Tokens and value", this.tokens()),
+      this.section("Follow-ups", this.list(followUps)),
       `<footer><p>Run <code>${this.v(runId)}</code>. Newest log hash when this page was written: <code>${hash}</code>.</p><p>Check the log chain with <code>${VERIFY}</code>. The same night in Markdown: <code>runs/${this.v(this.options.markdownFile)}</code>.</p></footer>`,
     ].join("\n");
-    return [
-      "<!doctype html>",
-      '<html lang="en">',
-      "<head>",
-      '<meta charset="utf-8">',
-      DASHBOARD_CSP,
-      '<meta name="viewport" content="width=device-width, initial-scale=1">',
-      '<meta name="referrer" content="no-referrer">',
-      `<title>Night Crew: Morning Report ${this.v(runId)}</title>`,
-      `<style>${CSS}</style>`,
-      "</head>",
-      "<body><main>",
-      body,
-      "</main></body>",
-      "</html>",
-      "",
-    ].join("\n");
+    return pageShell(`Night Crew: Morning Report ${this.v(runId)}`, body);
   }
 }
 
@@ -259,6 +296,19 @@ const KIND_WORDS: Readonly<Record<TimelinePoint["kind"], string>> = {
   outage: "model unreachable",
   stop: "stop",
 };
+
+const swatch = (shape: string): string => `<svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true" style="width:14px;height:14px;display:inline-block">${shape}</svg>`;
+
+/** One HTML row of chips: a mark and its word, wrapping on a narrow screen. */
+const LEGEND = [
+  `<li>${swatch(`<circle cx="7" cy="7" r="6" fill="var(--c3)"/>`)}merged</li>`,
+  `<li>${swatch(`<polygon points="7,0 14,7 7,14 0,7" fill="var(--c2)"/>`)}parked</li>`,
+  `<li>${swatch(`<rect x="1" y="1" width="12" height="12" rx="2" fill="var(--critical)"/>`)}critical</li>`,
+  `<li>${swatch(`<rect width="14" height="14" rx="3" fill="var(--c0)" opacity=".35"/>`)}waiting</li>`,
+  `<li>${swatch(`<rect width="14" height="14" fill="var(--critical)" opacity=".18"/>`)}model unreachable</li>`,
+  `<li>${swatch(`<line x1="7" y1="0" x2="7" y2="14" stroke="var(--fg)" stroke-width="2"/>`)}restart</li>`,
+  `<li>${swatch(`<line x1="7" y1="0" x2="7" y2="14" stroke="var(--muted)" stroke-width="2" stroke-dasharray="3 2"/>`)}start and stop</li>`,
+].join("");
 
 /** One self-contained page of the night, from the report's facts only. */
 export const buildDashboard = (facts: ReportFacts, options: DashboardOptions): string => new Page(facts, options).build();

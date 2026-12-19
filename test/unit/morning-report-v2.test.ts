@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { criticalJob } from "../../src/domain/critical-jobs.js";
 import { isAllowedLink, pullRequestUrl } from "../../src/domain/links.js";
 import { buildBlocks, slackLink } from "../../src/notify/blocks.js";
 import { reportContent } from "../../src/notify/messages.js";
@@ -89,10 +90,11 @@ test("needs you is ordered: critical items, held pull requests, parks for a pers
   const facts = reportFacts(events, "UTC", { links: LINKS });
   const texts = facts.needsYou.items.map(({ text }) => text);
   assert.equal(texts.length, 5, texts.join("\n"));
-  assert.match(texts[0] ?? "", /^Critical: 00:05 UTC crew\.incident unexpected error: boom$/u);
-  assert.equal(texts[1], "Held for a person, by policy, other changes are pr-only: pull request 9");
-  assert.deepEqual(facts.needsYou.items[1]?.links, [{ label: "pull request 9", url: "https://github.com/owner/fork/pull/9" }]);
-  assert.match(texts[2] ?? "", /^Needs a person: PARKED\(conflict\) python:S1481 in arrow\/core\.py: conflict with main \(the branch conflicts with main\)$/u);
+  // A job parked for a critical reason is a critical item, as the notifier sends it, so it leads with the others by time.
+  assert.equal(texts[0], "Critical: A job was stopped: conflict: python:S1481 in arrow/core.py, parked because the branch conflicts with main");
+  assert.match(texts[1] ?? "", /^Critical: 00:05 UTC crew\.incident unexpected error: boom$/u);
+  assert.equal(texts[2], "Held for a person, by policy, other changes are pr-only: pull request 9");
+  assert.deepEqual(facts.needsYou.items[2]?.links, [{ label: "pull request 9", url: "https://github.com/owner/fork/pull/9" }]);
   assert.match(texts[3] ?? "", /^The model has been unreachable since 00:02 UTC/u);
   assert.match(texts[4] ?? "", /^Main's SonarQube gate is ERROR at 0123456 after pull request 3, so merges are held/u);
 });
@@ -109,7 +111,7 @@ test("what went wrong lists a failed candidate, an outage and a restart in plain
     line("01:00", "crew.stop", "window_closed"),
   ];
   const wrong = reportFacts(events, "UTC").wentWrong.items.map(({ text }) => text);
-  assert.ok(wrong.includes("Candidate 1 for python:S1481 in arrow/core.py failed because the pytest-3.14 check failed."), wrong.join("\n"));
+  assert.ok(wrong.includes("Candidate 1 for an unused local variable in arrow/core.py failed: the pytest-3.14 check failed."), wrong.join("\n"));
   assert.ok(wrong.includes("The model was unreachable for 20 min, from 00:10 to 00:30 (UTC)."), wrong.join("\n"));
   assert.ok(wrong.includes("00:12 the process stopped. 00:13 picked up again from step 4 of 6."), wrong.join("\n"));
   assert.match(buildReport(events, "UTC"), /- 00:12 the process stopped\. 00:13 picked up again from step 4 of 6\.\n/u);
@@ -193,7 +195,7 @@ test("the timeline holds the start, merges, parks, critical lines, restarts, wai
     { at: "00:00", kind: "start", label: "start" },
     { at: "00:05", kind: "wait", label: "waiting for pacing or a used-up limit", to: "00:08" },
     { at: "00:10", kind: "merge", label: "PR 7", pr: 7 },
-    { at: "00:15", kind: "park", label: "PARKED(gate_not_ok) python:S1481" },
+    { at: "00:15", kind: "park", label: "parked because the SonarQube gate did not pass: python:S1481" },
     { at: "00:20", kind: "critical", label: "model.unavailable " },
     { at: "00:20", kind: "outage", label: "model unreachable", to: "00:30" },
     { at: "00:42", kind: "restart", label: "picked up from step 4 of 6" },
@@ -238,4 +240,89 @@ test("Slack carries pull request links built from checked values, and a crafted 
   assert.equal(slackLink({ label: "x", url: "https://evil.example/" }, createMask()), "");
   assert.equal(slackLink({ label: "x", url: "javascript:alert(1)" }, createMask()), "");
   assert.equal(slackLink({ label: "PR|<!here>", url: "https://github.com/owner/fork/pull/7" }, createMask()), "<https://github.com/owner/fork/pull/7|PR&lt;!here&gt;>");
+});
+
+const discovered = (job: string, severity: string, where: LogLine["data"] = WHERE): LogLine =>
+  line("00:01", "job.state", "DISCOVERED", { ...where, state: "DISCOVERED", from: null, severity }, job);
+
+test("a CRITICAL issue that is not fixed is a critical item: it leads the headline and Needs you, by the notifier's own rule", () => {
+  const events = [
+    line("00:00", "crew.start", "new run"),
+    discovered("C", "CRITICAL"),
+    discovered("M", "MINOR", { ...WHERE, file: "arrow/other.py" }),
+    line("00:20", "job.state", "PARKED(attempts_exhausted)", { ...WHERE, state: "PARKED", park: "attempts_exhausted" }, "C"),
+    line("00:30", "job.state", "PARKED(attempts_exhausted)", { ...WHERE, file: "arrow/other.py", state: "PARKED", park: "attempts_exhausted" }, "M"),
+    line("01:00", "crew.stop", "window_closed"),
+  ];
+  assert.deepEqual(criticalJob("PARKED", "attempts_exhausted", "CRITICAL")?.lead, "A CRITICAL issue was not fixed");
+  assert.equal(criticalJob("PARKED", "attempts_exhausted", "MINOR"), undefined);
+  const facts = reportFacts(events, "UTC");
+  assert.equal(facts.tone, "critical");
+  assert.equal(facts.critical, 1);
+  assert.match(facts.headline, /^Critical first: A CRITICAL issue was not fixed for python:S1481 in arrow\/core\.py at 00:20 UTC; .* and 1 thing needs you\.$/u);
+  assert.ok(!facts.headline.includes("nothing needs you"));
+  assert.equal(facts.needsYou.items[0]?.text, "Critical: A CRITICAL issue was not fixed: python:S1481 in arrow/core.py, parked because every candidate failed");
+  assert.equal(facts.needsYou.items.length, 1, "the MINOR one is only in what went wrong");
+});
+
+test("what went wrong folds a job's failed candidates into one line, names a streak, and holds no skip and no raw state", () => {
+  const fail = (job: string, time: string, candidate: number): LogLine =>
+    line(time, "step.done", "decide: passed", { step: "decide", candidate, candidate_failed: "the Fixer ended with exit code 1" }, job);
+  const events = [
+    line("00:00", "crew.start", "new run"),
+    line("00:01", "job.state", "LEASED", { ...WHERE, state: "LEASED" }, "A"),
+    line("00:01", "job.state", "LEASED", { ...WHERE, file: "arrow/b.py", state: "LEASED" }, "B"),
+    fail("A", "00:05", 1),
+    fail("A", "00:10", 2),
+    fail("B", "00:20", 1),
+    line("00:21", "job.state", "PARKED(attempts_exhausted)", { ...WHERE, state: "PARKED", park: "attempts_exhausted" }, "A"),
+    line("00:22", "job.state", "SKIPPED", { ...WHERE, file: "arrow/c.py", state: "SKIPPED", note: "by policy" }, "S"),
+    line("00:23", "job.state", "SUPERSEDED", { ...WHERE, file: "arrow/d.py", state: "SUPERSEDED" }, "T"),
+    line("01:00", "crew.stop", "window_closed"),
+  ];
+  const facts = reportFacts(events, "UTC");
+  const wrong = facts.wentWrong.items.map(({ text }) => text);
+  assert.ok(wrong.includes("Candidates 1 and 2 for an unused local variable in arrow/core.py failed: the Fixer ended with exit code 1."), wrong.join("\n"));
+  assert.ok(wrong.includes("Candidate 1 for an unused local variable in arrow/b.py failed: the Fixer ended with exit code 1."), wrong.join("\n"));
+  assert.ok(wrong.includes("3 candidates in a row ended with exit code 1 between 00:05 and 00:20 UTC: check the model sign-in."), wrong.join("\n"));
+  assert.ok(wrong.includes("python:S1481 in arrow/core.py parked because every candidate failed"), wrong.join("\n"));
+  assert.ok(!wrong.some((text) => /skipped|superseded|PARKED|SKIPPED/u.test(text)), wrong.join("\n"));
+  assert.deepEqual(facts.alsoHappened, [
+    "Left alone on purpose: 1 job skipped by policy or over the limits, in 1 file (arrow/c.py), rules python:S1481.",
+    "Left alone on purpose: 1 job superseded by newer work on the same issue, in 1 file (arrow/d.py), rules python:S1481.",
+  ]);
+  const twoOnly = events.filter(({ job_id: job, event }) => !(job === "B" && event === "step.done"));
+  assert.ok(!reportFacts(twoOnly, "UTC").wentWrong.items.some(({ text }) => text.includes("in a row")), "two failures are no streak");
+  assert.ok(!facts.wentWell.items.some(({ text }) => text.startsWith("Behaviour check")), "the behaviour line is in Night health");
+  assert.match(buildReport(events, "UTC"), /## 6\. Night health\n[\s\S]*Behaviour check: /u);
+});
+
+test("the night page: a dated title, short tiles, an HTML legend, a scrolling strip, one chip per section and plain table words", () => {
+  const spend = line("00:30", "step.done", "fix: passed", { step: "fix", runs: 30, tokens: 9000, runs_without_tokens: 8, usd_micros: 2_810_000, runs_without_usd: 8 }, "A");
+  const events = [
+    ...GOOD_NIGHT.slice(0, -1),
+    spend,
+    line("00:40", "job.state", "SKIPPED", { ...WHERE, file: "arrow/c.py", state: "SKIPPED" }, "S"),
+    line("00:45", "job.state", "PARKED(gate_not_ok)", { ...WHERE, state: "PARKED", park: "gate_not_ok" }, "P"),
+    line("08:00", "crew.stop", "window_closed"),
+  ];
+  const html = dashboard(reportFacts(events, "UTC", { links: LINKS }));
+  assert.match(html, /<h1>Night Crew, night of 17 Dec 2026<\/h1><p class="sub">Run <code>night-1<\/code>/u);
+  assert.match(html, /<div class="label">Cost<\/div><div class="value">\$2\.81<\/div><div class="note">API prices, 22 of 30 runs counted<\/div>/u);
+  assert.match(html, /<div class="label">Time on jobs<\/div><div class="value">[0-9.]+ h<\/div><div class="note">of an 8\.0 h window<\/div>/u);
+  assert.match(html, /<ul class="legend"><li>.*merged<\/li>.*model unreachable<\/li>.*restart<\/li>/u);
+  assert.match(html, /<div class="scroll"><svg class="wide"/u);
+  assert.ok(!/<text[^>]*>model unreachable/u.test(html), "no legend word floats inside the strip");
+  assert.ok(!html.includes("WRONG") && !html.includes("PARKED(") && !html.includes("SKIPPED"), "no state names in capitals");
+  assert.match(html, /<h2>What went wrong<span class="chip warning">/u);
+  assert.match(html, /<h2>Also happened<\/h2><ul><li>Left alone on purpose: 1 job skipped/u);
+  assert.ok(!html.includes('<th scope="col">Line</th>'), "no line column when no row has a line");
+  assert.match(html, /<a href="https:\/\/sonarcloud\.io\/[^"]*" rel="noopener noreferrer" title="AZ-1">issue<\/a>/u);
+  assert.ok(html.includes("<td>no check ran</td>"));
+  assert.ok(html.includes("8 runs had no token count: listed in the Markdown report."));
+  const merges = Array.from({ length: 6 }, (_, index) => merged(`M${index}`, `00:1${index}`, 20 + index)).flat();
+  const crowded = dashboard(reportFacts([...GOOD_NIGHT.slice(0, 2), ...merges, line("08:00", "crew.stop", "window_closed")], "UTC", { links: LINKS }));
+  const shown = [...crowded.matchAll(/<text [^>]*aria-hidden="true">PR (\d+)<\/text>/gu)].length;
+  assert.ok(shown >= 1 && shown < 6, `close labels are skipped (${shown} shown)`);
+  assert.equal([...crowded.matchAll(/<title>[^<]*merged: PR \d+<\/title>/gu)].length, 6, "every merge keeps its title");
 });

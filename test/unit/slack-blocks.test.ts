@@ -99,12 +99,14 @@ function longReport(parked: number): ReportFacts {
     needsYou: { empty: false, items: [] },
     wentWrong: { empty: false, items: [] },
     wentWell: { empty: true, items: [] },
+    alsoHappened: [],
     changes: [],
     signOffs: [],
     followUps: { empty: true, items: [] },
     timeline: [],
     cost: "not reported",
     costPerFix: "not recorded",
+    spend: { tokens: 0, runs: 0, runsWithoutTokens: 0, usdMicros: 0, runsWithUsd: 0, merged: 0 },
     glance: [{ label: "Issues fixed", value: "30" }],
     sections: [
       {

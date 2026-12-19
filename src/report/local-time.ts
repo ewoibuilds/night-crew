@@ -13,3 +13,12 @@ export function localTime(utc: string, timeZone?: string): string {
   const parts = new Map(format.formatToParts(new Date(utc)).map(({ type, value }) => [type, value]));
   return `${parts.get("hour")}:${parts.get("minute")} ${parts.get("timeZoneName")}`;
 }
+
+/** The local date, such as "19 Dec 2026". */
+export function localDate(utc: string, timeZone?: string): string {
+  const format = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", year: "numeric", ...(timeZone === undefined ? {} : { timeZone }) });
+  return format.format(new Date(utc));
+}
+
+/** The zone's short name at that time, such as EAT or GMT+3. */
+export const zoneLabel = (utc: string, timeZone?: string): string => localTime(utc, timeZone).split(" ").slice(1).join(" ");

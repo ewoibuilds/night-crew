@@ -1,5 +1,6 @@
 import { BEHAVIOUR_VERDICTS } from "../adapters/types.js";
 import { behaviourWords } from "../domain/behaviour.js";
+import { criticalJob, type CriticalJob } from "../domain/critical-jobs.js";
 import { commitUrl, issueUrl, prNumberOf, pullRequestUrl, rulePageUrl, shortShaOf, type LinkSettings } from "../domain/links.js";
 import { isCriticalPark, PARK_REASONS, type ParkReason } from "../domain/states.js";
 import { MAIN_RED_FIX } from "../process/hold-merges.js";
@@ -59,7 +60,25 @@ const PARK_WORDS: Readonly<Record<ParkReason, string>> = {
 
 const STATE_WORDS: Readonly<Record<string, string>> = { PARKED: "parked", QUARANTINED: "quarantined", SKIPPED: "skipped", SUPERSEDED: "superseded" };
 
-const isParkReason = (value: unknown): value is ParkReason => (PARK_REASONS as readonly unknown[]).includes(value);
+export const isParkReason = (value: unknown): value is ParkReason => (PARK_REASONS as readonly unknown[]).includes(value);
+
+/** Why a job was parked, in plain words, or undefined for a reason the crew does not know. */
+export const parkWords = (park: unknown): string | undefined => (isParkReason(park) ? PARK_WORDS[park] : undefined);
+
+/** How a job ended, in plain words: "parked because every candidate failed", never `PARKED(attempts_exhausted)`. */
+export function endWords(state: unknown, park: unknown): string {
+  if (state === "PARKED") return isParkReason(park) ? `parked because ${PARK_WORDS[park]}` : "parked";
+  if (state === "QUARANTINED") return "quarantined for a person to look at";
+  if (state === "SKIPPED") return "skipped";
+  if (state === "SUPERSEDED") return "superseded";
+  if (state === HELD) return "held for a person";
+  if (state === "MERGED") return "merged";
+  return "still open";
+}
+
+/** Three or more failed candidates with one reason within this span are one streak. */
+const STREAK_MS = 30 * 60_000;
+const STREAK_MIN = 3;
 
 /** A time of day in UTC, such as 01:10. */
 export const utcClock = (ms: number): string => new Date(ms).toISOString().slice(11, 16);
@@ -341,9 +360,72 @@ export class NightStory {
     return state === "QUARANTINED" || (state === "PARKED" && (line.critical === true || (isParkReason(park) && isCriticalPark(park))));
   };
 
-  /** A group's line, then its reason in plain words when the log names a park reason. */
-  private parkLine(group: ParkedGroup, v: ValueText): string {
-    return `${parkedGroupText(group, v)}${group.park === undefined ? "" : ` (${PARK_WORDS[group.park]})`}`;
+  /** A group's line in plain words. The note is shown only when the log names no park reason to say why. */
+  private parkLine({ state, park, note, files, rules, count }: ParkedGroup, v: ValueText): string {
+    const end = endWords(state, park);
+    const why = park === undefined && note !== "" && note !== "unknown" ? `: ${v(note)}` : "";
+    if (count === 1) return `${v(rules[0])} in ${v(files[0])} ${end}${why}`;
+    return `${count} jobs in ${plural(files.length, "file")} (${v(shortList(files, 3))}), rules ${v(shortList(sharedPrefix(rules), 5))}, ${end}${why}`;
+  }
+
+  /** The issue's severity, from the newest `job.state` line of the job that recorded one. */
+  severityOf(job: string | null): string {
+    const line = this.named("job.state").findLast(({ job_id: id, data }) => id === job && typeof data?.["severity"] === "string");
+    return String(line?.data?.["severity"] ?? "");
+  }
+
+  /**
+   * Every job whose end sent a critical message, by the notifier's own rule (`criticalJob`): a BLOCKER or CRITICAL issue
+   * not fixed, or a critical park reason. A job line the crew marked critical counts too. In time order.
+   */
+  criticalJobs(): { readonly line: LogLine; readonly found: CriticalJob }[] {
+    return [...this.lastStates().values()].flatMap((line) => {
+      const state = this.stateOf(line);
+      const found = criticalJob(state, line.data?.["park"], this.severityOf(line.job_id));
+      if (found !== undefined) return [{ line, found }];
+      if (line.critical === true && NOT_FINISHED.has(state)) return [{ line, found: { kind: "stopped" as const, severity: "", why: state.toLowerCase(), lead: "A job was stopped" } }];
+      return [];
+    });
+  }
+
+  /**
+   * The night's critical items, oldest first: critical jobs grouped by lead and end, then each other critical line that
+   * leads the Needs-you list. Each has its Needs-you text and the words the headline uses.
+   */
+  criticalItems(v: ValueText): { readonly ms: number; readonly text: string; readonly headline: string }[] {
+    const groups = new Map<string, { lines: LogLine[]; lead: string; end: string }>();
+    for (const { line, found } of this.criticalJobs()) {
+      // With no park reason to say why, the crew's note says it.
+      const note = oneLine(line.data?.["note"]);
+      const why = isParkReason(line.data?.["park"]) || note === "unknown" || note === "" ? "" : `: ${v(note)}`;
+      const end = `${endWords(this.stateOf(line), line.data?.["park"])}${why}`;
+      const key = `${found.lead}\n${end}`;
+      const group = groups.get(key) ?? { lines: [], lead: found.lead, end };
+      group.lines.push(line);
+      groups.set(key, group);
+    }
+    const jobs = [...groups.values()].map(({ lines, lead, end }) => {
+      const [first] = lines as [LogLine, ...LogLine[]];
+      const files = [...new Set(lines.map(({ data }) => oneLine(data?.["file"])))];
+      const rules = [...new Set(lines.map(({ data }) => oneLine(data?.["rule"])))];
+      const where =
+        lines.length === 1
+          ? `${v(rules[0])} in ${v(files[0])}`
+          : `${lines.length} jobs in ${plural(files.length, "file")} (${v(shortList(files, 3))}), rules ${v(shortList(sharedPrefix(rules), 5))}`;
+      const at = `${v(first.data?.["rule"])} in ${v(first.data?.["file"])}`;
+      return { ms: Date.parse(first.time), text: `Critical: ${lead}: ${where}, ${end}`, headline: `${lead} for ${at} at ${this.time(first.time)}${lines.length > 1 ? ` (${lines.length} jobs)` : ""}` };
+    });
+    const lines = this.urgentGroups().map((group) => {
+      const [first] = group as [LogLine, ...LogLine[]];
+      const about = first.data?.["file"] === undefined ? "" : ` for ${v(first.data["rule"])} in ${v(first.data["file"])}`;
+      return { ms: Date.parse(first.time), text: `Critical: ${this.criticalText(group, v)}`, headline: `${v(first.event)} ${v(short(oneLine(first.result), 80))}${about} at ${this.time(first.time)}` };
+    });
+    return [...jobs, ...lines].map((item, index) => ({ item, index })).sort((a, b) => (a.item.ms || 0) - (b.item.ms || 0) || a.index - b.index).map(({ item }) => item);
+  }
+
+  /** Critical items: every critical job, and every critical line that is not a job's end. */
+  criticalCount(): number {
+    return this.criticalGroups((line) => !(line.event === "job.state" && NOT_FINISHED.has(this.stateOf(line)))).length + this.criticalJobs().length;
   }
 
   /** A restart can be cut short too, so every continued start is listed, whether or not it got as far as resuming. */
@@ -557,7 +639,8 @@ export class NightStory {
 
   /** Most urgent first: critical items, held pull requests, parks that need a person, outages that did not end, a red main. */
   needsYou(v: ValueText): ReportItem[] {
-    const critical = this.urgentGroups().map((group) => ({ text: `Critical: ${this.criticalText(group, v)}` }));
+    const critical = this.criticalItems(v).map(({ text }) => ({ text }));
+    const criticalJobs = new Set(this.criticalJobs().map(({ line }) => line.job_id));
     const held = this.heldGroups().map((group) => ({
       text: `Held for a person, ${this.heldText(group, v)}`,
       links: group.prs.flatMap((pr) => {
@@ -565,7 +648,7 @@ export class NightStory {
         return url === undefined ? [] : [{ label: `pull request ${prNumberOf(pr) ?? ""}`, url }];
       }),
     }));
-    const parked = this.parkedGroups(this.needsPerson).map((group) => ({ text: `Needs a person: ${this.parkLine(group, v)}` }));
+    const parked = this.parkedGroups((line) => this.needsPerson(line) && !criticalJobs.has(line.job_id)).map((group) => ({ text: `Needs a person: ${this.parkLine(group, v)}` }));
     const outages = this.outages()
       .filter(({ ended }) => !ended)
       .map(({ from }) => ({ text: `The model has been unreachable since ${utcClock(from)} UTC and the log shows no recovery: check the crew's Claude sign-in.` }));
@@ -585,14 +668,57 @@ export class NightStory {
     };
   }
 
-  /** Each decided candidate that failed, with why. */
-  failedCandidates(v: ValueText): string[] {
-    return this.named("step.done").flatMap(({ job_id: job, data }) => {
+  /** Each decided candidate that failed, in log order. */
+  private failures(): { readonly job: string | null; readonly candidate: unknown; readonly reason: string; readonly ms: number }[] {
+    return this.named("step.done").flatMap(({ job_id: job, data, time }) => {
       const failed = data?.["candidate_failed"];
       if (data?.["step"] !== "decide" || typeof failed !== "string" || failed.trim() === "") return [];
-      const { rule, file } = this.where(job);
-      return [`Candidate ${v(data["candidate"])} for ${v(rule)} in ${v(file)} failed because ${v(failed)}.`];
+      return [{ job, candidate: data["candidate"], reason: oneLine(failed), ms: Date.parse(time) }];
     });
+  }
+
+  /**
+   * One line per job: "Candidates 1 and 2 for an unused local variable in a.py failed: the Fixer ended with exit code 1".
+   * When the candidates failed for different reasons, each is named with its reason.
+   */
+  failedCandidates(v: ValueText): string[] {
+    const byJob = new Map<string | null, { candidate: unknown; reason: string }[]>();
+    for (const { job, candidate, reason } of this.failures()) byJob.set(job, [...(byJob.get(job) ?? []), { candidate, reason }]);
+    return [...byJob].map(([job, failed]) => {
+      const { rule, file } = this.where(job);
+      const numbers = failed.map(({ candidate }) => v(candidate));
+      const which = failed.length === 1 ? `Candidate ${numbers[0]}` : `Candidates ${numbers.slice(0, -1).join(", ")} and ${numbers.at(-1)}`;
+      const reasons = new Set(failed.map(({ reason }) => reason));
+      const why = reasons.size === 1 ? v(failed[0]?.reason) : failed.map(({ candidate, reason }) => `candidate ${v(candidate)}, ${v(reason)}`).join("; ");
+      return `${which} for ${v(ruleWords(rule))} in ${v(file)} failed: ${why}.`;
+    });
+  }
+
+  /**
+   * Three or more failed candidates in a row with the same reason within 30 minutes are one line, in fixed words. An
+   * exit code is named; any other reason is not repeated here, as the lines above name it.
+   */
+  failureStreaks(): string[] {
+    const failures = this.failures().filter(({ ms }) => !Number.isNaN(ms));
+    const streaks: string[] = [];
+    let index = 0;
+    while (index < failures.length) {
+      const first = failures[index] as (typeof failures)[number];
+      let end = index;
+      while (end + 1 < failures.length && failures[end + 1]?.reason === first.reason && (failures[end + 1]?.ms ?? 0) - first.ms <= STREAK_MS) end += 1;
+      const count = end - index + 1;
+      if (count >= STREAK_MIN) {
+        const last = failures[end] as (typeof failures)[number];
+        const code = /exit code (\d{1,3})\b/u.exec(first.reason)?.[1];
+        const what = code === undefined ? "failed for the same reason" : `ended with exit code ${code}`;
+        const hint = code === undefined ? "worth a look by a person" : "check the model sign-in";
+        const from = new Date(first.ms).toISOString();
+        const to = new Date(last.ms).toISOString();
+        streaks.push(`${count} candidates in a row ${what} between ${this.clock(from)} and ${this.time(to)}: ${hint}.`);
+      }
+      index = end + 1;
+    }
+    return streaks;
   }
 
   outageText({ from, to, ended }: Outage): string {
@@ -607,14 +733,15 @@ export class NightStory {
     const critical = this.criticalGroups(
       (line) => !(line.event === "job.state" && NOT_FINISHED.has(this.stateOf(line))) && !line.event.startsWith("model.") && line.event !== "crew.stop",
     ).map((group) => `Critical: ${this.criticalText(group, v)}`);
-    // Every job that ended without a merge or a hold, skipped ones too: the night did not do them.
-    const parks = this.parkedGroups().map((group) => this.parkLine(group, v));
+    // Only jobs that failed: a skip by policy or a superseded job was left alone on purpose (see `alsoHappened`).
+    const parks = this.parkedGroups((line) => FAILED_ENDS.has(this.stateOf(line))).map((group) => this.parkLine(group, v));
     const repairs = this.named("log.repaired").map(({ time, result }) => `${this.time(time)} the log was repaired: ${v(result)}.`);
     const limits = this.usedUp(v).map((limit) => `A limit ended work early: ${limit}.`);
     return [
       ...early,
       ...critical,
       ...parks,
+      ...this.failureStreaks(),
       ...this.failedCandidates(v),
       ...this.outages().map((outage) => this.outageText(outage)),
       ...this.restarts().map((restart) => this.restartText(restart, v)),
@@ -635,6 +762,19 @@ export class NightStory {
     return [...merged].every((job) => green.has(job));
   }
 
+  /** Jobs left alone on purpose, one line per kind with its count. Never a failure. */
+  alsoHappened(v: ValueText): string[] {
+    const ends = [...this.lastStates().values()];
+    const lineOf = (state: string, words: string): string[] => {
+      const found = ends.filter((line) => this.stateOf(line) === state);
+      if (found.length === 0) return [];
+      const rules = [...new Set(found.map(({ data }) => oneLine(data?.["rule"])))];
+      const files = [...new Set(found.map(({ data }) => oneLine(data?.["file"])))];
+      return [`Left alone on purpose: ${plural(found.length, "job")} ${words}, in ${plural(files.length, "file")} (${v(shortList(files, 3))}), rules ${v(shortList(sharedPrefix(rules), 5))}.`];
+    };
+    return [...lineOf("SKIPPED", "skipped by policy or over the limits"), ...lineOf("SUPERSEDED", "superseded by newer work on the same issue")];
+  }
+
   wentWell(): string[] {
     const { fixed, prs } = this.counts();
     const before = this.openCount("before");
@@ -643,7 +783,6 @@ export class NightStory {
     return [
       ...(fixed > 0 ? [`${plural(fixed, "fix", "fixes")} merged in ${plural(prs, "pull request")}.`] : []),
       ...(removed === undefined ? [] : [`${plural(removed, "SonarQube issue")} fewer: ${before} open before, ${after} after.`]),
-      ...(this.behaviours().size > 0 ? [this.behaviourCounts()] : []),
       ...(this.greenAfterEveryMerge() ? [`Main's SonarQube gate read green after every merge (${fixed} of ${fixed}).`] : []),
     ];
   }
@@ -742,7 +881,7 @@ export class NightStory {
       add(time, { kind: "merge", label: pr === undefined ? "merged" : `PR ${pr}`, ...(pr === undefined ? {} : { pr }) });
     }
     for (const line of this.named("job.state").filter((found) => ["PARKED", "QUARANTINED"].includes(this.stateOf(found)))) {
-      add(line.time, { kind: "park", label: `${oneLine(line.result)} ${oneLine(line.data?.["rule"])}` });
+      add(line.time, { kind: "park", label: `${endWords(this.stateOf(line), line.data?.["park"])}: ${oneLine(line.data?.["rule"])}` });
     }
     for (const line of this.events.filter(({ critical }) => critical === true)) add(line.time, { kind: "critical", label: `${oneLine(line.event)} ${oneLine(line.result)}` });
     for (const { time, resumed } of this.restarts()) {
@@ -759,7 +898,7 @@ export class NightStory {
   }
 
   tone(): NightTone {
-    if (this.criticalGroups().length > 0) return "critical";
+    if (this.criticalGroups().length > 0 || this.criticalJobs().length > 0) return "critical";
     const stop = this.stop();
     if (stop === undefined || stop.result !== "window_closed") return "cut_short";
     const { fixed, parked } = this.counts();
@@ -790,11 +929,13 @@ export class NightStory {
     const parkedWords = `${plural(parked, "job")} ${parked === 1 ? "was" : "were"} parked`;
     const tone = this.tone();
     if (tone === "critical") {
-      const groups = this.criticalGroups();
-      const [first] = groups[0] ?? [];
+      // A critical job or a critical line leads; an outage or a held main has its own item, so it leads only alone.
+      const items = this.criticalItems(v);
+      const [first] = this.criticalGroups()[0] ?? [];
       const about = first?.data?.["file"] === undefined ? "" : ` for ${v(first.data["rule"])} in ${v(first.data["file"])}`;
-      const what = first === undefined ? "" : `${v(first.event)} ${v(short(oneLine(first.result), 80))}${about} at ${this.time(first.time)}`;
-      const more = groups.length > 1 ? ` (and ${groups.length - 1} more critical ${groups.length === 2 ? "item" : "items"})` : "";
+      const what = items[0]?.headline ?? (first === undefined ? "" : `${v(first.event)} ${v(short(oneLine(first.result), 80))}${about} at ${this.time(first.time)}`);
+      const count = Math.max(this.criticalCount(), 1);
+      const more = count > 1 ? ` (and ${count - 1} more critical ${count === 2 ? "item" : "items"})` : "";
       return `Critical first: ${what}${more}; the crew also ${work}, ${parkedWords}, and ${needs}.`;
     }
     if (tone === "cut_short") {
@@ -833,6 +974,9 @@ const WAIT_WORDS: Readonly<Record<"pacing" | "scout" | "model", string>> = {
   scout: "waiting for SonarQube or GitHub",
   model: "waiting for the model",
 };
+
+/** Ends that are failures. A skip or a superseded job was left alone on purpose. */
+const FAILED_ENDS: ReadonlySet<string> = new Set(["PARKED", "QUARANTINED"]);
 
 /** Critical lines with an item of their own in the Needs-you list. */
 const OWN_ITEMS: ReadonlySet<string> = new Set(["model.unavailable", "merges.held_by_crew"]);

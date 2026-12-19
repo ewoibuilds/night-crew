@@ -21,7 +21,7 @@ import {
   type TimelinePoint,
 } from "./night-story.js";
 import { list, oneLine, plain, type ValueText } from "./plain.js";
-import { TokensAndValue } from "./tokens-and-value.js";
+import { TokensAndValue, type SpendFacts } from "./tokens-and-value.js";
 
 export { CONTINUED_RUN, NEW_RUN } from "./night-story.js";
 
@@ -105,7 +105,7 @@ class Report {
       ["Needs you", this.needsYou()],
       ["What went wrong", this.wentWrong()],
       ["Done", this.done()],
-      ["What went well", list(this.story.wentWell(), NOTHING_WENT_WELL)],
+      ["What went well", this.wentWell()],
       ["Sign-offs", list(this.story.signOffs(), "No role left a line in the log.")],
       ["Night health", this.health()],
       ["Tokens and value", new TokensAndValue(this.events, this.v).lines()],
@@ -144,13 +144,20 @@ class Report {
 
   private done(): string[] {
     const lines = this.story.changes().map((change) => `${this.story.doneText(change, this.v)}${markdownLinks(NightStory.changeLinks(change), this.links)}`);
-    return [...list(lines, "Nothing was merged."), "", `${this.story.behaviourCounts()}`];
+    return list(lines, "Nothing was merged.");
+  }
+
+  /** Wins first; jobs left alone on purpose after them, as they are neither a win nor a failure. */
+  private wentWell(): string[] {
+    const well = this.story.wentWell();
+    const also = this.story.alsoHappened(this.v);
+    return [...list(well, NOTHING_WENT_WELL), ...(also.length === 0 ? [] : ["", ...list(also, "")])];
   }
 
   facts(): ReportFacts {
     const { fixed, prs, parked, held } = this.story.counts();
-    const urgent = this.story.urgentGroups();
-    const critical = this.story.criticalGroups();
+    const urgent = this.story.criticalItems(this.v);
+    const critical = this.story.criticalCount();
     const tokens = new TokensAndValue(this.events, this.v);
     const window = this.story.window();
     const stop = this.story.stop();
@@ -161,6 +168,7 @@ class Report {
     const needs = this.story.needsYou(this.v);
     const wrong = this.story.wentWrong(this.v);
     const well = this.story.wentWell();
+    const also = this.story.alsoHappened(this.v);
     const follow = this.story.followUps(this.v);
     const close = wrong.length === 0 ? this.story.closestCall(this.v) : undefined;
     const changes = this.story.changes();
@@ -173,12 +181,13 @@ class Report {
       fixed,
       held,
       parked,
-      critical: critical.length,
+      critical,
       headline: this.story.headline(this.v),
       tone: this.story.tone(),
       needsYou: { empty: needs.length === 0, items: needs.length === 0 ? [{ text: NOTHING_NEEDS_YOU }] : needs },
       wentWrong: { empty: wrong.length === 0, items: textItems(wrong.length === 0 ? [NOTHING_WENT_WRONG] : wrong) },
       wentWell: { empty: well.length === 0, items: textItems(well.length === 0 ? [NOTHING_WENT_WELL] : well) },
+      alsoHappened: also,
       changes,
       signOffs: this.story.signOffs(),
       ...(close === undefined ? {} : { closestCall: close }),
@@ -190,6 +199,7 @@ class Report {
       ...(window === undefined || this.events.length < 2 ? {} : { workedMs: this.timeSplit()?.worked ?? 0 }),
       cost: tokens.cost(),
       costPerFix: tokens.costPerMergedFix(),
+      spend: tokens.spend(),
       glance: [
         { label: "SonarQube open before", value: open("before") },
         { label: "SonarQube open after", value: open("after") },
@@ -197,7 +207,7 @@ class Report {
         { label: "Pull requests merged", value: String(prs) },
         { label: "Held for a person", value: String(held) },
         { label: "Jobs parked", value: String(parked) },
-        { label: "Critical items", value: String(critical.length) },
+        { label: "Critical items", value: String(critical) },
         { label: "Run time", value: window === undefined ? "not known" : duration(window.endMs - window.startMs) },
         { label: "Cost", value: tokens.cost() },
       ],
@@ -207,9 +217,9 @@ class Report {
         {
           id: "done",
           title: "Done",
-          lines: [...changes.map((change) => bullet({ text: this.story.doneText(change, this.v), links: NightStory.changeLinks(change) })), ...(changes.length === 0 ? ["Nothing was merged."] : []), this.story.behaviourCounts()],
+          lines: [...changes.map((change) => bullet({ text: this.story.doneText(change, this.v), links: NightStory.changeLinks(change) })), ...(changes.length === 0 ? ["Nothing was merged."] : [])],
         },
-        { id: "well", title: "What went well", lines: well.length === 0 ? [NOTHING_WENT_WELL] : well.map((text) => `• ${text}`) },
+        { id: "well", title: "What went well", lines: [...(well.length === 0 ? [NOTHING_WENT_WELL] : well.map((text) => `• ${text}`)), ...also.map((text) => `• ${text}`)] },
         { id: "health", title: "Night health", lines: forSlack(this.health()) },
         { id: "tokens", title: "Tokens and value", lines: forSlack(tokens.lines()) },
         { id: "sonar", title: "SonarQube before and after", lines: forSlack(this.sonar()) },
@@ -232,6 +242,8 @@ class Report {
       ...list([...this.restarts(), ...repairs, ...cleared], "No interruptions."),
       "",
       `Rounds: ${rounds}.`,
+      // Not a win when nothing ran, so it is health, not what went well.
+      this.story.behaviourCounts(),
       this.timeLine(),
       `Limits used up: ${usedUp.length === 0 ? "none" : usedUp.join(", ")}.`,
       ...this.modelOutages(),
@@ -354,6 +366,8 @@ export interface ReportFacts {
   readonly needsYou: ReportList;
   readonly wentWrong: ReportList;
   readonly wentWell: ReportList;
+  /** Jobs left alone on purpose (skipped, superseded): one line each with its count. Never a failure. */
+  readonly alsoHappened: readonly string[];
   /** One per merged job. */
   readonly changes: readonly ReportChange[];
   readonly signOffs: readonly string[];
@@ -368,6 +382,8 @@ export interface ReportFacts {
   readonly workedMs?: number;
   readonly cost: string;
   readonly costPerFix: string;
+  /** The night's tokens and estimate as numbers, with how many runs reported them. */
+  readonly spend: SpendFacts;
   /** Critical items that lead the Needs-you list. */
   readonly urgent?: number;
   /** Label and value. More figures can be added here without changing the message. */

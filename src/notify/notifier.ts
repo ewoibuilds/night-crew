@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { AUTONOMY, type AutonomyTable } from "../config/autonomy.js";
 import type { CrewLimits } from "../config/limits.js";
-import { isCriticalPark, PARK_REASONS, type ParkReason } from "../domain/states.js";
+import { criticalJob } from "../domain/critical-jobs.js";
 import { NEW_RUN } from "../report/morning-report.js";
 import type { EventFacts } from "../runlog/journal.js";
 import type { Mask } from "../runlog/mask.js";
@@ -27,12 +27,9 @@ const POLL_MS = SECOND;
 const FLUSH_MS = 5 * SECOND;
 const ONCE = Number.POSITIVE_INFINITY;
 
-const CRITICAL_SEVERITIES = new Set(["BLOCKER", "CRITICAL"]);
 const STOPS_TO_SEND = new Set(["crash_loop", "circuit_open", "fatal", "preflight_failed"]);
 /** Kinds sent once for their key, however long ago the last one was. */
 const SENT_ONCE: ReadonlySet<MessageKind> = new Set<MessageKind>(["crew_stop", "night_start", "main_gate_red", "model_unavailable", "model_reachable", "job_stalled"]);
-
-const isParkReason = (value: string): value is ParkReason => (PARK_REASONS as readonly string[]).includes(value);
 
 const text = (value: unknown): string => (typeof value === "string" || typeof value === "number" ? String(value) : "");
 
@@ -259,26 +256,17 @@ export class Notifier {
     const state = line.data?.["state"];
     const severity = this.options.store.jobs.get(line.jobId)?.severity ?? "";
     const where = `${String(line.data?.["rule"] ?? "")} in ${String(line.data?.["file"] ?? "")}`;
-    const park = text(line.data?.["park"]);
-    // A critical park is critical whatever the issue's severity. The reason is one of the crew's own, so it may lead.
-    const criticalPark = (state === "PARKED" && isParkReason(park) && isCriticalPark(park)) || state === "QUARANTINED";
-    if (criticalPark && !CRITICAL_SEVERITIES.has(severity)) {
-      const why = state === "QUARANTINED" ? "quarantined" : park;
-      const content = criticalContent(`A job was stopped: ${why}.`, `${severity} ${where}`, [`${severity} ${where} was not fixed (${line.result})`, ...notes]);
-      return { kind: "critical_not_fixed", key: `critical_not_fixed:${line.jobId}:${String(state)}`, content };
-    }
-    // Only BLOCKER or CRITICAL get here, so the severity may stand in the lead.
-    if (!CRITICAL_SEVERITIES.has(severity)) return undefined;
+    // The same rule the Morning Report reads. A critical park leads with its reason, one of the crew's own; otherwise
+    // only BLOCKER or CRITICAL get here, so the severity may stand in the lead.
+    const found = criticalJob(state, line.data?.["park"], severity);
+    if (found === undefined) return undefined;
     const about = `${severity} ${where}`;
-    if (state === "SKIPPED") {
-      const content = criticalContent(`A ${severity} issue is over the limits.`, about, [`${about} is over the limits`, ...notes]);
+    if (found.kind === "over_limits") {
+      const content = criticalContent(`${found.lead}.`, about, [`${about} is over the limits`, ...notes]);
       return { kind: "critical_over_limits", key: `critical_over_limits:${line.jobId}`, content };
     }
-    if (state === "PARKED" || state === "QUARANTINED") {
-      const content = criticalContent(`A ${severity} issue was not fixed.`, about, [`${about} was not fixed (${line.result})`, ...notes]);
-      return { kind: "critical_not_fixed", key: `critical_not_fixed:${line.jobId}:${state}`, content };
-    }
-    return undefined;
+    const content = criticalContent(`${found.lead}.`, about, [`${about} was not fixed (${line.result})`, ...notes]);
+    return { kind: "critical_not_fixed", key: `critical_not_fixed:${line.jobId}:${String(state)}`, content };
   }
 
   private async loop(): Promise<void> {

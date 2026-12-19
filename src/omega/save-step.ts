@@ -111,6 +111,7 @@ function saveInTransaction(services: CrewServices, update: JobUpdate, to: JobSta
         file: job.file,
         rule: job.rule,
         issue: job.issueKey,
+        severity: job.severity,
         pr: saved.prNumber,
         park: saved.parkReason,
         held: saved.heldBy,
