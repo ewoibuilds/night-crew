@@ -5,6 +5,7 @@ import type { LogLine } from "../runlog/chain.js";
 import { endWords, isParkReason, CONTINUED_RUN, duration, HELD, NOTHING_NEEDS_YOU, parkWords, type NightStory, type ReportLink } from "./night-story.js";
 import { oneLine, plural, type ValueText } from "./plain.js";
 import { ruleWords } from "./rule-words.js";
+import { NO_SWITCHES, switchFacts, type Switches } from "./switches.js";
 
 /** The crew's roles in pipeline order. A lane is drawn only for a role that wrote a line that night. */
 export const LANE_ORDER = ["scout", "planner", "fixer", "verifier", "breaker", "reviewer", "supervisor", "sentinel", "watchdog", "reporter"] as const;
@@ -103,6 +104,7 @@ export interface NightCharts {
   readonly ruleScores: readonly RuleScore[];
   readonly suggestions: readonly RuleSuggestion[];
   readonly flags: readonly Flag[];
+  readonly switches: Switches;
 }
 
 /** Fixed thresholds for rule suggestions. */
@@ -375,7 +377,16 @@ export class ChartFacts {
     const { lanes, handoffs } = this.lanes();
     const ruleScores = this.ruleScores();
     const suggestions = this.suggestions(ruleScores);
-    return { lanes, handoffs, outcomes: this.outcomes(), ruleScores, suggestions, flags: this.flags(v, suggestions) };
+    const ruleFiles = new Map<string, Set<string>>();
+    for (const [job, line] of this.lastStates) {
+      if (["DISCOVERED", "PLANNED"].includes(String(line.data?.["state"]))) continue;
+      const rule = this.ruleOf(job);
+      ruleFiles.set(rule, (ruleFiles.get(rule) ?? new Set()).add(oneLine(line.data?.["file"])));
+    }
+    const byRule = new Map<string, string>();
+    for (const { rule, advice } of suggestions) byRule.set(rule, byRule.has(rule) ? `${byRule.get(rule) ?? ""}; ${advice}` : advice);
+    const switches = switchFacts(this.events, this.story.stop(), ruleFiles, byRule);
+    return { lanes, handoffs, outcomes: this.outcomes(), ruleScores, suggestions, flags: this.flags(v, suggestions), switches };
   }
 }
 
@@ -386,4 +397,5 @@ export const EMPTY_CHARTS: NightCharts = {
   ruleScores: [],
   suggestions: [],
   flags: [],
+  switches: NO_SWITCHES,
 };

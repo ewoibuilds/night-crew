@@ -4,6 +4,7 @@ import { createAttemptId } from "../domain/attempt-id.js";
 import { autonomyOfJob, autonomyReason } from "../config/autonomy.js";
 import { held, parked, passed, skipped, type StepResult } from "../domain/step-result.js";
 import { HOLD_MERGES_NOTE, holdMergesIsOn } from "../process/hold-merges.js";
+import { noteSwitches } from "../process/switches.js";
 import { settleAttempt } from "../omega/attempt-commands.js";
 import type { JobRun } from "../omega/job-run.js";
 import { checkMainAfterMerge } from "../omega/main-gate.js";
@@ -145,6 +146,8 @@ const updatesOf = ({ services, job }: JobRun): number =>
  * switch is read again, so a switch turned on during the night holds the next merge.
  */
 export function whyHeld({ services, job }: Pick<JobRun, "services" | "job">): StepResult | undefined {
+  // Logging only: a STOP or HOLD_MERGES file that came or went since the last line is written to the log.
+  noteSwitches(services.journal, services.folders.state, "changed");
   const { kind, mode } = autonomyOfJob(job, services.autonomy);
   const data = { kind, mode };
   if (mode !== "automerge") return held("policy", `held for a person by policy: ${autonomyReason(job, services.autonomy)}`, { data });

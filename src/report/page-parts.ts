@@ -1,0 +1,97 @@
+import { isAllowedLink, type LinkSettings } from "../domain/links.js";
+import type { Mask } from "../runlog/mask.js";
+import { escapeHtml } from "./html.js";
+import { localTime } from "./local-time.js";
+import type { ReportFacts, ReportList } from "./morning-report.js";
+import { NOT_RECORDED, type ReportLink } from "./night-story.js";
+
+export const HOUR = 3_600_000;
+
+export interface DashboardOptions {
+  readonly timeZone: string | undefined;
+  readonly links: LinkSettings;
+  readonly mask: Mask;
+  /** The Markdown report beside it, below `runs/`. */
+  readonly markdownFile: string;
+  /** The hash of the newest log line when the page was written. */
+  readonly lastHash?: string;
+}
+
+/** A chart's drawing width in SVG units. At its 720 px minimum, a 16-unit label is 12 px. */
+export const W = 960;
+export const LABEL = 16;
+
+export const money = (micros: number): string => `$${(micros / 1_000_000).toFixed(2)}`;
+export const hours = (ms: number): string => `${(ms / HOUR).toFixed(1)} h`;
+/** A coordinate with at most one decimal. */
+export const n = (value: number): string => String(Math.round(value * 10) / 10);
+
+/** A horizontal bar: square at its start, 4-unit rounded corners at the data end. */
+export function barPath(x: number, y: number, width: number, height: number): string {
+  const r = Math.max(0, Math.min(4, width / 2, height / 2));
+  return `M${n(x)},${n(y)}H${n(x + width - r)}A${n(r)},${n(r)} 0 0 1 ${n(x + width)},${n(y + r)}V${n(y + height - r)}A${n(r)},${n(r)} 0 0 1 ${n(x + width - r)},${n(y + height)}H${n(x)}Z`;
+}
+
+/** The part of a page every chart shares: values masked then escaped, links checked. */
+export class PageParts {
+  constructor(
+    protected readonly facts: ReportFacts,
+    protected readonly options: DashboardOptions,
+  ) {}
+
+  /** A value from the log or the settings: masked, then escaped. */
+  v(value: unknown): string {
+    return escapeHtml(this.options.mask(String(value ?? "")));
+  }
+
+  /** A link only to the allowed hosts; otherwise nothing. The title, when given, is shown on hover. */
+  link({ url, label }: ReportLink, title?: string): string {
+    if (!isAllowedLink(url, this.options.links) || this.options.mask(url) !== url) return "";
+    const hover = title === undefined ? "" : ` title="${this.v(title)}"`;
+    return `<a href="${escapeHtml(url)}" rel="noopener noreferrer"${hover}>${this.v(label)}</a>`;
+  }
+
+  protected notRecorded(): string {
+    return `<span class="muted">${NOT_RECORDED}</span>`;
+  }
+
+  protected linkOr(link: ReportLink | undefined, title?: string): string {
+    const shown = link === undefined ? "" : this.link(link, title);
+    return shown === "" ? this.notRecorded() : shown;
+  }
+
+  protected list({ items }: ReportList): string {
+    const lines = items.map(({ text, links }) => {
+      const shown = (links ?? []).map((link) => this.link(link)).filter((html) => html !== "");
+      return `<li>${this.v(text)}${shown.length === 0 ? "" : ` (${shown.join(", ")})`}</li>`;
+    });
+    return `<ul>${lines.join("")}</ul>`;
+  }
+
+  protected plainList(lines: readonly string[]): string {
+    return `<ul>${lines.map((line) => `<li>${this.v(line)}</li>`).join("")}</ul>`;
+  }
+
+  protected time(utc: string | undefined): string {
+    return utc === undefined ? NOT_RECORDED : localTime(utc, this.options.timeZone);
+  }
+
+  /** A local time of day without the zone. */
+  protected clock(ms: number): string {
+    return localTime(new Date(ms).toISOString(), this.options.timeZone).split(" ", 1)[0] ?? "";
+  }
+
+  protected section(title: string, body: string, status = ""): string {
+    return `<section><h2>${title}${status}</h2>${body}</section>`;
+  }
+
+  /** Hour ticks in local time between `top` and `bottom`, a light grid, and the axis line. */
+  protected axis(start: number, end: number, x: (ms: number) => number, top: number, bottom: number): string {
+    const every = end - start > 12 * HOUR ? 2 * HOUR : HOUR;
+    const ticks: string[] = [];
+    for (let at = Math.ceil(start / every) * every; at <= end; at += every) {
+      ticks.push(`<line x1="${n(x(at))}" y1="${top}" x2="${n(x(at))}" y2="${bottom}" stroke="var(--grid)"/><text class="axis" x="${n(x(at))}" y="${bottom + 22}" font-size="${LABEL}" text-anchor="middle">${this.clock(at)}</text>`);
+    }
+    return `${ticks.join("")}<line x1="${n(x(start))}" y1="${bottom}" x2="${n(x(end))}" y2="${bottom}" stroke="var(--line)"/>`;
+  }
+}

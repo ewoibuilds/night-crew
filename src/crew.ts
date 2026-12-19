@@ -17,6 +17,7 @@ import { NO_HOOKS, type CrewFolders, type CrewHooks, type CrewServices } from ".
 import { Heartbeat } from "./process/heartbeat.js";
 import { ownProcess, type HostProcess } from "./process/identity.js";
 import { killSwitchIsOn, watchKillSwitch } from "./process/kill-switch.js";
+import { noteSwitches } from "./process/switches.js";
 import { handleIncident, installLastResort, type LastResortOptions } from "./process/last-resort.js";
 import { InstanceLock, LockHeldError } from "./process/lock.js";
 import { linuxProcTable } from "./process/proc-table.js";
@@ -181,6 +182,7 @@ function openCrew(
       result: "notRead" in mainAtStart ? "not_read" : mainIsRed(mainAtStart) ? "not_ok" : mainAtStart.reading.complete ? "ok" : "unavailable",
       data: { when: "night_start", sha: main.sha, status: main.gate, problems: main.problems, held_by_crew: heldByCrew },
     });
+    noteSwitches(journal, folders.state, unfinished === undefined ? "night_start" : "restart");
     if (log.repair !== undefined) {
       const { file, bytesCut } = log.repair;
       journal.write({ agent: "supervisor", event: "log.repaired", result: `${bytesCut} bytes of a torn line cut`, data: { file } });
@@ -235,6 +237,7 @@ function startWatches({ services, start, notifier }: OpenedCrew, self: HostProce
   notifier?.start((facts) => journal.write(facts));
   const files = stateFiles(folders.state);
   const operatorStop = (note: string, graceMs?: number): void => {
+    noteSwitches(journal, folders.state, "changed");
     journal.write({ agent: "supervisor", event: "stop.asked", result: note });
     stop.ask({ reason: "operator_stop", note }, graceMs);
   };

@@ -1,91 +1,20 @@
-import { isAllowedLink, type LinkSettings } from "../domain/links.js";
-import type { Mask } from "../runlog/mask.js";
-import { chip, escapeHtml, pageShell, type Level } from "./html.js";
+import { chip, pageShell, type Level } from "./html.js";
 import { localDate, localTime } from "./local-time.js";
-import type { ReportFacts, ReportList } from "./morning-report.js";
-import { NOT_RECORDED, type ReportLink, type TimelinePoint } from "./night-story.js";
+import type { ReportFacts } from "./morning-report.js";
+import { NOT_RECORDED, type TimelinePoint } from "./night-story.js";
+import { NightPanels } from "./night-panels.js";
+import { hours, LABEL, money, W, type DashboardOptions } from "./page-parts.js";
 
 export { DASHBOARD_CSP, escapeHtml } from "./html.js";
+export { PageParts, type DashboardOptions } from "./page-parts.js";
 
-const VERIFY = "node dist/src/main.js verify-log";
-const HOUR = 3_600_000;
-
-export interface DashboardOptions {
-  readonly timeZone: string | undefined;
-  readonly links: LinkSettings;
-  readonly mask: Mask;
-  /** The Markdown report beside it, below `runs/`. */
-  readonly markdownFile: string;
-  /** The hash of the newest log line when the page was written. */
-  readonly lastHash?: string;
-}
-
-/** The strip's drawing width in SVG units. At its 720 px minimum, a 16-unit label is 12 px. */
-const W = 960;
+export const VERIFY = "node dist/src/main.js verify-log";
 const LEFT = 16;
 const RIGHT = W - 16;
-const LABEL = 16;
 /** About how wide one character of a label is, in SVG units. */
 const CHAR = LABEL * 0.56;
 
-const money = (micros: number): string => `$${(micros / 1_000_000).toFixed(2)}`;
-const hours = (ms: number): string => `${(ms / HOUR).toFixed(1)} h`;
-
-/** The part of the night page every chart shares: values masked then escaped, links checked. */
-export class PageParts {
-  constructor(
-    protected readonly facts: ReportFacts,
-    protected readonly options: DashboardOptions,
-  ) {}
-
-  /** A value from the log or the settings: masked, then escaped. */
-  v(value: unknown): string {
-    return escapeHtml(this.options.mask(String(value ?? "")));
-  }
-
-  /** A link only to the allowed hosts; otherwise nothing. The title, when given, is shown on hover. */
-  link({ url, label }: ReportLink, title?: string): string {
-    if (!isAllowedLink(url, this.options.links) || this.options.mask(url) !== url) return "";
-    const hover = title === undefined ? "" : ` title="${this.v(title)}"`;
-    return `<a href="${escapeHtml(url)}" rel="noopener noreferrer"${hover}>${this.v(label)}</a>`;
-  }
-
-  protected notRecorded(): string {
-    return `<span class="muted">${NOT_RECORDED}</span>`;
-  }
-
-  protected linkOr(link: ReportLink | undefined, title?: string): string {
-    const shown = link === undefined ? "" : this.link(link, title);
-    return shown === "" ? this.notRecorded() : shown;
-  }
-
-  protected list({ items }: ReportList): string {
-    const lines = items.map(({ text, links }) => {
-      const shown = (links ?? []).map((link) => this.link(link)).filter((html) => html !== "");
-      return `<li>${this.v(text)}${shown.length === 0 ? "" : ` (${shown.join(", ")})`}</li>`;
-    });
-    return `<ul>${lines.join("")}</ul>`;
-  }
-
-  protected plainList(lines: readonly string[]): string {
-    return `<ul>${lines.map((line) => `<li>${this.v(line)}</li>`).join("")}</ul>`;
-  }
-
-  protected time(utc: string | undefined): string {
-    return utc === undefined ? NOT_RECORDED : localTime(utc, this.options.timeZone);
-  }
-
-  /** A local time of day without the zone. */
-  protected clock(ms: number): string {
-    return localTime(new Date(ms).toISOString(), this.options.timeZone).split(" ", 1)[0] ?? "";
-  }
-
-  protected section(title: string, body: string, status = ""): string {
-    return `<section><h2>${title}${status}</h2>${body}</section>`;
-  }
-}
-
-class Page extends PageParts {
+class Page extends NightPanels {
   private header(): string {
     const { window, runId } = this.facts;
     if (window === undefined) {
@@ -146,7 +75,7 @@ class Page extends PageParts {
     const x = (ms: number): number => Math.round(LEFT + ((Math.min(Math.max(ms, start), end) - start) / (end - start)) * (RIGHT - LEFT));
     const marks = timeline.map((point) => this.mark(point, x)).join("");
     const labels = this.prLabels(timeline, x);
-    const svg = `<svg class="wide" viewBox="0 0 ${W} 210" role="img" aria-label="The night from ${this.v(this.time(window.start))} to ${this.v(this.time(window.end))}">${this.axis(start, end, x)}${marks}${labels}</svg>`;
+    const svg = `<svg class="wide" viewBox="0 0 ${W} 210" role="img" aria-label="The night from ${this.v(this.time(window.start))} to ${this.v(this.time(window.end))}">${this.axis(start, end, x, 40, 176)}${marks}${labels}</svg>`;
     const rows = timeline
       .map(({ ms, endMs, label, kind }) => `<li>${this.clock(ms)}${endMs === undefined ? "" : ` to ${this.clock(endMs)}`}: ${KIND_WORDS[kind]}, ${this.v(label)}</li>`)
       .join("");
@@ -154,16 +83,6 @@ class Page extends PageParts {
       "The night",
       `<div class="card"><div class="scroll">${svg}</div><ul class="legend">${LEGEND}</ul></div><details><summary>The night as a list</summary><ol>${rows}</ol></details>`,
     );
-  }
-
-  /** Hour ticks in local time, a light grid, and the axis. */
-  private axis(start: number, end: number, x: (ms: number) => number): string {
-    const every = end - start > 12 * HOUR ? 2 * HOUR : HOUR;
-    const ticks: string[] = [];
-    for (let at = Math.ceil(start / every) * every; at <= end; at += every) {
-      ticks.push(`<line x1="${x(at)}" y1="40" x2="${x(at)}" y2="176" stroke="var(--grid)"/><text class="axis" x="${x(at)}" y="198" font-size="${LABEL}" text-anchor="middle">${this.clock(at)}</text>`);
-    }
-    return `${ticks.join("")}<line x1="${LEFT}" y1="176" x2="${RIGHT}" y2="176" stroke="var(--line)"/>`;
   }
 
   /** PR labels above their merges; a label closer to the last shown one than their widths is left out, its title stays. */
@@ -269,9 +188,16 @@ class Page extends PageParts {
     const hash = this.options.lastHash === undefined ? NOT_RECORDED : this.v(this.options.lastHash);
     const body = [
       this.header(),
+      this.decide(),
       this.tiles(),
       this.needs(),
       this.timeline(),
+      this.lanes(),
+      this.ended(),
+      this.parkedWhy(),
+      this.scorecard(),
+      this.sonar(),
+      this.switches(),
       this.wrong(),
       ...(alsoHappened.length === 0 ? [] : [this.section("Also happened", this.plainList(alsoHappened))]),
       this.section("Every change", this.changes()),
