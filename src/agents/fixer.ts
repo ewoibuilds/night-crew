@@ -4,6 +4,7 @@ import type { Finding } from "../domain/findings.js";
 import type { WorktreeState } from "../adapters/types.js";
 import { fixCommitMessage } from "../domain/job-key.js";
 import { failedAttempt, parked, passed, returned, skipped, type StepResult } from "../domain/step-result.js";
+import { modelRefusedJob, modelRefusedNote } from "../omega/model-outage.js";
 import { FatalError } from "../domain/stop-reasons.js";
 import type { JobRun } from "../omega/job-run.js";
 import type { TokenSpend } from "../store/tokens.js";
@@ -65,6 +66,10 @@ export async function fix(run: JobRun): Promise<StepResult> {
   const { action, reason } = judge(run, result);
   if (action === "fatal") throw new FatalError(`The Fixer cannot run: ${services.mask(reason)}.`);
   if (action === "model_unavailable") {
+    if (modelRefusedJob(services, job.key, attempt.number)) {
+      const note = modelRefusedNote("Fixer", attempt.number);
+      return parked("model_refused", note, { attempt: { id: attempt.id, status: "discarded", detail: note }, data });
+    }
     // Tirion's text stays out of the note: only the run log keeps its masked, cut `failed` message.
     const note = `the Fixer could not reach the model (${reason}); attempt ${attempt.number} is discarded and the job waits for the model`;
     return returned(attempt.id, note, { role: "fixer", failed: result.failedMessage ?? null }, { data });

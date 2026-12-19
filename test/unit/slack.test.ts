@@ -3,6 +3,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { CredentialError } from "../../src/adapters/ask.js";
+import type { TirionResult } from "../../src/adapters/tirion-result.js";
 import type { CodeHost } from "../../src/adapters/types.js";
 import { buildBlocks, hidePaths, PALETTE, type SlackContent } from "../../src/notify/blocks.js";
 import { criticalContent } from "../../src/notify/messages.js";
@@ -184,6 +185,18 @@ test("a critical issue that is not fixed is sent to critical with @here, and the
   const reports = received.filter(({ route }) => route === "report").map(({ body }) => body.text);
   assert.ok(reports.some((text) => text.startsWith(":warning: Morning Report: 0 fixed, 2 parked")), reports.join(" | "));
   assert.ok(received.every(({ body }) => !JSON.stringify(body).includes(night.root)), "no local path reaches Slack");
+});
+
+test("a MINOR issue parked as permission_denied sends its critical message, led by the reason", async (t) => {
+  const slack = await FakeSlack.start(t);
+  const night = TestNight.with(t, { 1: {} });
+  const denied = async (): Promise<TirionResult> => ({ exitCode: 1, classification: "permission_fail", sessionId: "s", tokens: 10, finalText: "", permissionsDenied: 1 });
+  night.adapters = { ...night.adapters, builder: { fix: denied } };
+  await night.run({ slack: { webhooks: slack.webhooks(), allowPlainHttp: true, pollMs: 5 } });
+  assert.deepEqual(night.jobs().map(({ state, park }) => [state, park]), [["PARKED", "permission_denied"]]);
+  const critical = slack.received().filter(({ route }) => route === "critical");
+  assert.equal(critical.length, 1, JSON.stringify(critical));
+  assert.match(sectionOf(critical[0] ?? { route: "", body: { text: "", blocks: [] } }), /^<!here> \*A job was stopped: permission_denied\.\*\nMINOR python:S1481 in library\/module_1\.py was not fixed \(PARKED\(permission_denied\)\)/u);
 });
 
 test("a new run says once, first, whether merges are held, with the autonomy table, and the start line says the same", async (t) => {

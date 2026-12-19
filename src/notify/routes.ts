@@ -22,6 +22,7 @@ export const MESSAGE_KINDS = {
   crew_down: { route: "critical", title: "Night Crew is down" },
   main_gate_red: { route: "critical", title: "Main's quality gate is red" },
   model_unavailable: { route: "critical", title: "The model is not reachable" },
+  job_stalled: { route: "critical", title: "A job stopped moving" },
   model_reachable: { route: "report", title: "The model is reachable again" },
   night_start: { route: "report", title: "Night Crew started" },
   summary: { route: "report", title: "Hourly summary" },

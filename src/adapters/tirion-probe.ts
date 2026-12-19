@@ -2,7 +2,7 @@ import { mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import type { HostPaths } from "../config/host.js";
 import { MODEL_PROBE_TIRION_LIMITS, type TirionLimits } from "../config/limits.js";
-import { REVIEWER_MODEL, type ModelChoice } from "../config/models.js";
+import { FIXER_MODEL, type ModelChoice } from "../config/models.js";
 import { createAttemptId } from "../domain/attempt-id.js";
 import { runOutsideCommand } from "../omega/command-runner.js";
 import type { Mask } from "../runlog/mask.js";
@@ -35,14 +35,19 @@ function answerOf(result: TirionResult): ModelProbeAnswer {
 }
 
 /**
- * The cheapest Tirion call the crew knows: the Reviewer's command, with the Reviewer's sandbox, mode and flags, limited
- * to one model request, in an empty throwaway folder that holds no repository. Only whether the model answered counts.
+ * The cheapest Tirion call the crew knows: the Reviewer's command, with the Reviewer's sandbox, mode and flags, but by
+ * default the Fixer's model, the one a night needs first, limited to one model request, in an empty throwaway folder that holds no repository. Only whether the model answered counts.
  */
 export class TirionModelProbe implements ModelProbe {
   constructor(private readonly options: TirionModelProbeOptions) {}
 
+  /** The provider profile the probe reaches the model through. */
+  get providerProfile(): string {
+    return (this.options.model ?? FIXER_MODEL).providerProfile;
+  }
+
   async probe(signal: AbortSignal): Promise<ModelProbeAnswer> {
-    const { host, resultFolder, model = REVIEWER_MODEL, limits = MODEL_PROBE_TIRION_LIMITS, mask } = this.options;
+    const { host, resultFolder, model = FIXER_MODEL, limits = MODEL_PROBE_TIRION_LIMITS, mask } = this.options;
     const attemptId = createAttemptId();
     const name = join(resultFolder, `${attemptId}-probe`);
     const folder = `${name}-folder`;

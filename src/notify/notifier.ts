@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { AUTONOMY, type AutonomyTable } from "../config/autonomy.js";
 import type { CrewLimits } from "../config/limits.js";
+import { isCriticalPark, PARK_REASONS, type ParkReason } from "../domain/states.js";
 import { NEW_RUN } from "../report/morning-report.js";
 import type { EventFacts } from "../runlog/journal.js";
 import type { Mask } from "../runlog/mask.js";
@@ -9,6 +10,7 @@ import type { CrewEvent } from "../store/outbox.js";
 import type { SlackMessageStore } from "../store/slack-messages.js";
 import type { CrewStore } from "../store/store.js";
 import type { Clock } from "../util/clock.js";
+import { sha256 } from "../util/hash.js";
 import { buildBlocks, type SlackContent } from "./blocks.js";
 import { criticalContent, modelReachableContent, modelUnavailableContent, nightStartContent, summaryContent, type SummaryFacts } from "./messages.js";
 import { ACTIVE_ROUTES, ROUTES, routeOf, type MessageKind, type RouteName } from "./routes.js";
@@ -26,9 +28,11 @@ const FLUSH_MS = 5 * SECOND;
 const ONCE = Number.POSITIVE_INFINITY;
 
 const CRITICAL_SEVERITIES = new Set(["BLOCKER", "CRITICAL"]);
-const STOPS_TO_SEND = new Set(["crash_loop", "circuit_open", "fatal"]);
+const STOPS_TO_SEND = new Set(["crash_loop", "circuit_open", "fatal", "preflight_failed"]);
 /** Kinds sent once for their key, however long ago the last one was. */
-const SENT_ONCE: ReadonlySet<MessageKind> = new Set<MessageKind>(["crew_stop", "night_start", "main_gate_red", "model_unavailable", "model_reachable"]);
+const SENT_ONCE: ReadonlySet<MessageKind> = new Set<MessageKind>(["crew_stop", "night_start", "main_gate_red", "model_unavailable", "model_reachable", "job_stalled"]);
+
+const isParkReason = (value: string): value is ParkReason => (PARK_REASONS as readonly string[]).includes(value);
 
 const text = (value: unknown): string => (typeof value === "string" || typeof value === "number" ? String(value) : "");
 
@@ -38,6 +42,22 @@ export const backoffMs = (tries: number): number => BACKOFF_MS[Math.min(Math.max
 const iso = (ms: number): string => new Date(ms).toISOString();
 
 export const newSenderId = (who: string): string => `${who}:${process.pid}:${randomBytes(3).toString("hex")}`;
+
+/**
+ * A start the preflight refused: its problems, one a line, already masked by the preflight and masked again here. A
+ * restart with the same problems sends nothing new; other problems send a message of their own.
+ */
+function preflightFailedMessage(runId: string, line: CrewEvent, note: string | undefined): MessageFacts {
+  const listed = text(line.data?.["problems"]).split("\n").filter((problem) => problem !== "");
+  const problems = listed.length > 0 ? listed : [note ?? "no problem was named"];
+  const count = `${problems.length} preflight problem${problems.length === 1 ? "" : "s"}`;
+  const content = criticalContent("The night did not start: the preflight failed.", count, problems);
+  return {
+    kind: "crew_stop",
+    key: `crew_stop:${runId}:preflight_failed:${sha256(problems.join("\n")).slice(0, 16)}`,
+    content: { ...content, title: "Night Crew stopped: preflight_failed" },
+  };
+}
 
 export interface MessageFacts {
   readonly kind: MessageKind;
@@ -191,6 +211,7 @@ export class Notifier {
     if (line.event === "invariant.broken") {
       return { kind: "invariant_broken", key: `invariant_broken:${runId}:${line.result}`, content: criticalContent("An invariant is broken.", line.result, [line.result]) };
     }
+    if (line.event === "crew.stop" && line.result === "preflight_failed") return preflightFailedMessage(runId, line, note);
     if (line.event === "crew.stop" && STOPS_TO_SEND.has(line.result)) {
       // The reason is one of the crew's own stop reasons, so it may stand in the lead.
       const content = criticalContent(`The crew stopped: ${line.result}.`, note?.split("\n", 1)[0] ?? line.result, notes);
@@ -216,6 +237,13 @@ export class Notifier {
       const content = modelReachableContent(since, text(line.data?.["until"]), Number(line.data?.["minutes"]) || 0);
       return { kind: "model_reachable", key: `model_reachable:${runId}:${since}`, content };
     }
+    if (line.event === "job.stalled" && line.jobId !== undefined) {
+      // The crew's own words and counts; the step is one of the crew's step names.
+      const step = text(line.data?.["step"]);
+      const about = `${text(line.data?.["rule"])} in ${text(line.data?.["file"])} at ${step}`;
+      const detail = [`no change for ${text(line.data?.["minutes"])} min at ${step}`, "if it does not move, the crew restarts from the last checkpoint"];
+      return { kind: "job_stalled", key: `job_stalled:${line.jobId}:${step}`, content: criticalContent("A job stopped moving.", about, detail) };
+    }
     if (line.event === "merges.held_by_crew") {
       const sha = text(line.data?.["sha"]) || "an unknown commit";
       const merge = `pull request ${text(line.data?.["pr"])} merged as ${sha}`;
@@ -230,9 +258,18 @@ export class Notifier {
     }
     const state = line.data?.["state"];
     const severity = this.options.store.jobs.get(line.jobId)?.severity ?? "";
+    const where = `${String(line.data?.["rule"] ?? "")} in ${String(line.data?.["file"] ?? "")}`;
+    const park = text(line.data?.["park"]);
+    // A critical park is critical whatever the issue's severity. The reason is one of the crew's own, so it may lead.
+    const criticalPark = (state === "PARKED" && isParkReason(park) && isCriticalPark(park)) || state === "QUARANTINED";
+    if (criticalPark && !CRITICAL_SEVERITIES.has(severity)) {
+      const why = state === "QUARANTINED" ? "quarantined" : park;
+      const content = criticalContent(`A job was stopped: ${why}.`, `${severity} ${where}`, [`${severity} ${where} was not fixed (${line.result})`, ...notes]);
+      return { kind: "critical_not_fixed", key: `critical_not_fixed:${line.jobId}:${String(state)}`, content };
+    }
     // Only BLOCKER or CRITICAL get here, so the severity may stand in the lead.
     if (!CRITICAL_SEVERITIES.has(severity)) return undefined;
-    const about = `${severity} ${String(line.data?.["rule"] ?? "")} in ${String(line.data?.["file"] ?? "")}`;
+    const about = `${severity} ${where}`;
     if (state === "SKIPPED") {
       const content = criticalContent(`A ${severity} issue is over the limits.`, about, [`${about} is over the limits`, ...notes]);
       return { kind: "critical_over_limits", key: `critical_over_limits:${line.jobId}`, content };

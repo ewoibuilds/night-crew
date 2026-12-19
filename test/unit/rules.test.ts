@@ -43,6 +43,7 @@ const JOB: Job = {
   plannedRound: null,
   behaviour: null,
   checksSince: null,
+  diffLines: null,
   changeKind: null,
   autonomyMode: null,
   heldBy: null,

@@ -1,14 +1,14 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync } from "node:fs";
+import { existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { isAbsolute, join, relative } from "node:path";
+import { basename, dirname, isAbsolute, join, relative } from "node:path";
 import type { Mask } from "../runlog/mask.js";
 import { sha256 } from "../util/hash.js";
 import { limitText } from "../util/limit-text.js";
 import { gitRefusal, gitRemoteInvocation, type GitRemote } from "./github.js";
 import type { CheckSource } from "./sandboxed-checks.js";
-import type { WorktreeDiff, Worktrees, WorktreeState } from "./types.js";
+import { WorktreeTamperedError, type WorktreeDiff, type Worktrees, type WorktreeState } from "./types.js";
 
 /** The crew's own copy of the fork's main, so that no branch of the clone is ever moved. */
 export const MAIN_REF = "refs/nightcrew/main";
@@ -89,6 +89,35 @@ export function worktreeContentHash(worktree: string): string {
     else hash.update(`O\0${path}\0`);
   }
   return hash.digest("hex");
+}
+
+const GITDIR_LINE = /^gitdir: ([^\n]+)\n?$/u;
+
+/**
+ * Says what is wrong with a worktree's `.git`, or undefined when it is the one `git worktree add` made from the clone: a
+ * regular file (no folder, no link) whose only content is a `gitdir:` line naming a folder in the clone's
+ * `.git/worktrees`, and that folder's own `gitdir` names this worktree back. Reads files only, never runs git.
+ */
+export function worktreeGitProblem(clone: string, worktree: string): string | undefined {
+  const dotGit = join(worktree, ".git");
+  const stat = lstatSync(dotGit, { throwIfNoEntry: false });
+  if (stat === undefined) return ".git is missing";
+  if (stat.isSymbolicLink()) return ".git is a link";
+  if (stat.isDirectory()) return ".git is a folder";
+  if (!stat.isFile()) return ".git is not a regular file";
+  const line = GITDIR_LINE.exec(readFileSync(dotGit, "utf8"));
+  if (line === null) return ".git holds more or other than one gitdir: line";
+  const gitdir = line[1] ?? "";
+  const id = basename(gitdir);
+  if (dirname(gitdir) !== join(realpathSync(join(clone, ".git")), "worktrees") || id === "." || id === "..") {
+    return "its gitdir: line names no worktree folder of the clone";
+  }
+  const back = join(gitdir, "gitdir");
+  const backStat = lstatSync(back, { throwIfNoEntry: false });
+  if (backStat?.isFile() !== true || readFileSync(back, "utf8").trim() !== join(realpathSync(worktree), ".git")) {
+    return "its gitdir: line names the worktree folder of another worktree";
+  }
+  return undefined;
 }
 
 /** Real worktrees of the fork clone. Git runs by its absolute path, with no hook and a minimal environment. */
@@ -237,7 +266,12 @@ export class GitWorktrees implements Worktrees, CheckSource {
     return stdout;
   }
 
+  /** Every git run inside a worktree first proves that its `.git` is the one the crew made. */
   private run(cwd: string, args: readonly string[], { env = {}, timeoutMs = LOCAL_TIMEOUT_MS }: GitCall = {}): Promise<GitRun> {
+    if (cwd !== this.options.clone) {
+      const problem = worktreeGitProblem(this.options.clone, cwd);
+      if (problem !== undefined) return Promise.reject(new WorktreeTamperedError(basename(cwd), problem));
+    }
     return new Promise((resolve, reject) => {
       const child = spawn(this.options.git, [...LOCAL_CONFIG, ...args], {
         cwd,

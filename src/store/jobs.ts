@@ -41,6 +41,8 @@ export interface JobDetails {
   readonly autonomyMode: AutonomyMode | null;
   /** Why a job is held for a person: its autonomy mode, or the merge switch. Null for a job that is not held. */
   readonly heldBy: HeldBy | null;
+  /** The changed lines of the current candidate's diff, as the guards count them. Null before the Verifier ran. */
+  readonly diffLines: number | null;
 }
 
 export type HeldBy = "policy" | "switch";
@@ -101,6 +103,7 @@ function toJob(row: Record<string, SQLOutputValue>): Job {
     changeKind: text(row["change_kind"]) as ChangeKind | null,
     autonomyMode: text(row["autonomy_mode"]) as AutonomyMode | null,
     heldBy: text(row["held_by"]) as HeldBy | null,
+    diffLines: whole(row["diff_lines"]),
   };
 }
 
@@ -111,6 +114,12 @@ export class JobStore {
   get(key: string): Job | undefined {
     const row = this.db.prepare("SELECT * FROM jobs WHERE job_key = ?").get(key);
     return row === undefined ? undefined : toJob(row);
+  }
+
+  /** When the job last changed, on the crew's clock: every saved step changes it. */
+  updatedAt(key: string): string | undefined {
+    const row = this.db.prepare("SELECT updated_at FROM jobs WHERE job_key = ?").get(key);
+    return row === undefined ? undefined : String(row["updated_at"]);
   }
 
   require(key: string): Job {
@@ -145,7 +154,7 @@ export class JobStore {
       .prepare(
         `UPDATE jobs SET state = ?, generation = ?, rank = ?, plan_note = ?, park_reason = ?, attempt_id = ?, base_sha = ?,
            candidate_sha = ?, fingerprint = ?, pr_number = ?, crashes = ?, planned_run = ?, planned_round = ?, behaviour = ?, checks_since = ?,
-           change_kind = ?, autonomy_mode = ?, held_by = ?, updated_at = ?
+           change_kind = ?, autonomy_mode = ?, held_by = ?, diff_lines = ?, updated_at = ?
          WHERE job_key = ? AND generation = ?`,
       )
       .run(
@@ -167,6 +176,7 @@ export class JobStore {
         next.changeKind,
         next.autonomyMode,
         next.heldBy,
+        next.diffLines,
         change.at,
         change.jobKey,
         change.generation,

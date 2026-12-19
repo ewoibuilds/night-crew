@@ -13,13 +13,15 @@ export const retestWorktree = ({ folders }: Pick<CrewServices, "folders">, attem
   safePath(folders.worktrees, retestName(attempt, update));
 
 /**
- * Removes the worktrees of finished jobs and of discarded attempts, except where a process may still be using one. A
+ * Removes the worktrees of finished jobs and of discarded attempts, except where a process may still be using one or
+ * where one was changed under the crew. A
  * discarded attempt's commands were all confirmed gone before it was discarded.
  */
 export async function tidyWorktrees(services: CrewServices): Promise<void> {
   const { store, adapters } = services;
   for (const job of store.jobs.all()) {
-    if (job.parkReason === "orphan_alive") continue;
+    // A worktree changed under the crew is evidence for a person, and git must not run in it.
+    if (job.parkReason === "orphan_alive" || job.parkReason === "worktree_tampered") continue;
     if (!isTerminal(job.state)) {
       for (const { worktree, status } of store.attempts.ofJob(job.key)) {
         if (status === "discarded" && existsSync(worktree)) await adapters.worktrees.remove(worktree);

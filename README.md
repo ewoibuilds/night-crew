@@ -51,10 +51,14 @@ service, when Tirion denies a permission in three jobs in a row, or on an error 
   then every 15 minutes (`scoutRetryMs`), while the window is open. This never ends the night.
 - **The model cannot be reached.** A Fixer or Reviewer run that ends without success before the model answered any
   request (no model step, no token count, a `failed` event) is `model_unavailable`: the attempt is discarded as not
-  started, the job goes back to PLANNED and no Fixer run is counted, but the job counts toward the circuit. The crew
-  starts no job and probes the model every `modelProbeMs` (one model request, in a throwaway folder, with the Reviewer's
-  sandbox and flags), then goes on from the next job. The same probe runs once before the first scout. The Morning
-  Report says "Model unreachable: <minutes>, from <first> to <last> (UTC)" and counts the outage as a critical item.
+  started, the job goes back to PLANNED and no Fixer run is counted. Such a return never counts toward the circuit and
+  is never a failure of the rule in the outcomes memory, so an outage cannot push a rule toward a skip. The crew
+  starts no job and probes the model every `modelProbeMs` (one model request with the Fixer's model, in a throwaway
+  folder, with the Reviewer's sandbox and flags), then goes on from the next job. The same probe runs once before the
+  first scout. The Morning Report says "Model unreachable: <minutes>, from <first> to <last> (UTC)" and counts the
+  outage as a critical item. A job returned twice in a row while the one probe between reached the model is parked as
+  `model_refused` (not critical, no new outage), and the night goes on with the next job; its report line says the
+  model answered the probe but not that job.
 - **Limits.** Once a limit is used up, no new job starts and the crew watches until the window closes. The stop note
   names every used-up limit and when it was reached. The counts come from the database, so a restart resets nothing.
   The window also counts from the start of the run in the database.
@@ -62,7 +66,14 @@ service, when Tirion denies a permission in three jobs in a row, or on an error 
 Every wait is cut short by a stop request or the end of the window. The heartbeat, the Sentinel and the kill switch keep
 working while the crew waits. Every `aliveMs` the Sentinel writes `crew.alive` with the round, the active job and its
 state, and the job counts, so a quiet stretch still has lines and a quiet hour still has its own file. All of these live
-in `src/config/limits.ts`:
+in `src/config/limits.ts`.
+
+The Sentinel also watches the active job's last change. When it has not moved for `stepTimeoutMs` plus 10 minutes, it
+writes one critical `job.stalled` line (one Slack message per job and step). At twice that age, the crew stops with
+`stalled`, exit 5, and systemd restarts it from the last checkpoint. The crew's own waits (pacing, an idle round, the
+scout's retry, a model outage) never count: none while one lasts, and the age counts from its end.
+
+The limits:
 
 | Setting | Starting value |
 |---|---|
@@ -129,7 +140,7 @@ with a limit of 60 seconds for the step.
 | Control | What it stops | On and off | Restart? |
 |---|---|---|---|
 | `state/STOP` | The whole night, after the current step | `touch state/STOP`; delete it before the next start | No: read during the night. The crew exits, and starts again only when you start it |
-| `state/HOLD_MERGES` | Merging only. Fixes, checks, reviews and pull requests go on. A job that reaches a merge ends held for a person, its pull request open | `touch state/HOLD_MERGES` for "merges held"; delete it for "merges allowed" | No: read again at each branch update and just before each merge |
+| `state/HOLD_MERGES` | Merging only. Fixes, checks, reviews and pull requests go on. A job that reaches a merge ends held for a person, its pull request open | `touch state/HOLD_MERGES` for "merges held"; delete it for "merges allowed" | No: read again at each branch update and just before each merge, also after a restart that found a merge begun: a pull request already merged stays merged, one not merged is held |
 | `state/HOLD_MERGES`, made by the crew | The crew creates the file itself when main's gate is red: after a merge, or in main's newest analysis at night start. It sends one critical Slack message after a merge | Fix main by pull request, then delete the file | No: it lasts across restarts until you delete it |
 | `run --dry-run` | Everything after the first push | Start with the flag; start without it | Yes: it is chosen when the night starts |
 | Autonomy table (`src/config/autonomy.ts`) | By kind of change: `pr-only` stops after the pull request opens, `skip` stops at the plan | Change the table by pull request | Yes: build and start again; a night keeps the table it started with |
@@ -141,12 +152,28 @@ A pr-only job uses a pull request from the night's limit and no merge. The crew 
 The start line in the run log and the first Slack message of a new night say "merges allowed" or "merges held", and
 list the table.
 
+The rule table in the same file names rules and files a night leaves to a person. A row only makes a job's mode
+stricter, the Planner reads it, and a denied path still wins:
+
+| Rule or change | Mode | Why |
+|---|---|---|
+| `python:S6546`, and any rule whose fix needs Python 3.10 syntax | `skip` while `TARGET_MIN_PYTHON` is older than 3.10 | The fork supports Python 3.8. The constant follows the fork's `requires-python`; the crew reads no file for it |
+| `python:S1192` in `arrow/locales.py` | `skip` | Sharing one string across unrelated languages is not a real fix |
+| `python:S3776` (cognitive complexity) in a library file | `pr-only` | A person reviews the change |
+| Any library diff over 30 changed lines, as the guards count them | `pr-only` at the merge decision | The pull request opens, then the job is held for a person |
+
+A job runs with the stricter of the mode the Planner saved and the mode the tables give it now, so a table changed
+later never loosens a planned job, and a saved mode stricter than the table stays. A planned job whose mode is now
+`skip` is skipped before any Fixer run, with the Planner's words. Only the diff size applies to every job, at the merge
+decision.
+
 | Exit code | Stop reasons |
 |---|---|
 | 0 | `window_closed`, `operator_stop` |
 | 2 | `preflight_failed`, or another crew is already running |
 | 3 | `circuit_open`, `crash_loop` |
 | 4 | `fatal` |
+| 5 | `stalled` |
 
 ## The real services
 
@@ -199,6 +226,11 @@ access to the fork and nothing else. `git push` gets the token through a credent
 with `core.hooksPath=/dev/null`, so no hook of the target repository runs, never forces, and refuses a branch that holds
 another commit.
 
+Before each git command inside an attempt worktree, the crew checks that the worktree's `.git` is the file `git worktree
+add` made: a regular file (no folder, no link) holding only a `gitdir:` line that names a folder in the clone's
+`.git/worktrees`, whose own `gitdir` names this worktree back. Otherwise no git command runs there, the job is parked as
+`worktree_tampered` (critical), and the worktree is kept for a person to look at.
+
 **A refused credential.** A 401, or a 403 that is not a rate limit, from SonarQube, the GitHub API or git, is a
 configuration error. Waiting cannot fix a wrong or revoked token, so it is never retried and never parks a job: the night
 ends as `fatal`, with a critical Slack message.
@@ -208,7 +240,7 @@ ends as `fatal`, with a critical Slack message.
 
 | Route | Messages |
 |---|---|
-| `critical` | A BLOCKER or CRITICAL issue over the limits or not fixed, a broken invariant, a stop for `crash_loop`, `circuit_open` or `fatal`, safe mode (not built yet), crew down |
+| `critical` | A BLOCKER or CRITICAL issue over the limits or not fixed, a job of any severity parked for a critical reason (`conflict`, `orphan_alive`, `permission_denied`, `review_changed_files`, `unexplained`, `worktree_tampered`) or quarantined, led by the reason, a broken invariant, a job that stopped moving (`job.stalled`, once per job and step), a stop for `crash_loop`, `circuit_open`, `fatal` or `preflight_failed` (with its problems, masked), safe mode (not built yet), crew down |
 | `report` | The hourly summary, the report at every stop (the Morning Report when the window closed, else `Stop report: <reason>`), the probe message, the previews |
 
 When the model cannot be reached, `critical` gets "The model is not reachable" once per outage, with the sign-in fix
@@ -284,6 +316,11 @@ as `preflight_failed`, and the exit code is 2. Every check runs, so one start na
 | `sonarqube` | The gate of main can be read |
 
 A Slack that cannot be reached only gives a warning on stderr: the outbox keeps every message until it can.
+When the probe before the night says the model cannot be reached, the `tirion` check of the probe's provider profile is
+only a warning too: a lost sign-in is an outage, not a broken host. The crew writes `preflight.warning`, begins the
+outage with its one critical message and waits for the model as it does mid-night. Every other problem still stops the
+start, and a failed start sends one critical message with its problems (once per set of problems, so a restart with
+the same problems sends nothing new).
 A kill switch present at the start is not a preflight problem: the crew stops as `operator_stop`, as at any other time.
 
 **Tirion.** The Fixer is one headless Tirion session in the attempt worktree, with the brief on stdin. Its brief lets
@@ -389,6 +426,7 @@ shows the journal.
 | Exit 0: `window_closed`, `operator_stop` | Nothing. A person starts the next night |
 | Exit 2: `preflight_failed`, or the lock is held | Restarts after 30 s, with a longer pause each time, up to 5 minutes |
 | A crash or a kill (a signal) | Restarts the same way, and the crew resumes the night from SQLite |
+| Exit 5: `stalled` | Restarts the same way, and the crew resumes the job from its last checkpoint. Three in a row without a new checkpoint are a crash loop |
 | Exit 3: `circuit_open`, `crash_loop`. Exit 4: `fatal` | Never restarts. The crew wrote its own report |
 | More than 5 starts in an hour, or no Node | The unit stays failed, and `night-crew-down.service` writes the crew-down record |
 

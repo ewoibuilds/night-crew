@@ -3,6 +3,8 @@ import type { StopReason } from "../domain/stop-reasons.js";
 export interface StopRequest {
   readonly reason: StopReason;
   readonly note: string;
+  /** The problems of a failed preflight, each naming its check. */
+  readonly problems?: readonly string[];
 }
 
 /** `drain` lets the current step finish. `cancel` ends it, and only follows when a grace time runs out. */
