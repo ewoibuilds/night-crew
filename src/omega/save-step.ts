@@ -1,3 +1,4 @@
+import { autonomyOfJob } from "../config/autonomy.js";
 import { isCriticalPark, isTerminal, type JobState, type ParkReason } from "../domain/states.js";
 import { parked, type StepResult } from "../domain/step-result.js";
 import { JOB_STEPS, STATE_AFTER, stepNumber, type CrewRole, type JobStep } from "../domain/steps.js";
@@ -114,7 +115,8 @@ function saveInTransaction(services: CrewServices, update: JobUpdate, to: JobSta
         park: saved.parkReason,
         held: saved.heldBy,
         kind: saved.changeKind,
-        mode: saved.autonomyMode,
+        // The mode in force: the saved one, or pr-only for a library diff over the limit.
+        mode: saved.autonomyMode === null ? null : autonomyOfJob(saved, services.autonomy).mode,
       },
     });
   }

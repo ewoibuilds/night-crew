@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { test } from "node:test";
 import { AUTONOMY } from "../../src/config/autonomy.js";
 import type { CrewHooks } from "../../src/omega/services.js";
@@ -43,6 +44,24 @@ test("a pr-only job opens its pull request, never merges, ends held for a person
   const held = night.events("job.state").find(({ data }) => data?.["state"] === "HELD_FOR_PERSON");
   assert.equal(held?.data?.["note"], "held for a person by policy: other changes are pr-only");
   assert.deepEqual([held?.data?.["held"], held?.data?.["kind"], held?.data?.["mode"]], ["policy", "other", "pr-only"]);
+});
+
+test("a library diff over 30 changed lines opens its pull request and is held for a person at the merge decision", async (t) => {
+  const night = TestNight.with(t, { 1: {} });
+  const { builder } = night.adapters;
+  const fix: typeof builder.fix = async (context, brief) => {
+    const result = await builder.fix(context, brief);
+    appendFileSync(join(context.worktree, "library/module_1.py"), Array.from({ length: 30 }, (_, index) => `value_${index} = ${index}\n`).join(""));
+    return result;
+  };
+  night.adapters = { ...night.adapters, builder: { fix } };
+  assert.equal(await night.run(), "window_closed");
+  assert.deepEqual(heldState(night, "AZ-1"), { state: "HELD_FOR_PERSON", heldBy: "policy", kind: "library", mode: "automerge", mergeIntents: 0, updateIntents: 0 });
+  assert.equal(night.withStore((store) => store.jobs.all()[0]?.diffLines), 31);
+  assert.deepEqual(night.world.calls("merge"), []);
+  const held = night.events("job.state").find(({ data }) => data?.["state"] === "HELD_FOR_PERSON");
+  assert.equal(held?.data?.["note"], "held for a person by policy: a library diff of 31 changed lines is pr-only (the limit for a merge is 30)");
+  assert.deepEqual([held?.data?.["kind"], held?.data?.["mode"]], ["library", "pr-only"]);
 });
 
 test("a kind of change the table skips is skipped by the Planner with the policy as its reason, and the night goes on", async (t) => {

@@ -148,6 +148,22 @@ test("migration 8 gives a job its kind of change, autonomy mode and hold, empty 
   assert.throws(write("held_by", "model"), /CHECK/);
 });
 
+test("migration 11 gives a job the changed lines of its diff, empty for a job saved before", (t) => {
+  const file = join(tempFolder(t, "schema"), "crew.sqlite");
+  const old = new DatabaseSync(file);
+  old.exec(SCHEMA);
+  old.prepare("INSERT INTO meta (name, value) VALUES ('schema_version', '1')").run();
+  new CrewStore(old).jobs.insert(JOB_KEY, FACTS, "scout", AT);
+  old.close();
+  const store = CrewStore.open(file);
+  t.after(() => store.close());
+  const job = store.jobs.require(JOB_KEY);
+  assert.equal(job.diffLines, null);
+  store.transaction(() => store.jobs.apply({ jobKey: JOB_KEY, generation: job.generation, actor: "verifier", reason: "", at: AT, details: { diffLines: 31 } }));
+  assert.equal(store.jobs.require(JOB_KEY).diffLines, 31);
+  assert.throws(() => store.db.prepare("UPDATE jobs SET diff_lines = -1 WHERE job_key = ?").run(JOB_KEY), /CHECK/);
+});
+
 test("rounds count up within a night, and the jobs of a round are counted by state", (t) => {
   const store = storeWithJob(t);
   store.runs.begin("night-1", 1, AT);

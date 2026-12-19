@@ -1,4 +1,4 @@
-export const SCHEMA_VERSION = 10;
+export const SCHEMA_VERSION = 11;
 
 /** The tables of version 1. A new database gets them and then every migration, so it is the same as a migrated one. */
 export const SCHEMA = `
@@ -236,5 +236,8 @@ CREATE TABLE model_outages (
 `,
   10: `
 ALTER TABLE model_outages ADD COLUMN failed_probes INTEGER NOT NULL DEFAULT 0 CHECK (failed_probes >= 0);
+`,
+  11: `
+ALTER TABLE jobs ADD COLUMN diff_lines INTEGER CHECK (diff_lines IS NULL OR diff_lines >= 0);
 `,
 };

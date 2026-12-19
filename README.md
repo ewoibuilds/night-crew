@@ -152,6 +152,19 @@ A pr-only job uses a pull request from the night's limit and no merge. The crew 
 The start line in the run log and the first Slack message of a new night say "merges allowed" or "merges held", and
 list the table.
 
+The rule table in the same file names rules and files a night leaves to a person. A row only makes a job's mode
+stricter, the Planner reads it, and a denied path still wins:
+
+| Rule or change | Mode | Why |
+|---|---|---|
+| `python:S6546`, and any rule whose fix needs Python 3.10 syntax | `skip` while `TARGET_MIN_PYTHON` is older than 3.10 | The fork supports Python 3.8. The constant follows the fork's `requires-python`; the crew reads no file for it |
+| `python:S1192` in `arrow/locales.py` | `skip` | Sharing one string across unrelated languages is not a real fix |
+| `python:S3776` (cognitive complexity) in a library file | `pr-only` | A person reviews the change |
+| Any library diff over 30 changed lines, as the guards count them | `pr-only` at the merge decision | The pull request opens, then the job is held for a person |
+
+A job keeps the mode the Planner saved, so a table changed later does not change it. Only the diff size applies to
+every job, at the merge decision.
+
 | Exit code | Stop reasons |
 |---|---|
 | 0 | `window_closed`, `operator_stop` |

@@ -1,7 +1,7 @@
 import { once } from "node:events";
 import { isFlag, isText, orMissing } from "../adapters/ask.js";
 import { createAttemptId } from "../domain/attempt-id.js";
-import { autonomyOfJob } from "../config/autonomy.js";
+import { autonomyOfJob, autonomyReason } from "../config/autonomy.js";
 import { held, parked, passed, skipped, type StepResult } from "../domain/step-result.js";
 import { HOLD_MERGES_NOTE, holdMergesIsOn } from "../process/hold-merges.js";
 import { settleAttempt } from "../omega/attempt-commands.js";
@@ -147,8 +147,7 @@ const updatesOf = ({ services, job }: JobRun): number =>
 export function whyHeld({ services, job }: Pick<JobRun, "services" | "job">): StepResult | undefined {
   const { kind, mode } = autonomyOfJob(job, services.autonomy);
   const data = { kind, mode };
-  const words = mode === "pr-only" ? "pr-only" : "skipped by policy";
-  if (mode !== "automerge") return held("policy", `held for a person by policy: ${kind} changes are ${words}`, { data });
+  if (mode !== "automerge") return held("policy", `held for a person by policy: ${autonomyReason(job, services.autonomy)}`, { data });
   if (holdMergesIsOn(services.folders.state)) return held("switch", HOLD_MERGES_NOTE, { data });
   return undefined;
 }

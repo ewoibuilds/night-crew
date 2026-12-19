@@ -51,7 +51,7 @@ export async function verify(run: JobRun): Promise<StepResult> {
     checks: checks.join(","),
     check_ms: checkMs.join(","),
   };
-  if (green === true) return passed("the guards and the tests passed", { data });
+  if (green === true) return passed("the guards and the tests passed", { data, details: { diffLines: data.diff_lines } });
   return failedAttempt(attempt.id, `the ${check} check failed`, [{ source: "tests", text: `${check}: ${output}` }], { data });
 }
 
@@ -148,7 +148,7 @@ export async function retest(run: JobRun): Promise<StepResult> {
     }
     return passed(`the updated head ${head} passed the guards and the tests`, {
       data: { ...data, updated: true },
-      details: { candidateSha: head, baseSha: main, checksSince },
+      details: { candidateSha: head, baseSha: main, checksSince, diffLines: changedLineCount(diff.patch) },
     });
   } finally {
     await worktrees.remove(worktree);
