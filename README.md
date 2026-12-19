@@ -435,7 +435,10 @@ git trailer. The pull request body is a card built only from facts the crew reco
 and file on the first line, then a short summary in plain words. "What SonarQube found" gives the rule, the file and the
 line, a link to the issue on SonarQube Cloud (from `NIGHTCREW_SONAR_PROJECT` and the issue key) and a link to the
 rule's page on rules.sonarsource.com; "What changed" gives the files and the added and removed lines of the tested
-diff, and points to the Files tab; "How it was checked" points to the table. A value that fails its pattern is left out
+diff, and points to the Files tab; "Who did what" names the Fixer (Tirion headless, its model and the candidate
+number), the Reviewer (Tirion read-only, its model and verdict) and the SonarQube gate with its commit, and on a second
+candidate why the first one failed, in the crew's own fixed words; "How it was checked" points to the table. A value
+that fails its pattern is left out
 of the summary, never printed raw. Then one table row per floor in the order the crew checked them (guards, each
 check with its time, the behaviour proof, the SonarQube gate with the commit it was read on, the Reviewer's verdict
 with its model and prompt version, the autonomy policy and the merge switch), a closing line on what the merge still
