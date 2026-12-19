@@ -25,7 +25,20 @@ quality gate on the exact commit decides whether it may merge.
   Morning Report and the one-page dashboard. Check that a log is whole and unchanged with
   `node dist/src/main.js verify-log`.
 
-**How one fix travels**
+### SonarQube checks our own code too
+
+- [Pull request 4](https://github.com/ewoibuilds/night-crew/pull/4) (connecting the real services): the quality gate
+  [failed](https://github.com/ewoibuilds/night-crew/runs/155063226528) with a B security rating on new code (git run by
+  name from the PATH). Tirion changed every git run to one absolute path checked at start (commit a1bc57d), and the
+  gate passed before the merge.
+- [Pull request 13](https://github.com/ewoibuilds/night-crew/pull/13) (a second candidate per job): the quality gate
+  [failed](https://github.com/ewoibuilds/night-crew/runs/155476021771) with a critical reliability bug
+  (`typescript:S2871`, a sort with no compare function). Tirion fixed it (commit caf03cf), and the gate passed before
+  the merge.
+- On the fork, a candidate whose gate fails never merges: its findings go to Tirion for a second candidate, or the job
+  is parked and the Morning Report says why.
+
+### How one fix travels
 
 1. The **Scout** reads the issue from SonarQube (`src/agents/scout.ts`, `src/adapters/sonarqube.ts`).
 2. The **Planner** picks it (`src/agents/planner.ts`).
@@ -38,7 +51,7 @@ quality gate on the exact commit decides whether it may merge.
 8. The crew merges only the tested commit (`src/omega/side-effects.ts`, `src/domain/merge-check.ts`).
 9. The **Reporter** writes the Morning Report (`src/agents/reporter.ts`, `src/report/morning-report.ts`).
 
-**Omega in this crew**
+### Omega in this crew
 
 | Omega primitive | Used in |
 |---|---|
