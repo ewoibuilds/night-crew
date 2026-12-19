@@ -6,6 +6,7 @@ import { held, parked, passed, skipped, type StepResult } from "../domain/step-r
 import { HOLD_MERGES_NOTE, holdMergesIsOn } from "../process/hold-merges.js";
 import { settleAttempt } from "../omega/attempt-commands.js";
 import type { JobRun } from "../omega/job-run.js";
+import { checkMainAfterMerge } from "../omega/main-gate.js";
 import { usedUpLimits } from "../omega/rounds.js";
 import { askAdapter, timeOf, type CrewServices } from "../omega/services.js";
 import { settle, sideEffect } from "../omega/side-effects.js";
@@ -180,6 +181,9 @@ export async function update(run: JobRun): Promise<StepResult> {
  *
  * The switch is read again just before the merge. A merge intent saved before a crash is still settled, because the
  * merge may already have happened; only a merge that has not started is held, so a held job never uses the merge cap.
+ *
+ * After the merge, main's gate is read for the merge commit. When it is not OK, the crew turns `state/HOLD_MERGES` on,
+ * so every later job is held for a person. A crash while it waits comes back here, and the check runs again.
  */
 export async function merge(run: JobRun): Promise<StepResult> {
   const { services, prNumber, job } = run;
@@ -200,7 +204,8 @@ export async function merge(run: JobRun): Promise<StepResult> {
     accept: orMissing(isText),
   });
   const updates = updatesOf(run);
+  const main = await checkMainAfterMerge(services, { jobKey: job.key, prNumber, mergedSha });
   return passed(`pull request ${prNumber} is merged`, {
-    data: { tested_sha: testedSha, merged_sha: mergedSha ?? null, updated: updates > 0, updates },
+    data: { tested_sha: testedSha, merged_sha: mergedSha ?? null, updated: updates > 0, updates, main_gate: main.verdict, merges_held: main.held },
   });
 }

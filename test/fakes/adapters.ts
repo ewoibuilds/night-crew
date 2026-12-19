@@ -60,6 +60,11 @@ export function fakeAdapters(world: FakeWorld, options: FakeOptions = {}): CrewA
     gate: {
       // The analysis itself runs when the fake code host takes a push, as the fork's CI does.
       read: async (target) => world.state.gates[gateKey(target)],
+      // Main's newest analysis is of its head. A head nobody analysed reads as OK, as main was before the night.
+      mainGate: async () => {
+        const { mainSha, gates } = world.state;
+        return gates[gateKey({ sha: mainSha })] ?? { sha: mainSha, status: "OK", complete: true, problems: [] };
+      },
       countOpenIssues: async () => world.state.issues.length,
     },
     builder: {

@@ -230,6 +230,35 @@ test("a failed gate lists its conditions as data", async (t) => {
   assert.equal(fake.http.to("/api/project_analyses/search").every(({ url }) => !url.includes("branch=")), true, "main is read without a branch");
 });
 
+test("main's gate is the gate of its newest analysis, whatever commit that is, with the failing conditions", async (t) => {
+  const { fake, sonar } = await setUp(t);
+  fake.state.analyses[""] = ["old", "ccc"];
+  fake.state.gates[""] = {
+    status: "ERROR",
+    conditions: [
+      { status: "OK", metricKey: "coverage", comparator: "LT", errorThreshold: "80", actualValue: "90" },
+      { status: "ERROR", metricKey: "new_coverage", comparator: "LT", errorThreshold: "80", actualValue: "61.0" },
+    ],
+  };
+  assert.deepEqual(await sonar.mainGate(), { sha: "ccc", status: "ERROR", complete: true, problems: ["SonarQube: new_coverage is 61.0 (ERROR, the limit is LT 80)"] });
+  const params = new URL(fake.http.to("/api/qualitygates/project_status")[0]?.url ?? "", fake.origin).searchParams;
+  assert.deepEqual([params.get("projectKey"), params.get("branch")], [PROJECT, null], "main is read without a branch");
+  assert.equal(fake.http.to("/api/project_analyses/search").length, 2, "the newest analysis is read before and after the gate");
+  delete fake.state.analyses[""];
+  assert.equal(await sonar.mainGate(), undefined, "main has no analysis");
+});
+
+test("main's gate read while a newer analysis of main lands is not complete", async (t) => {
+  const { fake, sonar } = await setUp(t);
+  fake.state.analyses[""] = ["aaa"];
+  fake.intercept = ({ url }) => {
+    if (url.startsWith("/api/qualitygates/project_status")) fake.state.analyses[""]?.push("bbb");
+    return false;
+  };
+  const reading = await sonar.mainGate();
+  assert.deepEqual([reading?.sha, reading?.complete, reading?.problems], ["aaa", false, ["a newer analysis of bbb landed"]]);
+});
+
 test("an issue is open only while SonarQube says OPEN or CONFIRMED", async (t) => {
   const { fake, sonar } = await setUp(t);
   assert.equal(await sonar.isOpen("AZ-1"), false, "an issue SonarQube does not know");

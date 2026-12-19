@@ -53,6 +53,11 @@ export interface GateTarget {
 export interface QualityGate {
   /** Complete only when the newest analysis of the branch is of exactly this commit. */
   read(target: GateTarget): Promise<GateReading | undefined>;
+  /**
+   * The gate of main's newest analysis, whatever commit it looked at. Complete only when no newer analysis landed
+   * while it was read. Undefined when main has no analysis.
+   */
+  mainGate(): Promise<GateReading | undefined>;
   /** For the before and after numbers in the Morning Report. */
   countOpenIssues(): Promise<number>;
 }

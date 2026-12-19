@@ -198,10 +198,28 @@ export class SonarQube implements IssueSource, QualityGate {
     );
     if (status === undefined) return undefined;
     const after = await this.revision(branch);
-    const { status: gate, conditions = [] } = status.projectStatus;
-    const problems = conditions.filter((condition) => condition.status !== "OK").map((condition) => this.describe(condition));
+    const { status: gate } = status.projectStatus;
     if (after !== sha) return { sha, status: gate, complete: false, problems: [`a newer analysis of ${after ?? "nothing"} landed`] };
-    return { sha, status: gate, complete: true, problems };
+    return { sha, status: gate, complete: true, problems: this.problemsOf(status) };
+  }
+
+  /**
+   * The gate of main's newest analysis, with the commit it looked at. It is complete only when that analysis is still
+   * the newest after the gate is read, so the gate belongs to that commit.
+   */
+  async mainGate(): Promise<GateReading | undefined> {
+    const before = await this.revision();
+    if (before === undefined) return undefined;
+    const status = await this.http.getJson(
+      { path: "/api/qualitygates/project_status", query: { projectKey: this.project }, accept: [404] },
+      isProjectStatus,
+      "the quality gate of main",
+    );
+    if (status === undefined) return undefined;
+    const after = await this.revision();
+    const { status: gate } = status.projectStatus;
+    if (after !== before) return { sha: before, status: gate, complete: false, problems: [`a newer analysis of ${after ?? "nothing"} landed`] };
+    return { sha: before, status: gate, complete: true, problems: this.problemsOf(status) };
   }
 
   async countOpenIssues(): Promise<number> {
@@ -257,6 +275,11 @@ export class SonarQube implements IssueSource, QualityGate {
     const file = issue.component.startsWith(prefix) ? issue.component.slice(prefix.length) : "";
     if (file === "") throw this.http.noAnswer(`the issue ${issue.key} belongs to another project`);
     return { issueKey: issue.key, rule: issue.rule, severity: issue.severity, file, line, message: issue.message };
+  }
+
+  private problemsOf({ projectStatus }: ProjectStatus): string[] {
+    const { conditions = [] } = projectStatus;
+    return conditions.filter((condition) => condition.status !== "OK").map((condition) => this.describe(condition));
   }
 
   private describe({ metricKey, comparator, errorThreshold, actualValue, status }: Condition): string {

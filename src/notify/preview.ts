@@ -66,7 +66,12 @@ const SAMPLES: Readonly<Record<MessageKind, SlackContent>> = {
   crew_stop: { ...criticalContent("The crew stopped: fatal.", "GitHub refused NIGHTCREW_GITHUB_TOKEN", ["GitHub refused NIGHTCREW_GITHUB_TOKEN (401 on POST /git-receive-pack)"]), title: "Night Crew stopped: fatal" },
   safe_mode: criticalContent("Night Crew is in safe mode.", "the run log failed its check", ["the run log failed its check"]),
   crew_down: criticalContent("Night Crew is down and needs a person.", "no heartbeat since 02:14 UTC", ["no heartbeat since 02:14 UTC"]),
-  night_start: nightStartContent(false, AUTONOMY),
+  main_gate_red: criticalContent("Main's quality gate is red after a merge, so the crew turned merges off.", "pull request 12 merged as 1a2b3c4", [
+    "pull request 12 merged as 1a2b3c4",
+    "main's gate: ERROR",
+    "SonarQube: new_coverage is 61.0 (ERROR, the limit is LT 80)",
+  ], ["look at the failing conditions on main, fix them by pull request, then delete state/HOLD_MERGES"]),
+  night_start: nightStartContent(false, AUTONOMY, { gate: "OK", sha: "1a2b3c4", heldByCrew: false }),
   summary: summaryContent({ round: 3, jobs: { MERGED: 2, PARKED: 1, PLANNED: 4 }, pullRequests: 3, merges: 2, usedUp: [], criticalLines: 0, backlog: 0, heldBack: 0, mergesHeld: 0 }),
   morning_report: reportContent(SAMPLE_REPORT, "window_closed", "2026-12-18/morning-report.md"),
   probe: probeContent([

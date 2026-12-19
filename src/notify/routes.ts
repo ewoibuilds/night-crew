@@ -20,6 +20,7 @@ export const MESSAGE_KINDS = {
   crew_stop: { route: "critical", title: "Night Crew stopped" },
   safe_mode: { route: "critical", title: "Night Crew is in safe mode" },
   crew_down: { route: "critical", title: "Night Crew is down" },
+  main_gate_red: { route: "critical", title: "Main's quality gate is red" },
   night_start: { route: "report", title: "Night Crew started" },
   summary: { route: "report", title: "Hourly summary" },
   morning_report: { route: "report", title: "Morning Report" },

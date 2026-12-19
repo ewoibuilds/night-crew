@@ -1,6 +1,6 @@
 import { CHANGE_KINDS, type AutonomyTable } from "../config/autonomy.js";
 import { STOP_EXIT_CODES } from "../domain/stop-reasons.js";
-import { mergeSwitchWords } from "../process/hold-merges.js";
+import { MAIN_RED_FIX, mergeSwitchWords } from "../process/hold-merges.js";
 import type { ReportFacts, ReportSectionId } from "../report/morning-report.js";
 import type { CutRule, Line, SlackContent } from "./blocks.js";
 
@@ -66,17 +66,34 @@ export function reportContent(facts: ReportFacts, reason: string, file: string):
   };
 }
 
+/** Main's gate as the crew read it at the start of a night. */
+export interface MainGateAtStartFacts {
+  /** The gate's status, or why it was not read. */
+  readonly gate: string;
+  readonly sha: string | null;
+  /** True when the crew turned the switch on because main's gate is red. */
+  readonly heldByCrew: boolean;
+}
+
 /**
- * Sent once when a new run starts: the merge switch as read at the start, and the autonomy table the night runs with.
- * The switch is read again at every merge, so it can change during the night.
+ * Sent once when a new run starts: the merge switch as read at the start, main's gate, and the autonomy table the night
+ * runs with. The switch is read again at every merge, so it can change during the night.
  */
-export function nightStartContent(holdMerges: boolean, autonomy: AutonomyTable): SlackContent {
+export function nightStartContent(holdMerges: boolean, autonomy: AutonomyTable, main?: MainGateAtStartFacts): SlackContent {
   const switchWords = mergeSwitchWords(holdMerges);
+  const mainGate = main === undefined ? [] : [{ label: "Main's gate", value: main.sha === null ? main.gate : `${main.gate} at ${main.sha}` }];
+  const heldByCrew = main?.heldByCrew === true;
   return {
-    severity: "info",
+    severity: heldByCrew ? "warning" : "info",
     fact: switchWords,
     parts: [
-      { type: "fields", fields: [{ label: "Merge switch", value: `${switchWords} (state/HOLD_MERGES ${holdMerges ? "present" : "absent"})` }] },
+      { type: "fields", fields: [{ label: "Merge switch", value: `${switchWords} (state/HOLD_MERGES ${holdMerges ? "present" : "absent"})` }, ...mainGate] },
+      ...(heldByCrew
+        ? [
+            { type: "lines" as const, lines: [`Main's gate is ${main?.gate ?? ""} at ${main?.sha ?? ""}; the crew turned merges off for this night and later ones.`] },
+            { type: "fix" as const, lines: [MAIN_RED_FIX] },
+          ]
+        : []),
       { type: "lines", heading: "Autonomy by kind of change", lines: CHANGE_KINDS.map((kind) => `${kind}: ${autonomy[kind]}`) },
     ],
   };

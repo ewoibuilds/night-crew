@@ -88,6 +88,7 @@ export class FakeCodeHost implements CodeHost {
       issues: issues.filter(({ issueKey }) => !key.startsWith(`${issueKey}.`)),
       mainSha: merged,
     }));
+    this.world.analyseMain(merged);
   }
 
   async mergeCommit(number: number): Promise<string | undefined> {

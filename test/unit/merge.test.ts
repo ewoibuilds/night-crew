@@ -355,18 +355,22 @@ for (const [name, reading, reason] of GATES) {
   });
 }
 
-test("the merge check reads the analysis of the attempt branch, never main's", async (t) => {
+test("the merge check reads the analysis of the attempt branch, never main's; after the merge, main's merge commit is read", async (t) => {
   const night = TestNight.with(t, { 1: {} });
   const { read } = night.adapters.gate;
   const targets: GateTarget[] = [];
+  const afterMerge: GateTarget[] = [];
   changeGate(night, async (target) => {
-    if (night.world.state.pullRequests.length > 0) targets.push(target);
+    const { pullRequests } = night.world.state;
+    if (pullRequests.some(({ status }) => status === "open")) targets.push(target);
+    else if (pullRequests.some(({ status }) => status === "merged")) afterMerge.push(target);
     return read(target);
   });
   await night.run();
   const key = night.withStore((store) => store.jobs.all()[0]?.key ?? "");
   assert.ok(targets.length > 0);
   assert.deepEqual(new Set(targets.map(({ branch }) => branch)), new Set([branchName(key, 1)]));
+  assert.deepEqual(afterMerge, [{ sha: night.world.state.mainSha }], "once, main's merge commit, without a branch");
 });
 
 test("no merge when the adapter refuses because the head changed after the check", async (t) => {
