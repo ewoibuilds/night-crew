@@ -11,6 +11,53 @@ and tested against local fakes, and `night-crew probe` checks the services again
 host in a preflight and starts the night; `run --dry-run` does the same and stops before the first push. The Breaker
 is not built yet: it reports that it did not run, and never claims a proof.
 
+## See it working
+
+Omega agents hand every code change to Tirion, and nothing merges until SonarQube passes it. The agents find the
+SonarQube issues, plan the jobs, run the checks and decide; Tirion writes each fix and reviews it; the SonarQube
+quality gate on the exact commit decides whether it may merge.
+
+- [Target fork and the crew's merged pull requests](https://github.com/ewoibuilds/arrow/pulls?q=is%3Apr+is%3Amerged+author%3Aewoibuilds-nightcrew)
+- [SonarQube Cloud, the crew](https://sonarcloud.io/summary/overall?id=ewoibuilds_night-crew)
+- [SonarQube Cloud, the fork](https://sonarcloud.io/summary/overall?id=ewoibuilds_arrow)
+- [Issues the crew fixed on the fork](https://sonarcloud.io/project/issues?id=ewoibuilds_arrow&resolved=true&resolutions=FIXED)
+- Run logs and Morning Reports: `runs/` in this repository. Each night's folder holds the run log, the Markdown
+  Morning Report and the one-page dashboard. Check that a log is whole and unchanged with
+  `node dist/src/main.js verify-log`.
+
+**How one fix travels**
+
+1. The **Scout** reads the issue from SonarQube (`src/agents/scout.ts`, `src/adapters/sonarqube.ts`).
+2. The **Planner** picks it (`src/agents/planner.ts`).
+3. The **Fixer**, Tirion headless, writes the fix in its own worktree (`src/agents/fixer.ts`,
+   `src/adapters/tirion-builder.ts`, `src/adapters/git-worktrees.ts`).
+4. The **Verifier** runs the guards and the tests (`src/agents/verifier.ts`, `src/adapters/sandboxed-checks.ts`).
+5. The candidate is pushed, and the fork's workflow analyses that exact commit (`src/omega/side-effects.ts`).
+6. The **Verifier** reads the quality gate for that commit (`src/agents/verifier.ts`, `src/omega/read-gate.ts`).
+7. The **Reviewer**, Tirion read-only, can veto (`src/agents/reviewer.ts`, `src/adapters/tirion-reviewer.ts`).
+8. The crew merges only the tested commit (`src/omega/side-effects.ts`, `src/domain/merge-check.ts`).
+9. The **Reporter** writes the Morning Report (`src/agents/reporter.ts`, `src/report/morning-report.ts`).
+
+**Omega in this crew**
+
+| Omega primitive | Used in |
+|---|---|
+| Workflow graph: `defineWorkflow`, `agentStep`, `inputStep`, `outputStep`, `workflowEdge`, loop edges with `workflowLoopEdge`, run by `AgentWorkflowRunner` | `src/omega/job-workflow.ts` |
+| Workflow stream events for checkpoints (`AgentWorkflowStreamEvent`) | `src/omega/checkpoint-handler.ts` |
+| Agent runner: `OmegaRuntime`, `agent`, `tool`, `ToolRegistry`, `ProviderRegistry` | `src/omega/runtime.ts` |
+| Model provider interface (`ModelProvider`), filled by the crew's fixed rules | `src/omega/rule-provider.ts` |
+| Durable runs: `DurableRunController`, `DurableRunWorker`, `SqliteDurableRunStore` | `src/omega/night-run.ts` |
+| Mailbox: `FileAgentMailboxStore` | `src/omega/mailbox.ts` |
+| Worker recovery: `recoverOmegaWorkerSessionsFromArtifacts`, `FileOmegaWorkerRecoverySessionStore`, `createOmegaInteractiveWorkerSessionFromMailboxSnapshot` | `src/omega/recovery.ts` |
+| Command subagent runner: `CommandSubagentRunner`, `createShellSubagentProfile`, `LocalSandbox` | `src/omega/command-runner.ts` |
+| Memory: `FileMemoryStore` (`@future-agi/omega-memory`) | `src/omega/outcomes-memory.ts` |
+
+The agents decide by fixed rules, so every decision is repeatable and can be checked against the log, and the one
+model call is Tirion: the only step that writes code is the one the event asks Tirion to do.
+
+On a machine without the crew's settings, `node dist/src/main.js doctor` reports the missing settings as problems. That
+is expected.
+
 ## What it does
 
 1. The **Scout** reads the open issues, and the **Planner** ranks them by safety and picks this round's jobs.
