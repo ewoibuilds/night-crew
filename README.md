@@ -302,11 +302,19 @@ night as `fatal`.
 **The Breaker.** Until it is built, it says that it did not run. A pull request without a behaviour proof shows it as a
 warning row in its decision card.
 
-**The decision card.** Each pull request body is a card built only from facts the crew recorded for the attempt: the
-issue, rule and file on the first line, then one table row per floor in the order the crew checked them (guards, each
+**The decision card.** Each pull request is titled `fix(sonar): <rule> in <file>`, for example
+`fix(sonar): python:S1192 in arrow/locales.py`, in at most 72 characters (a long path is shortened from the left with
+`.../`). The Fixer's commit has the same subject, and its body says `Crew job key <key>.` as a plain sentence, never a
+git trailer. The pull request body is a card built only from facts the crew recorded for the attempt: the issue, rule
+and file on the first line, then a short summary in plain words. "What SonarQube found" gives the rule, the file and the
+line, a link to the issue on SonarQube Cloud (from `NIGHTCREW_SONAR_PROJECT` and the issue key) and a link to the
+rule's page on rules.sonarsource.com; "What changed" gives the files and the added and removed lines of the tested
+diff, and points to the Files tab; "How it was checked" points to the table. A value that fails its pattern is left out
+of the summary, never printed raw. Then one table row per floor in the order the crew checked them (guards, each
 check with its time, the behaviour proof, the SonarQube gate with the commit it was read on, the Reviewer's verdict
 with its model and prompt version, the autonomy policy and the merge switch), a closing line on what the merge still
-waits for or why it is held, and the attempt and job key. No model or service text goes into it. The verify and gate
+waits for or why it is held, and the attempt and job key under "Crew details". No model or service text goes into it:
+SonarQube's message for the issue never appears. The verify and gate
 facts are read from every run log file of the attempt, so a card built after a restart has them too; a fact that
 cannot be found reads "not recorded", and building the card never stops the pull request from opening. The card is
 never sent to Slack.

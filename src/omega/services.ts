@@ -39,6 +39,8 @@ export interface CrewServices {
   readonly dryRun: boolean;
   /** The autonomy table of this start. Production always passes `AUTONOMY`. */
   readonly autonomy: AutonomyTable;
+  /** The SonarQube project key from the settings, for the issue link in the decision card. */
+  readonly sonarProject?: string;
 }
 
 export const timeOf = ({ adapters }: Pick<CrewServices, "adapters">): string => adapters.clock.now().toISOString();

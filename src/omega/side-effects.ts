@@ -127,7 +127,7 @@ export function sideEffect(run: JobRun, kind: IntentKind, mainSha?: string): Sid
       act: () =>
         codeHost.openPullRequest({
           branch,
-          title: pullRequestTitle(job.rule, job.key),
+          title: pullRequestTitle(job.rule, job.file),
           body: (body ??= decisionCard(run)),
         }),
     };

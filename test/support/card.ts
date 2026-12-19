@@ -8,10 +8,12 @@ export const CARD_FACTS: CardFacts = {
   rule: "python:S1481",
   file: "library/module_1.py",
   jobFile: "library/module_1.py",
+  line: 12,
+  sonarProject: "ewoibuilds_arrow",
   jobKey: `AZ-1.python_3a_S1481.${"ab".repeat(32)}`,
   headSha: CARD_SHA,
   attempt: { number: 1, of: 2 },
-  guards: { diffLines: 2 },
+  guards: { diffLines: 2, files: 1, added: 1, removed: 1 },
   checks: [
     { name: "ruff", ms: 400 },
     { name: "bandit", ms: 1_200 },

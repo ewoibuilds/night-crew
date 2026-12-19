@@ -20,6 +20,12 @@ const FILE = /^[A-Za-z0-9._/-]{1,200}$/;
 const KEY = /^[A-Za-z0-9._-]{1,200}$/;
 const SHA = /^[0-9a-f]{7,64}$/;
 const NAME = /^[A-Za-z0-9._-]{1,40}$/;
+/** A rule with a page on rules.sonarsource.com: its language and its RSPEC number. */
+const RULE_PAGE = /^([a-z]+):S([0-9]+)$/;
+const PROJECT = /^[A-Za-z0-9_.:-]{1,100}$/;
+
+const SONARCLOUD_ISSUES = "https://sonarcloud.io/project/issues";
+const RULES_SITE = "https://rules.sonarsource.com";
 
 /** The facts the crew recorded for one attempt. A fact it could not find is undefined, and its row says so. */
 export interface CardFacts {
@@ -28,12 +34,21 @@ export interface CardFacts {
   readonly file: string;
   /** The file the job was planned for. The card names a file only when it is this one. */
   readonly jobFile: string;
+  /** The line of the issue, from the job's issue facts. A file-level issue has none. */
+  readonly line?: number;
+  /** The SonarQube project key from the crew's settings. */
+  readonly sonarProject?: string;
   readonly jobKey: string;
   /** The commit the pull request is opened with. */
   readonly headSha: string;
   readonly attempt?: { readonly number: number; readonly of: number };
-  /** Changed lines of the diff the guards passed. */
-  readonly guards?: { readonly diffLines: number | undefined };
+  /** Changed lines of the diff the guards passed, and its files, added lines and removed lines. */
+  readonly guards?: {
+    readonly diffLines: number | undefined;
+    readonly files: number | undefined;
+    readonly added: number | undefined;
+    readonly removed: number | undefined;
+  };
   /** The checks the Verifier ran, in order, with their time when it was recorded. */
   readonly checks?: readonly { readonly name: string; readonly ms: number | undefined }[];
   readonly behaviour: BehaviourVerdict | null;
@@ -58,12 +73,14 @@ const checked = (value: string, pattern: RegExp, jobId: string): string => (patt
 
 const safeKey = (key: string): string => (KEY.test(key) ? key : "unknown");
 
-function safeFile(facts: CardFacts, jobId: string): string {
-  const { file, jobFile } = facts;
+/** The file when it is the job's and fits its pattern, else undefined. */
+function fileOf({ file, jobFile }: CardFacts): string | undefined {
   const parts = file.split("/");
   const fits = file === jobFile && FILE.test(file) && !file.startsWith("/") && !parts.includes("..") && !parts.includes("");
-  return fits ? file.replaceAll("`", "") : jobId;
+  return fits ? file : undefined;
 }
+
+const safeFile = (facts: CardFacts, jobId: string): string => fileOf(facts) ?? jobId;
 
 const shortSha = (sha: string): string => (SHA.test(sha) ? sha.slice(0, 7) : NOT_RECORDED);
 
@@ -137,9 +154,78 @@ function firstLine(facts: CardFacts, mask: Mask): string {
   return `Fixes SonarQube issue ${issue} (${rule}) in \`${mask(safeFile(facts, jobId))}\`.`;
 }
 
+/** A whole count of zero or more, else undefined. */
+const countOf = (value: number | undefined): number | undefined =>
+  value !== undefined && Number.isInteger(value) && value >= 0 ? value : undefined;
+
+const counted = (count: number, one: string, many: string): string => `${count} ${count === 1 ? one : many}`;
+
+/**
+ * What SonarQube found, in the crew's words: the rule, the file and the line, and links to the issue and to the rule's
+ * page. A value is shown only when it fits its pattern and the mask leaves it as it is; else it is left out.
+ */
+function foundLines(facts: CardFacts, mask: Mask): string[] {
+  const fits = (value: string | undefined, pattern: RegExp): string | undefined =>
+    value !== undefined && pattern.test(value) && mask(value) === value ? value : undefined;
+  const rule = fits(facts.rule, RULE);
+  const issue = fits(facts.issueKey, ISSUE);
+  const project = fits(facts.sonarProject, PROJECT);
+  const file = fileOf(facts);
+  const shownFile = file !== undefined && mask(file) === file ? file : undefined;
+  const line = facts.line !== undefined && Number.isInteger(facts.line) && facts.line >= 1 ? facts.line : undefined;
+  const where = [
+    rule === undefined ? undefined : `rule \`${rule}\``,
+    shownFile === undefined ? undefined : `file \`${shownFile}\``,
+    line === undefined ? undefined : `line ${line}`,
+  ].filter((part) => part !== undefined);
+  const lines: string[] = [];
+  if (where.length > 0) {
+    const text = where.join(", ");
+    lines.push(`- ${text.charAt(0).toUpperCase()}${text.slice(1)}.`);
+  }
+  if (issue !== undefined && project !== undefined) {
+    const url = `${SONARCLOUD_ISSUES}?id=${encodeURIComponent(project)}&open=${encodeURIComponent(issue)}`;
+    lines.push(`- [Issue ${plain(issue)} on SonarQube Cloud](${url})`);
+  }
+  const page = rule === undefined ? null : RULE_PAGE.exec(rule);
+  if (page !== null) lines.push(`- [What the rule asks for](${RULES_SITE}/${page[1] ?? ""}/RSPEC-${page[2] ?? ""}/)`);
+  return lines.length > 0 ? lines : ["- The issue's rule, file and line are left out: none of them fits its pattern."];
+}
+
+/** The size of the tested diff, from the crew's verify facts. */
+function changedLine(guards: CardFacts["guards"]): string {
+  const files = countOf(guards?.files);
+  const added = countOf(guards?.added);
+  const removed = countOf(guards?.removed);
+  const parts = [
+    files === undefined ? undefined : counted(files, "file", "files"),
+    added === undefined ? undefined : `${counted(added, "line", "lines")} added`,
+    removed === undefined ? undefined : `${counted(removed, "line", "lines")} removed`,
+  ].filter((part) => part !== undefined);
+  const size = parts.length === 0 ? `The size of the tested diff was ${NOT_RECORDED}.` : `The tested diff: ${parts.join(", ")}.`;
+  return `${size} The full change is in the Files tab.`;
+}
+
+/** A short summary in plain words, before the table. Only the crew's own words and checked values go into it. */
+function summary(facts: CardFacts, mask: Mask): string[] {
+  return [
+    "**What SonarQube found**",
+    "",
+    ...foundLines(facts, mask),
+    "",
+    "**What changed**",
+    "",
+    changedLine(facts.guards),
+    "",
+    "**How it was checked**",
+    "",
+    "Each floor the crew checked is a row in the table below, in the order it checked them.",
+  ];
+}
+
 function footer(facts: CardFacts): string {
   const attempt = facts.attempt === undefined ? `Attempt ${NOT_RECORDED}.` : `Attempt ${facts.attempt.number} of ${facts.attempt.of}.`;
-  return `${attempt} Job key: \`${safeKey(facts.jobKey)}\``;
+  return ["**Crew details**", "", `${attempt} Job key: \`${safeKey(facts.jobKey)}\``].join("\n");
 }
 
 /** The card when its facts could not be read: the first line, a note and the footer. */
@@ -148,12 +234,13 @@ export function minimalCard(facts: CardFacts, mask: Mask): string {
 }
 
 /**
- * The pull request body: the issue, one row per floor in the order the crew checked them, a closing line and a footer.
+ * The pull request body: the issue, a short summary in plain words, one row per floor in the order the crew checked
+ * them, a closing line and the crew details.
  * Only the crew's own words carry Markdown. Every value is masked, has its local paths hidden, is escaped and cut.
  */
 export function pullRequestBody(facts: CardFacts, mask: Mask): string {
   const value = (text: string): string => plain(limitText(hidePaths(mask(text)), MAX_CELL_BYTES));
   const table = ["| Floor | Result | Detail |", "|---|---|---|", ...rowsOf(facts, value).map((row) => `| ${row.join(" | ")} |`)];
-  const body = [firstLine(facts, mask), "", ...table, "", closingLine(facts), "", footer(facts)].join("\n");
+  const body = [firstLine(facts, mask), "", ...summary(facts, mask), "", ...table, "", closingLine(facts), "", footer(facts)].join("\n");
   return [...body].length <= MAX_CARD_CHARS ? body : minimalCard(facts, mask);
 }

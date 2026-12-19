@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { isFlag, isPullRequest, isText, isTime } from "../adapters/ask.js";
 import type { CheckRun, NewIssue } from "../adapters/types.js";
-import { changedLineCount, checkDiff } from "../domain/guards.js";
+import { addedAndRemoved, changedLineCount, checkDiff } from "../domain/guards.js";
 import { failedAttempt, parked, passed, skipped, type StepResult } from "../domain/step-result.js";
 import { attemptContext } from "../omega/attempt-commands.js";
 import type { JobRun } from "../omega/job-run.js";
@@ -41,7 +41,16 @@ export async function verify(run: JobRun): Promise<StepResult> {
   const { passed: green, check, output, checks, checkMs } = await tests.run(run.context("verifier", "verify"), change);
   // The checks that ran, in order, and how long each took, so the log shows what the verdict rests on. The decision
   // card reads them back by the attempt id, also after a restart.
-  const data = { attempt_id: attempt.id, diff_lines: changedLineCount(diff.patch), checks: checks.join(","), check_ms: checkMs.join(",") };
+  const { added, removed } = addedAndRemoved(diff.patch);
+  const data = {
+    attempt_id: attempt.id,
+    diff_lines: changedLineCount(diff.patch),
+    diff_files: diff.files.length,
+    added_lines: added,
+    removed_lines: removed,
+    checks: checks.join(","),
+    check_ms: checkMs.join(","),
+  };
   if (green === true) return passed("the guards and the tests passed", { data });
   return failedAttempt(attempt.id, `the ${check} check failed`, [{ source: "tests", text: `${check}: ${output}` }], { data });
 }

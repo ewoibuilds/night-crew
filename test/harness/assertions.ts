@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { CONTINUED_RUN } from "../../src/report/morning-report.js";
 import { verifyLog } from "../../src/runlog/verify.js";
+import { keyOfBranch } from "../fakes/code-host.js";
 import type { JobEnd, TestNight } from "../support/night.js";
 
 /** Each of these calls happens at most once per attempt, whatever happens to the crew. */
@@ -13,7 +14,7 @@ export function assertEnds(night: TestNight, expected: readonly JobEnd[]): void 
 export function assertOneOfEverything(night: TestNight): void {
   const { branches, pullRequests } = night.world.state;
   for (const [branch, { pushes }] of Object.entries(branches)) assert.equal(pushes, 1, `pushes of ${branch}`);
-  assert.equal(new Set(pullRequests.map(({ title }) => title)).size, pullRequests.length, "one pull request per job key");
+  assert.equal(new Set(pullRequests.map(({ branch }) => keyOfBranch(branch))).size, pullRequests.length, "one pull request per job key");
   for (const { number, merges } of pullRequests) assert.ok(merges <= 1, `merges of pull request ${number}`);
   const merged = night.jobs().filter(({ state }) => state === "MERGED").length;
   assert.equal(pullRequests.filter(({ merges }) => merges === 1).length, merged, "merged jobs and merged pull requests");
