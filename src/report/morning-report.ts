@@ -1,9 +1,10 @@
 import { isAllowedLink, type LinkSettings } from "../domain/links.js";
-import type { LogLine } from "../runlog/chain.js";
-import { readEvents } from "../runlog/log-files.js";
+import { hashLine, type LogLine } from "../runlog/chain.js";
+import { listLogFiles, readCompleteLines, readEvents } from "../runlog/log-files.js";
 import type { Mask } from "../runlog/mask.js";
 import { writeFileAtomic } from "../util/atomic-file.js";
 import { safePath } from "../util/safe-path.js";
+import { buildDashboard } from "./dashboard.js";
 import {
   CONTINUED_RUN,
   duration,
@@ -383,15 +384,27 @@ const bullet = (item: ReportItem): ReportItem => ({ ...item, text: `• ${item.t
 const forSlack = (lines: readonly string[]): string[] =>
   lines.filter((line) => line !== "").map((line) => (line.startsWith("  - ") ? `    ◦ ${line.slice(4)}` : line.startsWith("- ") ? `• ${line.slice(2)}` : line));
 
+/** The hash of the newest line of the log, the head of the chain when the report was written. */
+function lastLogHash(runsFolder: string): string | undefined {
+  const newest = listLogFiles(runsFolder).at(-1);
+  if (newest === undefined) return undefined;
+  const last = readCompleteLines(runsFolder, newest).at(-1);
+  return last === undefined ? undefined : hashLine(last);
+}
+
 /**
- * Uses nothing but the log. The folder is the UTC date on which the run started. Writes the Markdown report, masked
- * and written atomically. Returns the Markdown report's path below the runs folder.
+ * Uses nothing but the log. The folder is the UTC date on which the run started. Writes the Markdown report and the
+ * HTML dashboard beside it, both masked and written atomically. Returns the Markdown report's path below the runs folder.
  */
 export function writeMorningReport({ runsFolder, runId, mask, timeZone, links }: ReportTarget): string {
   const events = readEvents(runsFolder, runId);
-  const { markdown } = reportFiles(events, runId);
+  const { markdown, html } = reportFiles(events, runId);
   const options: ReportOptions = { runId, ...(links === undefined ? {} : { links }) };
   writeFileAtomic(safePath(runsFolder, markdown), mask(buildReport(events, timeZone, options)));
+  const facts = reportFacts(events, timeZone, options);
+  const hash = lastLogHash(runsFolder);
+  const page = buildDashboard(facts, { timeZone, links: links ?? {}, mask, markdownFile: markdown, ...(hash === undefined ? {} : { lastHash: hash }) });
+  writeFileAtomic(safePath(runsFolder, html), mask(page));
   return markdown;
 }
 

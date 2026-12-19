@@ -87,6 +87,41 @@ The limits:
 | `aliveMs` | 5 minutes |
 | `maxWastedShare` | 0.5 |
 
+### The Morning Report
+
+The Reporter writes the Morning Report from the run log alone, never from the store or a service, at every stop. Each
+run has its own two files, `runs/<date>/morning-report-<run id>.md` and `runs/<date>/morning-report-<run id>.html`,
+the date being the UTC date the run started, so two runs on one date no longer overwrite each other.
+`node dist/src/main.js report --run <run id>` writes both again from the log.
+
+The report opens with one plain sentence about the night: what was fixed and merged, how many jobs were parked and
+whether anything needs you. A night with nothing merged says so first and gives the main reason; a night with a
+critical item leads with it; a night cut short leads with why it stopped. Then, in this order:
+
+- **Needs you**: critical items, pull requests held for a person (with links), parked jobs whose reason needs a
+  person, model outages that did not end and a red main gate, most urgent first. "Nothing needs you" when empty.
+- **What went wrong**, before the wins on purpose: parked jobs by reason in plain words, candidates that failed and
+  why, model outages and their length, restarts ("03:12 the process stopped. 03:13 picked up again from step 4 of
+  6."), log repairs and limits that ended work early. When nothing went wrong it says so, with the closest call.
+- **Done**: each merged fix with the rule in plain words and links to the pull request, the commit and the SonarQube
+  issue.
+- **What went well**, **Sign-offs** (one fixed line per role from what the log records), **Night health**,
+  **Tokens and value**, **SonarQube before and after** and **Follow-ups** (fixed rules, for example an issue parked
+  twice, or a long model outage).
+
+Links are built only from values that pass a pattern check and from `NIGHTCREW_GITHUB_REPO` and
+`NIGHTCREW_SONAR_PROJECT`. A value that fails its check gets no link and is never printed raw. The Slack message
+carries the same opening sentence and puts Needs you first; that part is never cut to fit, and the message names the
+dashboard file.
+
+The dashboard is one self-contained HTML page of the same night: the opening sentence, key figures, Needs you, a
+timeline of merges, parks, critical items, waits, outages and restarts, every change in a table, the sign-offs, tokens
+and value, follow-ups, and the run id with the last log hash and the `verify-log` command. It has no script and makes
+no request: inline CSS, inline SVG and a Content Security Policy that blocks everything else. Every value is
+HTML-escaped, links go only to the fork on GitHub, SonarQube Cloud and the rules site, each status has a word as well
+as a colour, and a figure the log does not hold reads "not recorded". It works in light and dark mode and on a phone.
+Like the Markdown report, it is not pinned in `runs/manifest.json`, which pins the log files.
+
 The Morning Report shows the number of rounds, the time spent working, waiting for pacing, waiting for SonarQube or
 GitHub to answer the scout or plan, idle and down, and which
 limits were used up. Its section "Tokens and value" gives the tokens of the Fixer and the Reviewer, the tokens per job
@@ -128,6 +163,7 @@ Secrets come only from environment variables. `.env.example` lists every name wi
 | `node dist/src/main.js watchdog --down` | Writes the crew-down record once the crew unit has failed for good, and sends it to Slack. It never kills |
 | `node dist/src/main.js probe` | Reads the live services and prints one `OK` or `FAILED` line per check (see below). Only the owner runs it |
 | `node dist/src/main.js slack-preview` | Sends one sample of every Slack message kind, from fixed sample data, to the `report` route only, each header marked `PREVIEW`. It reads only `SLACK_WEBHOOK_REPORT`, so the critical route never pages anyone |
+| `node dist/src/main.js report --run <run id>` | Writes the Morning Report and the dashboard of that run again, from the run log only |
 | `node dist/src/main.js night-open` | Exits 0 only when a reboot should continue an interrupted night |
 | `node dist/src/main.js run` | Checks the configuration and the host (see the preflight below), then starts the night with the real services |
 | `node dist/src/main.js run --dry-run` | The same night in folders of its own, stopped before the first push. Nothing reaches the fork or Slack |
