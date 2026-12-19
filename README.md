@@ -122,6 +122,40 @@ HTML-escaped, links go only to the fork on GitHub, SonarQube Cloud and the rules
 as a colour, and a figure the log does not hold reads "not recorded". It works in light and dark mode and on a phone.
 Like the Markdown report, it is not pinned in `runs/manifest.json`, which pins the log files.
 
+The night page also answers "what do I decide this morning?". Right under the opening sentence, **Decide this
+morning** holds one card per flag, most urgent first: a critical line, a red gate on main or an early stop (critical),
+a held pull request or a long model outage (serious), a group of parked jobs (serious or warning, by reason), a rule
+suggestion (warning). Each card has a level chip with an icon and a word, what happened, what to do and a link where
+there is one. A night with nothing to decide shows one card: "Nothing needs you. Go get coffee." Below it come the
+charts, each with a "Show the numbers" table and a tooltip on every mark: **Agent lanes** (one row per role, each job a
+span, a thin line where one role hands a job to the next, restarts and outages across all rows), **How the jobs ended**
+(one stacked bar), **Why jobs were parked** (bars by reason), the **Rule scorecard** (jobs, merges, parks, Reviewer
+refusals, gate fails and a success bar per rule) and **SonarQube before and after**. **Switches** shows the crew
+(running, stopped, or `state/STOP` present), the merge switch (`state/HOLD_MERGES`, and whether the crew turned it on
+after a red gate on main), the schedule (read on the host with `systemctl --user is-enabled night-crew.timer`, so the
+page does not say) and each rule's mode, each with the command a person runs. The page runs none of them: it has no
+form and no button. The crew writes a `switches.read` line at every start and whenever it finds `state/STOP` or
+`state/HOLD_MERGES` came or went, so the page reads the switches from the log.
+
+Rule suggestions use fixed thresholds and are never applied; the table in `src/config/autonomy.ts` decides. Two or
+more parked jobs of one rule in one file suggest pr-only for that rule there. Two or more Reviewer refusals suggest a
+person reads the next fix of that rule. Three or more jobs of a rule, all merged with no refusal and no gate fail, say
+the rule works well and its mode can stay.
+
+The **crew dashboard**, `runs/index.html`, covers every run under `runs/`: dry runs (the `runs/dry-run` folder and any
+kept copy such as `runs/dry-run.1`) and runs shorter than two hours included, each with a chip that says which. It
+opens with the latest night's sentence, its flags and its switches, then totals across nights (nights run, fixes
+merged, issues removed, merge success, cost per merged fix, critical lines), four small trend charts (SonarQube open
+issues at the start, merged, parked, cost per merged fix), the history grouped by day with a status chip and links to
+each night's page and Markdown report, and the rule scorecard summed over nights beside the mode the rule table gives
+each rule now, so a person sees where the table and the evidence differ. Each log is checked with the same hash chain
+check as `verify-log`; a night whose log does not verify is listed with a red "log does not verify" chip and no
+figures. The Reporter rewrites the crew dashboard after every Morning Report; if that fails, the crew logs a warning
+and the night's report stands. `node dist/src/main.js dashboard` rebuilds it at any time. It is derived, so neither
+the hash chain nor the manifest holds it, and `verify-log` does not read it.
+
+Open the dashboard: https://ewoibuilds.github.io/night-crew/runs/
+
 The Morning Report shows the number of rounds, the time spent working, waiting for pacing, waiting for SonarQube or
 GitHub to answer the scout or plan, idle and down, and which
 limits were used up. Its section "Tokens and value" gives the tokens of the Fixer and the Reviewer, the tokens per job
@@ -164,6 +198,7 @@ Secrets come only from environment variables. `.env.example` lists every name wi
 | `node dist/src/main.js probe` | Reads the live services and prints one `OK` or `FAILED` line per check (see below). Only the owner runs it |
 | `node dist/src/main.js slack-preview` | Sends one sample of every Slack message kind, from fixed sample data, to the `report` route only, each header marked `PREVIEW`. It reads only `SLACK_WEBHOOK_REPORT`, so the critical route never pages anyone |
 | `node dist/src/main.js report --run <run id>` | Writes the Morning Report and the dashboard of that run again, from the run log only |
+| `node dist/src/main.js dashboard` | Writes the crew dashboard `runs/index.html` from every run log under `runs/`, dry runs included |
 | `node dist/src/main.js night-open` | Exits 0 only when a reboot should continue an interrupted night |
 | `node dist/src/main.js run` | Checks the configuration and the host (see the preflight below), then starts the night with the real services |
 | `node dist/src/main.js run --dry-run` | The same night in folders of its own, stopped before the first push. Nothing reaches the fork or Slack |
