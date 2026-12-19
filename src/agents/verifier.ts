@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import { isFlag, isPullRequest, isText, isTime } from "../adapters/ask.js";
-import type { CheckRun } from "../adapters/types.js";
+import type { CheckRun, NewIssue } from "../adapters/types.js";
 import { changedLineCount, checkDiff } from "../domain/guards.js";
 import { failedAttempt, parked, passed, skipped, type StepResult } from "../domain/step-result.js";
 import { attemptContext } from "../omega/attempt-commands.js";
@@ -46,12 +46,40 @@ export async function verify(run: JobRun): Promise<StepResult> {
   return failedAttempt(attempt.id, `the ${check} check failed`, [{ source: "tests", text: `${check}: ${output}` }], { data });
 }
 
-/** The push started the analysis in the fork's CI. This only waits for its result. */
+const isNewIssues = (value: readonly NewIssue[]): boolean =>
+  Array.isArray(value) &&
+  value.every(
+    (issue: Partial<NewIssue>) =>
+      isText(issue?.rule) && typeof issue.message === "string" && (issue.line === undefined || (Number.isInteger(issue.line) && issue.line >= 1)),
+  );
+
+/** The open issues new on the candidate's branch in the job's file. No answer parks the job, as the gate read does. */
+const readNewIssues = (run: JobRun): Promise<readonly NewIssue[]> =>
+  askAdapter(run.services, {
+    what: "the new issues in the file",
+    call: () => run.services.adapters.gate.newIssues(run.branch, run.job.file),
+    accept: isNewIssues,
+    park: "gate_unavailable",
+  });
+
+/**
+ * The push started the analysis in the fork's CI. This only waits for its result. A gate that is OK is not enough: the
+ * fix must also leave no new SonarQube issue in its file, or the issue it fixed is only traded for another.
+ */
 export async function analyse(run: JobRun): Promise<StepResult> {
-  const { attempt, services } = run;
+  const { attempt, job, services } = run;
   if (run.attemptIsOver) return skipped(attempt.detail);
   const { verdict, reading } = await waitForGate(services, run.gateTarget);
-  if (verdict === "ok") return passed("the gate is OK for the candidate");
+  if (verdict === "ok") {
+    const found = await readNewIssues(run);
+    if (found.length === 0) return passed("the gate is OK for the candidate");
+    // Each finding names the rule and the place, so the next candidate sees exactly what to avoid.
+    const findings = found.map(({ rule, line, message }) => ({
+      source: "sonarqube" as const,
+      text: services.mask(`${rule} at ${job.file}${line === undefined ? "" : `:${line}`}: ${message}`),
+    }));
+    return failedAttempt(attempt.id, `the fix leaves a new SonarQube issue in ${job.file}`, findings);
+  }
   if (verdict === "unavailable") return parked("gate_unavailable", "there is no complete analysis of the candidate");
   const status = reading?.status ?? "unknown";
   const texts = reading === undefined || reading.problems.length === 0 ? [`the gate is ${status}`] : reading.problems;

@@ -277,6 +277,90 @@ test("the open issue count is the total of a search on main", async (t) => {
   assert.equal(await sonar.countOpenIssues(), 42);
 });
 
+const BRANCH = "nightcrew/AZ-1.k/attempt-1";
+const FILE = "library/module_1.py";
+const inFile = (number: number, extra: Parameters<typeof sonarIssue>[1] = {}): ReturnType<typeof sonarIssue> =>
+  sonarIssue(number, { component: `${PROJECT}:${FILE}`, ...extra });
+
+test("the new issues of a file are read from a search on that file and that branch, unresolved only", async (t) => {
+  const { fake, sonar } = await setUp(t);
+  // Main's issues in the same file are never new on the branch.
+  fake.state.issues = [inFile(1), inFile(2)];
+  const { line: _line, ...fileLevel } = inFile(5, { rule: "python:S100", message: "Rename the module." });
+  fake.state.branchIssues[BRANCH] = [
+    inFile(3, { rule: "python:S1481", message: "Remove the unused local variable \"x\"." }),
+    inFile(4, { issueStatus: "FIXED" }),
+    fileLevel,
+    sonarIssue(6, { component: `${PROJECT}:library/module_6.py` }),
+  ];
+  assert.deepEqual(await sonar.newIssues(BRANCH, FILE), [
+    { rule: "python:S1481", line: 3, message: "Remove the unused local variable \"x\"." },
+    { rule: "python:S100", message: "Rename the module." },
+  ]);
+  const searches = fake.http.to("/api/issues/search");
+  assert.equal(searches.length, 1);
+  const params = new URL(searches[0]?.url ?? "", fake.origin).searchParams;
+  assert.deepEqual(
+    [params.get("componentKeys"), params.get("branch"), params.get("resolved"), params.get("ps"), params.get("p")],
+    [`${PROJECT}:${FILE}`, BRANCH, "false", "500", "1"],
+  );
+  fake.state.branchIssues[BRANCH] = [];
+  assert.deepEqual(await sonar.newIssues(BRANCH, FILE), [], "a branch with no new issue in the file");
+});
+
+test("the new issues of a file are read from every page", async (t) => {
+  const { fake, sonar } = await setUp(t);
+  fake.state.branchIssues[BRANCH] = Array.from({ length: 1_203 }, (_, index) => inFile(index + 1));
+  const found = await sonar.newIssues(BRANCH, FILE);
+  assert.equal(found.length, 1_203);
+  assert.deepEqual(found.at(-1), { rule: "python:S1481", line: 1_203, message: "Remove the unused local variable." });
+  assert.deepEqual(issuePages(fake), ["1", "2", "3"]);
+  for (const { url } of fake.http.to("/api/issues/search")) assert.equal(new URL(url, fake.origin).searchParams.get("branch"), BRANCH);
+});
+
+test("new issues whose count changes between pages are no answer", async (t) => {
+  const { fake, sonar } = await setUp(t);
+  fake.state.branchIssues[BRANCH] = Array.from({ length: 600 }, (_, index) => inFile(index + 1));
+  fake.intercept = ({ url }, params) => {
+    if (url.startsWith("/api/issues/search") && params.get("p") === "2") fake.state.branchIssues[BRANCH]?.pop();
+    return false;
+  };
+  await assert.rejects(sonar.newIssues(BRANCH, FILE), (error: unknown) => error instanceof NoAnswerError && /changed while they were read/.test(error.message));
+});
+
+const BAD_NEW_ISSUES: Readonly<Record<string, unknown>> = {
+  "no issue list": { total: 1, paging: { pageIndex: 1, pageSize: 500, total: 1 } },
+  "no total": { issues: [inFile(1)] },
+  "an issue without a rule": { total: 1, paging: { pageIndex: 1, pageSize: 500, total: 1 }, issues: [{ ...inFile(1), rule: undefined }] },
+  "an issue of another file": { total: 1, paging: { pageIndex: 1, pageSize: 500, total: 1 }, issues: [sonarIssue(2)] },
+  "an unknown status": { total: 1, paging: { pageIndex: 1, pageSize: 500, total: 1 }, issues: [inFile(1, { issueStatus: "IN_SANDBOX" })] },
+  "fewer issues than the total": { total: 2, paging: { pageIndex: 1, pageSize: 500, total: 2 }, issues: [inFile(1)] },
+  "text that is not JSON": "<html>maintenance</html>",
+};
+
+for (const [name, body] of Object.entries(BAD_NEW_ISSUES)) {
+  test(`a new-issue answer with ${name} is no answer, never an empty list`, async (t) => {
+    const { fake, sonar } = await setUp(t);
+    fake.intercept = ({ url }, _params, respond) => {
+      if (!url.startsWith("/api/issues/search")) return false;
+      respond(200, body);
+      return true;
+    };
+    await assert.rejects(sonar.newIssues(BRANCH, FILE), NoAnswerError);
+  });
+}
+
+test("a refused new-issue search is no answer, and a refused token is a credential error", async (t) => {
+  const { fake, sonar } = await setUp(t);
+  fake.intercept = (_request, _params, respond) => {
+    respond(404, { errors: [{ msg: "Component not found" }] });
+    return true;
+  };
+  await assert.rejects(sonar.newIssues(BRANCH, FILE), (error: unknown) => error instanceof NoAnswerError && /answered 404/.test(error.message));
+  const refused = await setUp(t, "not-the-right-token-for-tests");
+  await assert.rejects(refused.sonar.newIssues(BRANCH, FILE), CredentialError);
+});
+
 test("a 5xx is no answer", async (t) => {
   const { fake, sonar } = await setUp(t);
   fake.intercept = (_request, _params, respond) => {
@@ -286,6 +370,7 @@ test("a 5xx is no answer", async (t) => {
   await assert.rejects(sonar.openIssues(), NoAnswerError);
   await assert.rejects(sonar.read({ sha: "a" }), NoAnswerError);
   await assert.rejects(sonar.read({ sha: "a", branch: "nightcrew/key/attempt-1" }), NoAnswerError);
+  await assert.rejects(sonar.newIssues("nightcrew/key/attempt-1", "library/module_1.py"), NoAnswerError);
 });
 
 test("a redirect to another host is refused", async (t) => {

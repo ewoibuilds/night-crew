@@ -49,6 +49,13 @@ export interface GateTarget {
   readonly branch?: string;
 }
 
+/** An open issue SonarQube found new on a branch. A file-level issue has no line. */
+export interface NewIssue {
+  readonly rule: string;
+  readonly line?: number;
+  readonly message: string;
+}
+
 /** The analysis runs in the fork's CI after a push, so the gate is only read, never started. */
 export interface QualityGate {
   /** Complete only when the newest analysis of the branch is of exactly this commit. */
@@ -60,6 +67,11 @@ export interface QualityGate {
   mainGate(): Promise<GateReading | undefined>;
   /** For the before and after numbers in the Morning Report. */
   countOpenIssues(): Promise<number>;
+  /**
+   * The open issues that are new on a crew branch in one file, every page of them. A crew branch is a short branch,
+   * so SonarQube lists only the issues new on it, never the file's older ones.
+   */
+  newIssues(branch: string, file: string): Promise<readonly NewIssue[]>;
 }
 
 export interface PullRequest {
