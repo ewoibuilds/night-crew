@@ -68,6 +68,10 @@ export interface WorldState {
   readonly headSince?: Readonly<Record<string, string>>;
   /** The committer date of each commit GitHub made, by its clock. */
   readonly commitTimes?: Readonly<Record<string, string>>;
+  /** The gate of main's analysis after each merge, in order. Without it, main stays OK. */
+  readonly mainGates?: readonly string[];
+  /** The fork's CI never analyses main after a merge, so its gate never comes. */
+  readonly mainGateMissing?: boolean;
 }
 
 /**
@@ -196,6 +200,15 @@ export class FakeWorld {
     const status = script.updateGate === undefined ? answer(script.gate, pushed.indexOf(`${issue} ${branch}`) + 1) : answer(script.updateGate, updates);
     const problems = status === "OK" ? [] : ["SonarQube: a new issue appeared"];
     this.change(({ gates }) => ({ gates: { ...gates, [gateKey({ sha, branch })]: { sha, status, complete: true, problems } } }));
+  }
+
+  /** The fork's CI analyses main after a merge. The nth analysis of main gets the nth answer of `mainGates`. */
+  analyseMain(sha: string): void {
+    if (this.state.mainGateMissing === true) return;
+    this.count("analyse_main", sha);
+    const status = answer(this.state.mainGates ?? ["OK"], this.calls("analyse_main").length);
+    const problems = status === "OK" ? [] : ["SonarQube: new_coverage is 61.0 (ERROR, the limit is LT 80)"];
+    this.change(({ gates }) => ({ gates: { ...gates, [gateKey({ sha })]: { sha, status, complete: true, problems } } }));
   }
 
   /** A commit with its parents. Its id depends on both, as a commit's does. */

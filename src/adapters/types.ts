@@ -53,6 +53,11 @@ export interface GateTarget {
 export interface QualityGate {
   /** Complete only when the newest analysis of the branch is of exactly this commit. */
   read(target: GateTarget): Promise<GateReading | undefined>;
+  /**
+   * The gate of main's newest analysis, whatever commit it looked at. Complete only when no newer analysis landed
+   * while it was read. Undefined when main has no analysis.
+   */
+  mainGate(): Promise<GateReading | undefined>;
   /** For the before and after numbers in the Morning Report. */
   countOpenIssues(): Promise<number>;
 }
@@ -190,7 +195,9 @@ export interface WorktreeDiff {
 }
 
 export interface Worktrees {
-  /** The sha256 of a file on main, or undefined when main does not have it. */
+  /** Fetches the fork's main, and returns its head. The clone then has that commit. */
+  fetchMain(): Promise<string>;
+  /** The sha256 of a file on main, or undefined when main does not have it. Each call fetches main first. */
   mainFileHash(file: string): Promise<string | undefined>;
   /** The sha256 of a file at a commit, or undefined when that commit does not have it. */
   fileHash(file: string, sha: string): Promise<string | undefined>;

@@ -138,6 +138,53 @@ test("a stop asked while the scout waits for an answer ends the night as an oper
   assert.deepEqual(night.events("crew.stop").map(({ data }) => data?.["exit"]), [0]);
 });
 
+/**
+ * The fetches of main in each scout: from its last read of the open issues to its count of them, the window in which
+ * the scout hashes the files.
+ */
+function countFetchesPerScout(night: TestNight): number[] {
+  const { issues, gate } = night.adapters;
+  const fetches = (): number => night.world.calls("fetch_main").length;
+  const perScout: number[] = [];
+  let since: number | undefined;
+  const openIssues: typeof issues.openIssues = async () => {
+    since = fetches();
+    return issues.openIssues();
+  };
+  const countOpenIssues: typeof gate.countOpenIssues = async () => {
+    if (since !== undefined) perScout.push(fetches() - since);
+    since = undefined;
+    return gate.countOpenIssues();
+  };
+  night.adapters = { ...night.adapters, issues: { ...issues, openIssues }, gate: { ...gate, countOpenIssues } };
+  return perScout;
+}
+
+test("a scout of three issues on main's head fetches main once", async (t) => {
+  const night = TestNight.with(t, { 1: {}, 2: {}, 3: {} });
+  const perScout = countFetchesPerScout(night);
+  assert.equal(await night.run(), "window_closed");
+  assert.ok(perScout.length > 0);
+  assert.deepEqual(perScout, perScout.map(() => 1), "one fetch per scout, never one per issue");
+  assert.equal(keysOf(night).length, 3, "every issue was hashed and planned");
+  for (const { issue, hash } of keysOf(night)) {
+    const file = `library/module_${issue.slice("AZ-".length)}.py`;
+    assert.equal(hash, sha256(`unused = 1\nprint("${file}")\n`), issue);
+  }
+});
+
+test("after the gate deadline the stale path also fetches main once per scout", async (t) => {
+  const night = TestNight.with(t, { 1: {}, 2: {} });
+  moveMain(night.world, "library/module_2.py", "changed = 2\n");
+  night.world.change(() => ({ analysisLag: 1_000 }));
+  const perScout = countFetchesPerScout(night);
+  await night.run();
+  const [stale] = night.events("scout.stale");
+  assert.deepEqual([stale?.data?.["kept"], stale?.data?.["dropped"]], [1, 1]);
+  assert.equal(perScout[0], 1, "one fetch for two issues");
+  assert.deepEqual(perScout, perScout.map(() => 1));
+});
+
 test("issues without a line are left out, and the log says how many", async (t) => {
   const night = TestNight.with(t, { 1: {} });
   const { issues } = night.adapters;

@@ -28,7 +28,14 @@ function patchOf(file: string, before: string, after: string): string {
 export class FakeWorktrees implements Worktrees {
   constructor(private readonly world: FakeWorld) {}
 
+  /** Each fetch of main is counted, as `mainFileHash` fetches too. */
+  async fetchMain(): Promise<string> {
+    this.world.count("fetch_main", "main");
+    return this.world.state.mainSha;
+  }
+
   async mainFileHash(file: string): Promise<string | undefined> {
+    this.world.count("fetch_main", file);
     const content = this.world.files(this.world.state.mainSha)[file];
     return content === undefined ? undefined : sha256(content);
   }

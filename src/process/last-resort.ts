@@ -1,3 +1,4 @@
+import { isAbsolute, relative, sep } from "node:path";
 import { STOP_EXIT_CODES } from "../domain/stop-reasons.js";
 import type { Mask } from "../runlog/mask.js";
 import { writeFileAtomic } from "../util/atomic-file.js";
@@ -12,6 +13,13 @@ export interface LastResortOptions {
   readonly logIncident: (incidentFile: string, message: string) => void;
   readonly writeReport: () => void;
   readonly exit?: (code: number) => void;
+}
+
+/** The path to show a person: from the current folder when the file lies inside it, else absolute. */
+export function shownPath(file: string): string {
+  const fromHere = relative(process.cwd(), file);
+  if (fromHere === "" || fromHere === ".." || fromHere.startsWith(`..${sep}`) || isAbsolute(fromHere)) return file;
+  return fromHere;
 }
 
 function describe(error: unknown): string {
@@ -35,14 +43,14 @@ export function handleIncident(error: unknown, options: LastResortOptions): void
     }
   };
   const message = mask(describe(error));
-  const save = (): void =>
-    writeFileAtomic(safePath(runsFolder, incidentFile), `${JSON.stringify({ time, message, problems }, null, 2)}\n`);
+  const savedTo = safePath(runsFolder, incidentFile);
+  const save = (): void => writeFileAtomic(savedTo, `${JSON.stringify({ time, message, problems }, null, 2)}\n`);
 
   attempt("log", () => logIncident(incidentFile, message));
   attempt("incident file", save);
   attempt("report", writeReport);
   if (problems.length > 0) attempt("incident file", save);
-  attempt("terminal", () => process.stderr.write(`Night Crew stopped on an unexpected error. See runs/${incidentFile}\n`));
+  attempt("terminal", () => process.stderr.write(`Night Crew stopped on an unexpected error. See ${shownPath(savedTo)}\n`));
 }
 
 /** Returns a function that removes the handlers again. */

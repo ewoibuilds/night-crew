@@ -123,6 +123,7 @@ with a limit of 60 seconds for the step.
 |---|---|---|---|
 | `state/STOP` | The whole night, after the current step | `touch state/STOP`; delete it before the next start | No: read during the night. The crew exits, and starts again only when you start it |
 | `state/HOLD_MERGES` | Merging only. Fixes, checks, reviews and pull requests go on. A job that reaches a merge ends held for a person, its pull request open | `touch state/HOLD_MERGES` for "merges held"; delete it for "merges allowed" | No: read again at each branch update and just before each merge |
+| `state/HOLD_MERGES`, made by the crew | The crew creates the file itself when main's gate is red: after a merge, or in main's newest analysis at night start. It sends one critical Slack message after a merge | Fix main by pull request, then delete the file | No: it lasts across restarts until you delete it |
 | `run --dry-run` | Everything after the first push | Start with the flag; start without it | Yes: it is chosen when the night starts |
 | Autonomy table (`src/config/autonomy.ts`) | By kind of change: `pr-only` stops after the pull request opens, `skip` stops at the plan | Change the table by pull request | Yes: build and start again; a night keeps the table it started with |
 

@@ -49,23 +49,23 @@ function mainHead(services: CrewServices): Promise<string> {
   return askAdapter(services, { what: "the head of main", call: () => services.adapters.codeHost.mainHead(), accept: isText });
 }
 
-/** Every issue of an analysis of main's head, with the hash of its file on main. */
-async function onHead(services: CrewServices, found: readonly FoundIssue[]): Promise<IssueFacts[]> {
+/** Every issue of an analysis of main's head, with the hash of its file on the fetched main. */
+async function onHead(services: CrewServices, found: readonly FoundIssue[], main: string): Promise<IssueFacts[]> {
   const facts: IssueFacts[] = [];
   for (const issue of found) {
-    const fileHash = await services.adapters.worktrees.mainFileHash(issue.file);
+    const fileHash = await services.adapters.worktrees.fileHash(issue.file, main);
     if (fileHash !== undefined) facts.push({ ...issue, fileHash });
   }
   return facts;
 }
 
 /** The issues of an old analysis whose file is the same in the analysed commit and on main, with the analysed hash. */
-async function unchangedSince(services: CrewServices, { commit, issues }: AnalysedIssues, head: string): Promise<IssueFacts[]> {
+async function unchangedSince(services: CrewServices, { commit, issues }: AnalysedIssues, head: string, main: string): Promise<IssueFacts[]> {
   const { worktrees } = services.adapters;
   const facts: IssueFacts[] = [];
   for (const issue of issues) {
     const analysed = await worktrees.fileHash(issue.file, commit);
-    const onMain = await worktrees.mainFileHash(issue.file);
+    const onMain = await worktrees.fileHash(issue.file, main);
     if (analysed !== undefined && analysed === onMain) facts.push({ ...issue, fileHash: analysed });
   }
   services.journal.write({
@@ -81,6 +81,7 @@ async function unchangedSince(services: CrewServices, { commit, issues }: Analys
  * Reads the open issues of the analysis of main's head. While SonarQube still answers for an older commit, the scout
  * waits for the new analysis until the gate deadline, counted from `startedAt`. After the deadline it keeps only the
  * issues of files that did not change since the analysed commit. Returns undefined when a stop cut the wait short.
+ * Main is fetched once, when the issues are kept, and every file is hashed from that fetched commit.
  */
 export async function scout(services: CrewServices, startedAt: string): Promise<ScoutReport | undefined> {
   const { adapters, limits, journal } = services;
@@ -90,8 +91,8 @@ export async function scout(services: CrewServices, startedAt: string): Promise<
     const found = await readIssues(services);
     const head = await mainHead(services);
     let facts: IssueFacts[] | undefined;
-    if (found.commit === head) facts = await onHead(services, found.issues);
-    else if (adapters.clock.now().getTime() >= deadline) facts = await unchangedSince(services, found, head);
+    if (found.commit === head) facts = await onHead(services, found.issues, await adapters.worktrees.fetchMain());
+    else if (adapters.clock.now().getTime() >= deadline) facts = await unchangedSince(services, found, head, await adapters.worktrees.fetchMain());
     if (facts !== undefined) {
       recordSkipped(services, found);
       return { issues: facts, openIssues: await countOpenIssues(services) };

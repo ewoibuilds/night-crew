@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
-import { readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { checkHeartbeat, Heartbeat } from "../../src/process/heartbeat.js";
 import { watchKillSwitch } from "../../src/process/kill-switch.js";
@@ -84,4 +84,33 @@ test("the last resort does every duty even when one fails, and masks what it wri
   const content = readFileSync(join(folder, file ?? ""), "utf8");
   assert.match(content, /broke with \[masked\]/);
   assert.match(content, /log is closed/);
+});
+
+/** What the last resort says on the terminal, with the current folder at `cwd`. */
+function terminalLine(t: TestContext, runsFolder: string, cwd: string): string {
+  const written: string[] = [];
+  t.mock.method(process, "cwd", () => cwd);
+  const write = t.mock.method(process.stderr, "write", (chunk: string | Uint8Array) => written.push(String(chunk)) > 0);
+  try {
+    handleIncident(new Error("broke"), { runsFolder, mask: createMask(), clock: new ManualClock(), logIncident: () => undefined, writeReport: () => undefined });
+  } finally {
+    write.mock.restore();
+  }
+  return written.join("");
+}
+
+test("the terminal names the real incident file, the dry-run folder included", (t) => {
+  const root = tempFolder(t, "cwd");
+  const line = terminalLine(t, join(root, "runs", "dry-run"), root);
+  const match = /^Night Crew stopped on an unexpected error\. See (runs\/dry-run\/2026-12-17\/incident-001200-\d+\.json)\n$/u.exec(line);
+  assert.ok(match !== null, line);
+  assert.ok(existsSync(join(root, match[1] ?? "")), "the named file exists");
+});
+
+test("an incident file outside the current folder is named by its absolute path", (t) => {
+  const runsFolder = join(tempFolder(t, "elsewhere"), "runs");
+  const line = terminalLine(t, runsFolder, tempFolder(t, "cwd"));
+  const named = /See (.+)\n$/u.exec(line)?.[1] ?? "";
+  assert.ok(named.startsWith(`${runsFolder}/2026-12-17/incident-`), line);
+  assert.ok(existsSync(named), "the named file exists");
 });

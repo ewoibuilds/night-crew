@@ -28,7 +28,8 @@ import { resumeCrew, type LastStop } from "./resume/resume.js";
 import { Journal } from "./runlog/journal.js";
 import { readEvents } from "./runlog/log-files.js";
 import { AUTONOMY, CHANGE_KINDS, type AutonomyTable } from "./config/autonomy.js";
-import { holdMergesIsOn, mergeSwitchWords } from "./process/hold-merges.js";
+import { holdMergesIsOn, MAIN_RED_FIX, mergeSwitchWords, turnHoldMergesOn } from "./process/hold-merges.js";
+import { mainIsRed, readMainGateAtStart, type MainGateAtStart } from "./omega/main-gate.js";
 import { createMask, type Mask } from "./runlog/mask.js";
 import { LogDamagedError, RunLog } from "./runlog/writer.js";
 import { DatabaseDamagedError, SchemaVersionError } from "./store/database.js";
@@ -89,7 +90,14 @@ function lastStop(store: CrewStore, log: RunLog, runId: string | undefined): Las
   return { at: line.time, crashed: wasCrash(previous) };
 }
 
-function openCrew(options: CrewOptions, self: HostProcess, mask: Mask, stop: StopControl): OpenedCrew {
+/** The words of the start line for main's gate as read before the night opened. */
+function mainGateFacts(atStart: MainGateAtStart): { readonly gate: string; readonly sha: string | null; readonly problems: string } {
+  if ("notRead" in atStart) return { gate: `not read: ${atStart.notRead}`, sha: null, problems: "" };
+  const { status, complete, sha, problems } = atStart.reading;
+  return { gate: complete ? status : `${status} (not complete)`, sha, problems: problems.join("; ") };
+}
+
+function openCrew(options: CrewOptions, self: HostProcess, mask: Mask, stop: StopControl, mainAtStart: MainGateAtStart): OpenedCrew {
   const { folders, adapters, limits = DEFAULT_LIMITS, hooks = NO_HOOKS, processes = linuxProcessLayer() } = options;
   const { clock } = adapters;
   const files = stateFiles(folders.state);
@@ -110,6 +118,9 @@ function openCrew(options: CrewOptions, self: HostProcess, mask: Mask, stop: Sto
     const start = store.runs.begin(runId, self.pid, clock.now().toISOString());
     const { perNight, nightWindowMs, idleRescanMs, value } = limits;
     const autonomy = options.autonomy ?? AUTONOMY;
+    const main = mainGateFacts(mainAtStart);
+    // Main's newest analysis is red: the night starts with merges held, by the same switch the owner uses.
+    const heldByCrew = mainIsRed(mainAtStart) && turnHoldMergesOn(folders.state, `main's gate is ${main.gate} at ${main.sha ?? ""} at the night's start; ${MAIN_RED_FIX}`);
     const holdMerges = holdMergesIsOn(folders.state);
     journal.write({
       agent: "supervisor",
@@ -127,9 +138,18 @@ function openCrew(options: CrewOptions, self: HostProcess, mask: Mask, stop: Sto
         // The switch as read at the start, in the words of the decision card. It is read again at every merge.
         hold_merges: holdMerges,
         merge_switch: mergeSwitchWords(holdMerges),
+        main_gate: main.gate,
+        main_gate_sha: main.sha,
+        held_by_crew: heldByCrew,
         autonomy: CHANGE_KINDS.map((kind) => `${kind} ${autonomy[kind]}`).join(", "),
         ...(last === undefined ? {} : { stopped_at: last.at, crashed: last.crashed }),
       },
+    });
+    journal.write({
+      agent: "supervisor",
+      event: "gate.main",
+      result: "notRead" in mainAtStart ? "not_read" : mainIsRed(mainAtStart) ? "not_ok" : mainAtStart.reading.complete ? "ok" : "unavailable",
+      data: { when: "night_start", sha: main.sha, status: main.gate, problems: main.problems, held_by_crew: heldByCrew },
     });
     if (log.repair !== undefined) {
       const { file, bytesCut } = log.repair;
@@ -247,6 +267,12 @@ async function finish({ services, log, start, notifier }: OpenedCrew, { reason, 
   store.close();
 }
 
+/**
+ * After an operator stop is asked (a signal or the kill switch), the processes the crew started may die of the same
+ * signal and fail their step. Such an error belongs to the stop. A `FatalError` is still fatal.
+ */
+const isPartOfStop = (asked: StopRequest, error: unknown): boolean => asked.reason === "operator_stop" && !(error instanceof FatalError);
+
 async function runOpened(options: CrewOptions, opened: OpenedCrew, self: HostProcess): Promise<StopReason> {
   const { services } = opened;
   const endWatches = startWatches(opened, self);
@@ -256,7 +282,12 @@ async function runOpened(options: CrewOptions, opened: OpenedCrew, self: HostPro
       request = await work(opened, options.preflight ?? (() => machineProblems(options.folders.state)));
     } catch (error) {
       const asked = services.stop.request;
-      if (services.stop.cancel.aborted && asked !== undefined) {
+      if (asked !== undefined && (services.stop.cancel.aborted || isPartOfStop(asked, error))) {
+        if (!services.stop.cancel.aborted) {
+          // A child the same Ctrl+C killed fails its step. That is the stop, not a bug: no incident file is written.
+          const note = services.mask((error instanceof Error ? error.message : String(error)).split("\n", 1)[0] ?? "");
+          services.journal.write({ agent: "supervisor", event: "stop.error_after_stop", result: "an error after the stop request is part of the stop", data: { note } });
+        }
         request = asked;
       } else if (error instanceof CredentialError) {
         // An explained stop, not a bug: the owner has to fix a setting. No incident file is written.
@@ -309,9 +340,10 @@ export async function runCrew(options: CrewOptions): Promise<StopReason> {
     return "preflight_failed";
   }
   try {
+    const mainAtStart = await readMainGateAtStart(adapters.gate, mask);
     let opened: OpenedCrew;
     try {
-      opened = openCrew(options, self, mask, stop);
+      opened = openCrew(options, self, mask, stop, mainAtStart);
     } catch (error) {
       return refuseToOpen(error, options, mask);
     }

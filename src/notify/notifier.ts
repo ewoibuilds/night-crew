@@ -27,6 +27,10 @@ const ONCE = Number.POSITIVE_INFINITY;
 
 const CRITICAL_SEVERITIES = new Set(["BLOCKER", "CRITICAL"]);
 const STOPS_TO_SEND = new Set(["crash_loop", "circuit_open", "fatal"]);
+/** Kinds sent once for their key, however long ago the last one was. */
+const SENT_ONCE: ReadonlySet<MessageKind> = new Set<MessageKind>(["crew_stop", "night_start", "main_gate_red"]);
+
+const text = (value: unknown): string => (typeof value === "string" || typeof value === "number" ? String(value) : "");
 
 /** The wait after a number of failed tries. */
 export const backoffMs = (tries: number): number => BACKOFF_MS[Math.min(Math.max(tries, 1), BACKOFF_MS.length) - 1] ?? 15 * MINUTE;
@@ -140,7 +144,7 @@ export class Notifier {
       if (line.critical === true) this.criticalLines += 1;
       const message = this.messageFor(line);
       if (message === undefined) return;
-      this.enqueue(message, message.kind === "crew_stop" || message.kind === "night_start" ? ONCE : DEDUPE_MS);
+      this.enqueue(message, SENT_ONCE.has(message.kind) ? ONCE : DEDUPE_MS);
     } catch {
       // A message that cannot be saved is lost; the line itself is in the log and the Morning Report.
     }
@@ -193,8 +197,18 @@ export class Notifier {
       return { kind: "crew_stop", key: `crew_stop:${runId}:${line.result}`, content: { ...content, title: `Night Crew stopped: ${line.result}` } };
     }
     if (line.event === "crew.start" && line.result === NEW_RUN) {
-      const content = nightStartContent(line.data?.["hold_merges"] === true, this.options.autonomy ?? AUTONOMY);
+      const gate = line.data?.["main_gate"];
+      const main = typeof gate === "string" ? { gate, sha: text(line.data?.["main_gate_sha"]) || null, heldByCrew: line.data?.["held_by_crew"] === true } : undefined;
+      const content = nightStartContent(line.data?.["hold_merges"] === true, this.options.autonomy ?? AUTONOMY, main);
       return { kind: "night_start", key: `night_start:${runId}`, content };
+    }
+    if (line.event === "merges.held_by_crew") {
+      const sha = text(line.data?.["sha"]) || "an unknown commit";
+      const merge = `pull request ${text(line.data?.["pr"])} merged as ${sha}`;
+      const problems = text(line.data?.["problems"]).split("; ").filter((problem) => problem !== "");
+      const detail = [merge, `main's gate: ${text(line.data?.["status"])}`, ...problems];
+      const content = criticalContent("Main's quality gate is red after a merge, so the crew turned merges off.", merge, detail, notes);
+      return { kind: "main_gate_red", key: `main_gate_red:${sha}`, content };
     }
     if (line.event !== "job.state" || line.jobId === undefined) return undefined;
     if (line.result === "UNKNOWN") {
