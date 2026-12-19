@@ -7,6 +7,7 @@ import { NotRunBehaviour } from "./adapters/not-run-behaviour.js";
 import { SandboxedChecks } from "./adapters/sandboxed-checks.js";
 import { SonarQube } from "./adapters/sonarqube.js";
 import { TirionBuilder } from "./adapters/tirion-builder.js";
+import { TirionModelProbe } from "./adapters/tirion-probe.js";
 import { TirionReviewer } from "./adapters/tirion-reviewer.js";
 import type { CrewAdapters } from "./adapters/types.js";
 import { runWatchdog } from "./agents/watchdog.js";
@@ -101,6 +102,7 @@ async function run(): Promise<number> {
     reviewer: new TirionReviewer({ host, resultFolder: tirionResults, worktrees, mask }),
     worktrees,
     clock,
+    model: new TirionModelProbe({ host, resultFolder: tirionResults, mask }),
   };
   const webhooks = slackWebhooks(process.env);
   const preflight = async (): Promise<string[]> => {

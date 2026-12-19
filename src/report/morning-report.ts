@@ -40,6 +40,12 @@ const PACING = new Set(["round.wait", "limit.reached"]);
 /** Lines after which the crew waited for an outside service to answer the scout or plan. */
 const NO_ANSWER = "scout.wait";
 
+/** Lines after which the crew waited for the model to be reachable again. */
+const MODEL_WAIT = "model.wait";
+
+/** A time of day in UTC, such as 01:10. */
+const utcClock = (ms: number): string => new Date(ms).toISOString().slice(11, 16);
+
 /** Lines that say the crew is awake. They never end a wait. */
 const ALIVE = "crew.alive";
 
@@ -280,8 +286,43 @@ class Report {
       `Rounds: ${rounds}.`,
       this.timeSplit(),
       this.usedUp(),
+      ...this.modelOutages(),
       ending,
     ];
+  }
+
+  /**
+   * Each outage of the model lasts from its `model.unavailable` line to the `model.reachable` line after it, or to the
+   * last line of the log when the model never came back. One line for the night: the total, the first start and the last
+   * end, in UTC. Nothing when the model was always reachable.
+   */
+  private modelOutages(): string[] {
+    const times = this.events.map(({ time }) => Date.parse(time)).filter((ms) => !Number.isNaN(ms));
+    const end = times.at(-1);
+    const at = (value: unknown, fallback: string): number => {
+      const ms = Date.parse(typeof value === "string" ? value : fallback);
+      return Number.isNaN(ms) ? Date.parse(fallback) : ms;
+    };
+    let total = 0;
+    let first: number | undefined;
+    let last: number | undefined;
+    let open: number | undefined;
+    for (const { event, time, data } of this.events) {
+      if (event === "model.unavailable" && open === undefined) {
+        open = at(data?.["since"], time);
+        first ??= open;
+      } else if (event === "model.reachable" && open !== undefined) {
+        last = Math.max(open, at(data?.["until"], time));
+        total += last - open;
+        open = undefined;
+      }
+    }
+    if (open !== undefined) {
+      last = Math.max(open, end ?? open);
+      total += last - open;
+    }
+    if (first === undefined || last === undefined) return [];
+    return [`Model unreachable: ${Math.round(total / 60_000)} min, from ${utcClock(first)} to ${utcClock(last)} (UTC).`];
   }
 
   /** Waits last until their `until` or the next line, whichever is first. Down time is the gap before each continued start. */
@@ -293,6 +334,7 @@ class Report {
     let pacing = 0;
     let idle = 0;
     let noAnswer = 0;
+    let modelWait = 0;
     let down = 0;
     // A wait ends at the next line that is not `crew.alive`, or at the last line when only those follow.
     const waitEnds: (number | undefined)[] = [];
@@ -311,12 +353,14 @@ class Report {
       if (PACING.has(event)) pacing += length;
       if (event === "crew.idle") idle += length;
       if (event === NO_ANSWER) noAnswer += length;
+      if (event === MODEL_WAIT) modelWait += length;
     });
-    const worked = Math.max(0, end - start - pacing - idle - noAnswer - down);
+    const worked = Math.max(0, end - start - pacing - idle - noAnswer - modelWait - down);
     const parts = [
       `worked ${duration(worked)}`,
       `waited for pacing or a used-up limit ${duration(pacing)}`,
       `waited for SonarQube or GitHub to answer the scout or plan ${duration(noAnswer)}`,
+      ...(modelWait > 0 ? [`waited for the model ${duration(modelWait)}`] : []),
       `idle ${duration(idle)}`,
       `down ${duration(down)}`,
     ];

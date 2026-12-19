@@ -11,6 +11,7 @@ import { FatalError } from "../domain/stop-reasons.js";
 import type { Job } from "../store/jobs.js";
 import { safePath } from "../util/safe-path.js";
 import { runJob } from "./job-workflow.js";
+import { modelIsOut, waitForModel } from "./model-outage.js";
 import { scoutAndPlan } from "./night-steps.js";
 import { endRound, isoTime, LIMIT_NAMES, nowMs, paceWait, roundNow, usedUpLimits, windowEnd, windowNote } from "./rounds.js";
 import { createRole, createRuntime, silentTrace } from "./runtime.js";
@@ -38,10 +39,12 @@ async function runOneJob(services: CrewServices, job: Job, { unanswered, denied 
   await runJob(services, job);
   await tidyWorktrees(services);
   const after = store.jobs.require(job.key);
-  if (stop.request === undefined && (isActive(after.state) || after.state === "PLANNED")) {
+  // A job goes back to PLANNED only when the model could not be reached, and that starts an outage.
+  const modelOut = after.state === "PLANNED" && modelIsOut(services);
+  if (stop.request === undefined && (isActive(after.state) || (after.state === "PLANNED" && !modelOut))) {
     throw new FatalError(`The workflow of job ${job.key} ended while the job is ${after.state}.`);
   }
-  const inARow = UNANSWERED.has(after.parkReason) ? unanswered + 1 : 0;
+  const inARow = modelOut || UNANSWERED.has(after.parkReason) ? unanswered + 1 : 0;
   if (inARow >= limits.circuitBreaks) {
     stop.ask({ reason: "circuit_open", note: `${inARow} jobs in a row got no usable answer from an outside service` });
   }
@@ -103,7 +106,8 @@ async function scoutOrWait(services: CrewServices, round: number, tries: number)
 
 /**
  * A night is a series of rounds of scout, plan and jobs, until the window closes or something stops the crew. The crew
- * waits only for a reason the log names: pacing, a used-up limit, or a round that found nothing to do.
+ * waits only for a reason the log names: pacing, a used-up limit, a round that found nothing to do, or a model that
+ * cannot be reached.
  */
 async function workInRounds(services: CrewServices): Promise<void> {
   const { stop, journal, store } = services;
@@ -114,6 +118,10 @@ async function workInRounds(services: CrewServices): Promise<void> {
     if (nowMs(services) >= windowEnd(services)) {
       stop.ask({ reason: "window_closed", note: windowNote(services) });
       break;
+    }
+    if (modelIsOut(services)) {
+      await waitForModel(services);
+      continue;
     }
     const { round, idleUntil } = await roundNow(services);
     if (idleUntil !== undefined) {

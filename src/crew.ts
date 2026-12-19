@@ -30,6 +30,8 @@ import { readEvents } from "./runlog/log-files.js";
 import { AUTONOMY, CHANGE_KINDS, type AutonomyTable } from "./config/autonomy.js";
 import { holdMergesIsOn, MAIN_RED_FIX, mergeSwitchWords, turnHoldMergesOn } from "./process/hold-merges.js";
 import { mainIsRed, readMainGateAtStart, type MainGateAtStart } from "./omega/main-gate.js";
+import { probeModelAtStart, settleModelAtStart } from "./omega/model-outage.js";
+import type { ModelProbeAnswer } from "./adapters/types.js";
 import { createMask, type Mask } from "./runlog/mask.js";
 import { LogDamagedError, RunLog } from "./runlog/writer.js";
 import { DatabaseDamagedError, SchemaVersionError } from "./store/database.js";
@@ -77,6 +79,8 @@ interface OpenedCrew {
   readonly last: LastStop | undefined;
   readonly inCrashLoop: boolean;
   readonly notifier: Notifier | undefined;
+  /** The probe of the model before the night opened, or undefined when no probe is set up. */
+  readonly modelAtStart: ModelProbeAnswer | undefined;
 }
 
 const newRunId = (now: Date): string => `${now.toISOString().slice(0, 19).replaceAll(":", "-")}Z-${randomBytes(3).toString("hex")}`;
@@ -99,7 +103,13 @@ function mainGateFacts(atStart: MainGateAtStart): { readonly gate: string; reado
   return { gate: complete ? status : `${status} (not complete)`, sha, problems: problems.join("; ") };
 }
 
-function openCrew(options: CrewOptions, self: HostProcess, mask: Mask, stop: StopControl, mainAtStart: MainGateAtStart): OpenedCrew {
+function openCrew(
+  options: CrewOptions,
+  self: HostProcess,
+  mask: Mask,
+  stop: StopControl,
+  { mainAtStart, modelAtStart }: { readonly mainAtStart: MainGateAtStart; readonly modelAtStart: ModelProbeAnswer | undefined },
+): OpenedCrew {
   const { folders, adapters, limits = DEFAULT_LIMITS, hooks = NO_HOOKS, processes = linuxProcessLayer() } = options;
   const { clock } = adapters;
   const files = stateFiles(folders.state);
@@ -144,6 +154,9 @@ function openCrew(options: CrewOptions, self: HostProcess, mask: Mask, stop: Sto
         main_gate_sha: main.sha,
         held_by_crew: heldByCrew,
         autonomy: CHANGE_KINDS.map((kind) => `${kind} ${autonomy[kind]}`).join(", "),
+        // Null when no probe is set up. The probe's detail is the crew's own words.
+        model_reachable: modelAtStart?.reachable ?? null,
+        model_probe: modelAtStart?.detail ?? "not probed",
         ...(last === undefined ? {} : { stopped_at: last.at, crashed: last.crashed }),
       },
     });
@@ -165,7 +178,7 @@ function openCrew(options: CrewOptions, self: HostProcess, mask: Mask, stop: Sto
     const dryRun = options.dryRun === true;
     const project = options.sonarProject === undefined ? {} : { sonarProject: options.sonarProject };
     const services = { runId, startId: start.id, folders, store, journal, mailbox, adapters, limits, mask, stop, processes, hooks, dryRun, autonomy, ...project };
-    return { services, log, start, last, inCrashLoop, notifier };
+    return { services, log, start, last, inCrashLoop, notifier, modelAtStart };
   } catch (error) {
     store.close();
     throw error;
@@ -180,12 +193,14 @@ async function recordVortex({ adapters, journal }: CrewServices): Promise<void> 
 }
 
 async function work(opened: OpenedCrew, preflight: () => string[] | Promise<string[]>): Promise<StopRequest> {
-  const { services, last, inCrashLoop } = opened;
+  const { services, last, inCrashLoop, modelAtStart } = opened;
   if (inCrashLoop) return { reason: "crash_loop", note: `${CRASH_LOOP} crashes in a row without a new checkpoint` };
   const problems = await preflight();
   if (problems.length > 0) return { reason: "preflight_failed", note: problems.join("; ") };
   await recordVortex(services);
   await resumeCrew(services, last);
+  // Before the first scout: a model that cannot be reached starts the night waiting, not spending its first jobs.
+  settleModelAtStart(services, modelAtStart);
   await runNight(services);
   if (services.stop.request === undefined) throw new FatalError("The night loop ended without a reason to stop.");
   return services.stop.request;
@@ -344,9 +359,10 @@ export async function runCrew(options: CrewOptions): Promise<StopReason> {
   }
   try {
     const mainAtStart = await readMainGateAtStart(adapters.gate, mask);
+    const modelAtStart = await probeModelAtStart(adapters.model, stop.cancel);
     let opened: OpenedCrew;
     try {
-      opened = openCrew(options, self, mask, stop, mainAtStart);
+      opened = openCrew(options, self, mask, stop, { mainAtStart, modelAtStart });
     } catch (error) {
       return refuseToOpen(error, options, mask);
     }

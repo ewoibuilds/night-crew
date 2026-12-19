@@ -40,6 +40,8 @@ export interface CrewLimits {
   readonly deniedInARow: number;
   /** Pauses before the scout and plan try again after an outside service gave no answer. The last one repeats. */
   readonly scoutRetryMs: readonly number[];
+  /** While the model cannot be reached, the crew starts no job and probes the model once every this many ms. */
+  readonly modelProbeMs: number;
   readonly heartbeatMs: number;
   readonly sentinelMs: number;
   /** How often the Sentinel writes `crew.alive`, so that a quiet stretch still has lines in the log. */
@@ -60,6 +62,9 @@ export interface TirionLimits {
 export const FIXER_TIRION_LIMITS: TirionLimits = { maxModelRequests: 60, timeoutSeconds: 20 * 60 };
 
 export const REVIEWER_TIRION_LIMITS: TirionLimits = { maxModelRequests: 10, timeoutSeconds: 5 * 60 };
+
+/** The probe of the model: one model request at most, in a throwaway folder. */
+export const MODEL_PROBE_TIRION_LIMITS: TirionLimits = { maxModelRequests: 1, timeoutSeconds: 2 * 60 };
 
 /** Seconds each Verifier check may run. Bandit and pytest run twice, and together they stay inside one step's time. */
 export interface CheckTimeouts {
@@ -93,6 +98,7 @@ export const DEFAULT_LIMITS: CrewLimits = {
   circuitBreaks: 3,
   deniedInARow: 3,
   scoutRetryMs: [1 * MINUTE, 2 * MINUTE, 4 * MINUTE, 8 * MINUTE, 15 * MINUTE],
+  modelProbeMs: 10 * MINUTE,
   heartbeatMs: 5 * SECOND,
   sentinelMs: 30 * SECOND,
   aliveMs: 5 * MINUTE,

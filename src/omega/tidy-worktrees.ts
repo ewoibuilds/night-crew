@@ -12,11 +12,20 @@ export const retestName = (attempt: Attempt, update: Intent): string => `${attem
 export const retestWorktree = ({ folders }: Pick<CrewServices, "folders">, attempt: Attempt, update: Intent): string =>
   safePath(folders.worktrees, retestName(attempt, update));
 
-/** Removes the worktrees of finished jobs, except where a process may still be using one. */
+/**
+ * Removes the worktrees of finished jobs and of discarded attempts, except where a process may still be using one. A
+ * discarded attempt's commands were all confirmed gone before it was discarded.
+ */
 export async function tidyWorktrees(services: CrewServices): Promise<void> {
   const { store, adapters } = services;
   for (const job of store.jobs.all()) {
-    if (!isTerminal(job.state) || job.parkReason === "orphan_alive") continue;
+    if (job.parkReason === "orphan_alive") continue;
+    if (!isTerminal(job.state)) {
+      for (const { worktree, status } of store.attempts.ofJob(job.key)) {
+        if (status === "discarded" && existsSync(worktree)) await adapters.worktrees.remove(worktree);
+      }
+      continue;
+    }
     const updates = store.intents.ofJob(job.key, "update_branch");
     for (const attempt of store.attempts.ofJob(job.key)) {
       const retests = updates.map((update) => retestWorktree(services, attempt, update));

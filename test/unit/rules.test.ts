@@ -157,6 +157,7 @@ test("a result file only counts as success when it agrees with the exit code", (
     tokens: 5,
     usdMicros: null,
     finalText: "ok",
+    modelSteps: null,
     permissionsDenied: null,
     toolCalls: null,
     toolSuccesses: null,

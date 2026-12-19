@@ -49,6 +49,12 @@ service, when Tirion denies a permission in three jobs in a row, or on an error 
 - **No answer for the scout or plan.** When SonarQube or GitHub gives no usable answer to the scout or the plan, the
   crew writes `scout.wait` with the error and the next try, and tries the same round again after 1, 2, 4 and 8 minutes,
   then every 15 minutes (`scoutRetryMs`), while the window is open. This never ends the night.
+- **The model cannot be reached.** A Fixer or Reviewer run that ends without success before the model answered any
+  request (no model step, no token count, a `failed` event) is `model_unavailable`: the attempt is discarded as not
+  started, the job goes back to PLANNED and no Fixer run is counted, but the job counts toward the circuit. The crew
+  starts no job and probes the model every `modelProbeMs` (one model request, in a throwaway folder, with the Reviewer's
+  sandbox and flags), then goes on from the next job. The same probe runs once before the first scout. The Morning
+  Report says "Model unreachable: <minutes>, from <first> to <last> (UTC)" and counts the outage as a critical item.
 - **Limits.** Once a limit is used up, no new job starts and the crew watches until the window closes. The stop note
   names every used-up limit and when it was reached. The counts come from the database, so a restart resets nothing.
   The window also counts from the start of the run in the database.
@@ -66,6 +72,7 @@ in `src/config/limits.ts`:
 | Merges per night | 10 |
 | `idleRescanMs` | 30 minutes |
 | `scoutRetryMs` | 1, 2, 4, 8, then 15 minutes |
+| `modelProbeMs` | 10 minutes |
 | `aliveMs` | 5 minutes |
 | `maxWastedShare` | 0.5 |
 
@@ -203,6 +210,10 @@ ends as `fatal`, with a critical Slack message.
 |---|---|
 | `critical` | A BLOCKER or CRITICAL issue over the limits or not fixed, a broken invariant, a stop for `crash_loop`, `circuit_open` or `fatal`, safe mode (not built yet), crew down |
 | `report` | The hourly summary, the report at every stop (the Morning Report when the window closed, else `Stop report: <reason>`), the probe message, the previews |
+
+When the model cannot be reached, `critical` gets "The model is not reachable" once per outage, with the sign-in fix
+and no Tirion text, and `report` gets "The model is reachable again" when a probe answers. The night-start message says
+whether the model was reachable.
 
 Every other critical line is counted in the hourly summary and is in the Morning Report. Messages are saved in the
 SQLite outbox first and sent beside the crew, so a slow or failing Slack never stops or slows a job: the messages wait,

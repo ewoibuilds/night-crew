@@ -6,16 +6,19 @@ export const MAX_ATTEMPTS = 2;
 
 /**
  * `ready` has a worktree and no Fixer yet. `stopped` only marks an attempt whose job was parked because Tirion's budget
- * cap held the night's Fixer runs: it counts as a Fixer run, never as a used attempt. Every other status is a used
- * attempt, `killed` included: an attempt that a crash or any stop of the crew interrupted.
+ * cap held the night's Fixer runs: it counts as a Fixer run, never as a used attempt. `discarded` marks an attempt the
+ * model never answered: it counts as neither, as if it had not started. Its row stays, so its number and branch name
+ * are never used twice. Every other status is a used attempt, `killed` included: an attempt that a crash or any stop
+ * of the crew interrupted.
  */
-export type AttemptStatus = "ready" | "running" | "failed" | "killed" | "stopped";
+export type AttemptStatus = "ready" | "running" | "failed" | "killed" | "stopped" | "discarded";
 
-/** An earlier step, a crash, a stop or Tirion's budget cap already ended the attempt. */
-export const isAttemptOver = (status: AttemptStatus): boolean => status === "failed" || status === "killed" || status === "stopped";
+/** An earlier step, a crash, a stop, Tirion's budget cap or an unreachable model already ended the attempt. */
+export const isAttemptOver = (status: AttemptStatus): boolean =>
+  status === "failed" || status === "killed" || status === "stopped" || status === "discarded";
 
 /** The attempt is one of the job's `MAX_ATTEMPTS`. */
-export const usesAnAttempt = (status: AttemptStatus): boolean => status !== "ready" && status !== "stopped";
+export const usesAnAttempt = (status: AttemptStatus): boolean => status !== "ready" && status !== "stopped" && status !== "discarded";
 
 export interface Attempt {
   readonly id: string;
@@ -65,7 +68,7 @@ export class AttemptStore {
   }
 
   countSince(at: string): number {
-    const row = this.db.prepare("SELECT COUNT(*) AS used FROM attempts WHERE created_at >= ? AND status <> 'ready'").get(at);
+    const row = this.db.prepare("SELECT COUNT(*) AS used FROM attempts WHERE created_at >= ? AND status NOT IN ('ready', 'discarded')").get(at);
     return Number(row?.["used"]);
   }
 

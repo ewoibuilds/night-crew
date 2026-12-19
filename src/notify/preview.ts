@@ -3,7 +3,15 @@ import type { Mask } from "../runlog/mask.js";
 import type { Clock } from "../util/clock.js";
 import { buildBlocks, type SlackContent } from "./blocks.js";
 import { AUTONOMY } from "../config/autonomy.js";
-import { criticalContent, nightStartContent, probeContent, reportContent, summaryContent } from "./messages.js";
+import {
+  criticalContent,
+  modelReachableContent,
+  modelUnavailableContent,
+  nightStartContent,
+  probeContent,
+  reportContent,
+  summaryContent,
+} from "./messages.js";
 import type { MessageKind } from "./routes.js";
 import { SlackWebhook } from "./slack.js";
 
@@ -71,7 +79,9 @@ const SAMPLES: Readonly<Record<MessageKind, SlackContent>> = {
     "main's gate: ERROR",
     "SonarQube: new_coverage is 61.0 (ERROR, the limit is LT 80)",
   ], ["look at the failing conditions on main, fix them by pull request, then delete state/HOLD_MERGES"]),
-  night_start: nightStartContent(false, AUTONOMY, { gate: "OK", sha: "1a2b3c4", heldByCrew: false }),
+  model_unavailable: modelUnavailableContent("2026-12-19T01:10:00.000Z", 10),
+  model_reachable: modelReachableContent("2026-12-19T01:10:00.000Z", "2026-12-19T01:40:00.000Z", 30),
+  night_start: nightStartContent(false, AUTONOMY, { gate: "OK", sha: "1a2b3c4", heldByCrew: false }, true),
   summary: summaryContent({ round: 3, jobs: { MERGED: 2, PARKED: 1, PLANNED: 4 }, pullRequests: 3, merges: 2, usedUp: [], criticalLines: 0, backlog: 0, heldBack: 0, mergesHeld: 0 }),
   morning_report: reportContent(SAMPLE_REPORT, "window_closed", "2026-12-18/morning-report.md"),
   probe: probeContent([

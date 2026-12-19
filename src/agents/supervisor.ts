@@ -39,7 +39,8 @@ export async function discardUnstarted(services: CrewServices, job: Job, keep?: 
 
 /** The first candidate starts from main's head. The second starts from the first one's base, so both answer the same code. */
 async function baseOf(services: CrewServices, job: Job): Promise<string> {
-  const first = services.store.attempts.ofJob(job.key).at(0);
+  // A discarded attempt never reached the model, so its base binds no later candidate.
+  const first = services.store.attempts.ofJob(job.key).find(({ status }) => status !== "discarded");
   if (first !== undefined) return first.baseSha;
   return askAdapter(services, {
     what: "the head of main",

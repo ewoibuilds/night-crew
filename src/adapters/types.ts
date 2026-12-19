@@ -182,8 +182,11 @@ export interface Reviewer {
 }
 
 export interface ReviewOutcome {
-  /** `undecided`: NEEDS_DISCUSSION, or no usable answer at all. `permission_denied`: Tirion denied a permission. */
-  readonly outcome: "approved" | "refused" | "undecided" | "permission_denied";
+  /**
+   * `undecided`: NEEDS_DISCUSSION, or no usable answer at all. `permission_denied`: Tirion denied a permission.
+   * `model_unavailable`: the run failed before the model answered any request.
+   */
+  readonly outcome: "approved" | "refused" | "undecided" | "permission_denied" | "model_unavailable";
   /**
    * The model's own reasons from an answer that matched the schema, or the denied asks of `permission_denied`. They go
    * to the attempt's findings only, never to a note, the log or Slack.
@@ -193,6 +196,8 @@ export interface ReviewOutcome {
   readonly cause: string;
   readonly tokens?: number | null;
   readonly usdMicros?: number | null;
+  /** Only with `model_unavailable`: the masked, cut message of Tirion's `failed` event, for the run log only. */
+  readonly failedMessage?: string;
 }
 
 export interface WorktreeState {
@@ -238,4 +243,20 @@ export interface CrewAdapters {
   readonly clock: Clock;
   /** Optional add-on. Its state is recorded and never blocks a run. */
   readonly vortexReady?: () => Promise<boolean>;
+  /** Asks whether the model can be reached. Without it, the model always counts as reachable. */
+  readonly model?: ModelProbe;
+}
+
+/** What one probe of the model found. */
+export interface ModelProbeAnswer {
+  readonly reachable: boolean;
+  /** Why, in words the crew built alone: the exit code and the classification. Safe for the log and Slack. */
+  readonly detail: string;
+  /** The masked, cut message of Tirion's `failed` event, for the run log only. */
+  readonly failed?: string;
+}
+
+export interface ModelProbe {
+  /** One probe, at most one model request. It never throws: a probe that cannot run is an unreachable model. */
+  probe(signal: AbortSignal): Promise<ModelProbeAnswer>;
 }
