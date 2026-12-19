@@ -175,6 +175,25 @@ test("a Slack that cannot be reached only warns, and a reason never shows a secr
   assert.match(problems[0] ?? "", /^tirion: .*refused \[masked\]$/);
 });
 
+test("the provider check of a model the start probe found out only warns, and every other profile is still checked", async (t) => {
+  const place = healthyHost(t);
+  place.answers.set(place.host.tirion, (args) => ok(JSON.stringify({ data: { configured: args[2] !== "claude-plan" } })));
+  const out = await preflight(optionsFor(place, { unreachableProfile: "claude-plan" }));
+  assert.deepEqual(out.problems, []);
+  assert.equal(out.warnings.length, 1);
+  assert.match(out.warnings[0] ?? "", /^tirion: the provider profile claude-plan is not ready \(exit 0, configured: false\)/);
+
+  place.answers.set(place.host.tirion, () => ok(JSON.stringify({ data: { configured: false } })));
+  const other = await preflight(optionsFor(place, { providerProfiles: ["claude-plan", "other-plan"], unreachableProfile: "claude-plan" }));
+  assert.deepEqual(other.problems.length, 1);
+  assert.match(other.problems[0] ?? "", /^tirion: the provider profile other-plan is not ready/);
+  assert.equal(other.warnings.length, 1);
+
+  const reachable = await preflight(optionsFor(place));
+  assert.match(reachable.problems.join("\n"), /^tirion: the provider profile claude-plan is not ready/m, "without an outage the check is a problem");
+  assert.deepEqual(reachable.warnings, []);
+});
+
 test("slackProblem checks the form of each webhook and that Slack's name resolves, and sends nothing", async () => {
   const url = ["https://hooks.", "slack.com/services/", "test-only/critical"].join("");
   const asked: string[] = [];

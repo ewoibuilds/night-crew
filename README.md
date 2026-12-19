@@ -208,7 +208,7 @@ ends as `fatal`, with a critical Slack message.
 
 | Route | Messages |
 |---|---|
-| `critical` | A BLOCKER or CRITICAL issue over the limits or not fixed, a broken invariant, a stop for `crash_loop`, `circuit_open` or `fatal`, safe mode (not built yet), crew down |
+| `critical` | A BLOCKER or CRITICAL issue over the limits or not fixed, a broken invariant, a stop for `crash_loop`, `circuit_open`, `fatal` or `preflight_failed` (with its problems, masked), safe mode (not built yet), crew down |
 | `report` | The hourly summary, the report at every stop (the Morning Report when the window closed, else `Stop report: <reason>`), the probe message, the previews |
 
 When the model cannot be reached, `critical` gets "The model is not reachable" once per outage, with the sign-in fix
@@ -284,6 +284,11 @@ as `preflight_failed`, and the exit code is 2. Every check runs, so one start na
 | `sonarqube` | The gate of main can be read |
 
 A Slack that cannot be reached only gives a warning on stderr: the outbox keeps every message until it can.
+When the probe before the night says the model cannot be reached, the `tirion` check of the probe's provider profile is
+only a warning too: a lost sign-in is an outage, not a broken host. The crew writes `preflight.warning`, begins the
+outage with its one critical message and waits for the model as it does mid-night. Every other problem still stops the
+start, and a failed start sends one critical message with its problems (once per set of problems, so a restart with
+the same problems sends nothing new).
 A kill switch present at the start is not a preflight problem: the crew stops as `operator_stop`, as at any other time.
 
 **Tirion.** The Fixer is one headless Tirion session in the attempt worktree, with the brief on stdin. Its brief lets

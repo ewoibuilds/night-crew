@@ -41,6 +41,15 @@ import { safePath } from "./util/safe-path.js";
 
 const CRASH_LOOP = 3;
 
+/** What the crew knows before the preflight runs. */
+export interface PreflightStart {
+  /** The start probe's answer, or undefined when no probe is set up. */
+  readonly modelReachable: boolean | undefined;
+}
+
+/** The problems alone, or the problems and the warnings. */
+export type PreflightAnswer = readonly string[] | { readonly problems: readonly string[]; readonly warnings: readonly string[] };
+
 export interface CrewOptions {
   readonly folders: CrewFolders;
   readonly adapters: CrewAdapters;
@@ -49,8 +58,11 @@ export interface CrewOptions {
   readonly hooks?: CrewHooks;
   readonly processes?: ProcessLayer;
   readonly stop?: StopControl;
-  /** Each problem it returns names its check. Any problem stops the night before it starts, as `preflight_failed`. */
-  readonly preflight?: () => string[] | Promise<string[]>;
+  /**
+   * Each problem it returns names its check. Any problem stops the night before it starts, as `preflight_failed`. A
+   * warning is written to the log and the night starts. It learns what the start probe found of the model.
+   */
+  readonly preflight?: (start: PreflightStart) => PreflightAnswer | Promise<PreflightAnswer>;
   /** Sends critical messages and reports to Slack beside the crew. Without it, nothing is sent. */
   readonly slack?: NotifierOptions["slack"];
   /** Stops the crew at the first push, before anything is sent. Its folders must be its own. */
@@ -185,6 +197,8 @@ function openCrew(
   }
 }
 
+const isProblemList = (answer: PreflightAnswer): answer is readonly string[] => Array.isArray(answer);
+
 async function recordVortex({ adapters, journal }: CrewServices): Promise<void> {
   const { vortexReady } = adapters;
   let result = "off";
@@ -192,11 +206,14 @@ async function recordVortex({ adapters, journal }: CrewServices): Promise<void> 
   journal.write({ agent: "supervisor", event: "preflight.vortex", result });
 }
 
-async function work(opened: OpenedCrew, preflight: () => string[] | Promise<string[]>): Promise<StopRequest> {
+async function work(opened: OpenedCrew, preflight: NonNullable<CrewOptions["preflight"]>): Promise<StopRequest> {
   const { services, last, inCrashLoop, modelAtStart } = opened;
   if (inCrashLoop) return { reason: "crash_loop", note: `${CRASH_LOOP} crashes in a row without a new checkpoint` };
-  const problems = await preflight();
-  if (problems.length > 0) return { reason: "preflight_failed", note: problems.join("; ") };
+  const answer = await preflight({ modelReachable: modelAtStart?.reachable });
+  const { problems, warnings } = isProblemList(answer) ? { problems: answer, warnings: [] } : answer;
+  // A warning, such as the provider check of a model the start probe found out, starts the night all the same.
+  for (const warning of warnings) services.journal.write({ agent: "supervisor", event: "preflight.warning", result: warning });
+  if (problems.length > 0) return { reason: "preflight_failed", note: problems.join("; "), problems };
   await recordVortex(services);
   await resumeCrew(services, last);
   // Before the first scout: a model that cannot be reached starts the night waiting, not spending its first jobs.
@@ -264,7 +281,7 @@ function reportMessage(runsFolder: string, runId: string, reason: StopReason, fi
 
 const CRITICAL_STOPS: ReadonlySet<StopReason> = new Set<StopReason>(["fatal", "crash_loop", "circuit_open", "preflight_failed"]);
 
-async function finish({ services, log, start, notifier }: OpenedCrew, { reason, note }: StopRequest): Promise<void> {
+async function finish({ services, log, start, notifier }: OpenedCrew, { reason, note, problems }: StopRequest): Promise<void> {
   const { journal, store, folders, mask, runId, adapters } = services;
   // Recorded first, so nothing beside the loop writes after the stop's own lines.
   services.stop.ask({ reason, note });
@@ -275,7 +292,8 @@ async function finish({ services, log, start, notifier }: OpenedCrew, { reason, 
     event: "crew.stop",
     result: reason,
     ...(CRITICAL_STOPS.has(reason) ? { critical: true } : {}),
-    data: { note, exit: STOP_EXIT_CODES[reason] },
+    // One problem a line, for the critical message of a failed start.
+    data: { note, exit: STOP_EXIT_CODES[reason], ...(problems === undefined ? {} : { problems: problems.join("\n") }) },
   });
   journal.flush();
   const reportFile = await report({ runsFolder: folders.runs, runId, mask });

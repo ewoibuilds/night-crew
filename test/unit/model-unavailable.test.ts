@@ -6,7 +6,12 @@ import { TirionModelProbe } from "../../src/adapters/tirion-probe.js";
 import { judgeRun, type TirionResult } from "../../src/adapters/tirion-result.js";
 import { TirionReviewer } from "../../src/adapters/tirion-reviewer.js";
 import type { CrewAdapters, ModelProbe, ModelProbeAnswer, ReviewOutcome } from "../../src/adapters/types.js";
+import { hostPaths } from "../../src/config/host.js";
 import { MODEL_PROBE_TIRION_LIMITS } from "../../src/config/limits.js";
+import { FIXER_MODEL, REVIEWER_MODEL } from "../../src/config/models.js";
+import type { CrewOptions } from "../../src/crew.js";
+import { preflightChecks, runPreflight, type Exec } from "../../src/preflight/preflight.js";
+import { createMask } from "../../src/runlog/mask.js";
 import { StopControl } from "../../src/process/stop-control.js";
 import type { Clock } from "../../src/util/clock.js";
 import { FakeSlack, type Received } from "../fakes/slack-server.js";
@@ -72,6 +77,35 @@ function unreachedFixer(adapters: CrewAdapters, runs: (run: number) => boolean):
       run += 1;
       return runs(run) ? UNREACHED : adapters.builder.fix(context, brief);
     },
+  };
+}
+
+/**
+ * The preflight's own Tirion check, wired as `main.ts` wires it, with a Tirion that says no provider profile is
+ * configured. Every other check passes, apart from the extra problems given.
+ */
+function signedOutPreflight(night: TestNight, extra: readonly string[] = []): NonNullable<CrewOptions["preflight"]> {
+  const host = hostPaths({ HOME: night.root, PATH: "/usr/bin:/bin" });
+  const exec: Exec = async () => ({ exitCode: 1, stdout: JSON.stringify({ data: { configured: false } }), stderr: "not signed in" });
+  const SHA = "a".repeat(40);
+  return async ({ modelReachable }) => {
+    const checks = preflightChecks({
+      host,
+      git: "/usr/bin/git",
+      folders: night.folders,
+      limits: FAST_LIMITS,
+      sandbox: "/nowhere/sandbox.sh",
+      scratch: night.folders.state,
+      providerProfiles: [FIXER_MODEL.providerProfile, REVIEWER_MODEL.providerProfile],
+      ...(modelReachable === false ? { unreachableProfile: FIXER_MODEL.providerProfile } : {}),
+      clone: { cloneProblem: async () => undefined, fetchMain: async () => SHA },
+      codeHost: { mainHead: async () => SHA },
+      gate: { read: async () => undefined },
+      slack: async () => undefined,
+      exec,
+    }).filter(({ name }) => name === "tirion");
+    const { problems, warnings } = await runPreflight(checks, createMask([]));
+    return { problems: [...problems, ...extra], warnings };
   };
 }
 
@@ -268,4 +302,47 @@ test("a stop during the wait for the model ends the wait at once, with no probe 
   assert.deepEqual(night.events("model.probe"), []);
   assert.deepEqual(night.world.calls("fixer"), []);
   assert.deepEqual(night.world.calls("scout"), []);
+});
+
+test("a lost sign-in at start begins an outage: the provider check only warns, the night waits, and one critical line is sent", async (t) => {
+  const slack = await FakeSlack.start(t);
+  const night = TestNight.with(t, { 1: {} });
+  const model = fakeProbe(night.adapters.clock, [false, true]);
+  night.adapters = { ...night.adapters, model };
+  assert.equal(await night.run({ slack: slackOf(slack), preflight: signedOutPreflight(night) }), "window_closed");
+
+  const [warning, ...more] = night.events("preflight.warning");
+  assert.equal(more.length, 0);
+  assert.match(warning?.result ?? "", /^tirion: the provider profile claude-plan is not ready/u);
+  assert.equal(night.events("model.unavailable")[0]?.data?.["found_by"], "night_start");
+  assert.equal(night.events("model.wait").length, 1, "the night waited for the model");
+  assert.deepEqual(night.jobs().map(({ state }) => state), ["MERGED"]);
+  const critical = slack.received().filter(({ route }) => route === "critical");
+  assert.equal(critical.length, 1, JSON.stringify(critical));
+  assert.match(critical[0]?.body.text ?? "", /The model is not reachable/u);
+  assert.notEqual(night.events("crew.stop")[0]?.result, "preflight_failed");
+});
+
+test("with the model out at start, any other preflight problem still stops the start as preflight_failed and sends it, masked", async (t) => {
+  const slack = await FakeSlack.start(t);
+  const night = TestNight.with(t, { 1: {} });
+  const secret = "a-secret-clone-token-value";
+  night.adapters = { ...night.adapters, model: fakeProbe(night.adapters.clock, [false]) };
+  const preflight = signedOutPreflight(night, [`clone: the clone has changes of its own: ${secret}`, "reboot: a reboot is pending"]);
+  assert.equal(await night.run({ slack: slackOf(slack), preflight, secrets: [secret] }), "preflight_failed");
+
+  assert.deepEqual(night.events("model.unavailable"), [], "no outage begins for a start that does not run");
+  assert.deepEqual(night.world.calls(), []);
+  const critical = slack.received().filter(({ route }) => route === "critical");
+  assert.equal(critical.length, 1, JSON.stringify(critical));
+  const body = JSON.stringify(critical[0]?.body);
+  assert.match(critical[0]?.body.text ?? "", /Night Crew stopped: preflight_failed: 2 preflight problems/u);
+  assert.ok(body.includes("The night did not start: the preflight failed."), body);
+  assert.ok(body.includes("clone: the clone has changes of its own: [masked]") && body.includes("reboot: a reboot is pending"), body);
+  assert.ok(!body.includes(secret), "masked");
+  assert.ok(!body.includes("tirion: "), "the signed-out profile is only a warning");
+
+  // The same problems at the next start send nothing new.
+  assert.equal(await night.run({ slack: slackOf(slack), preflight, secrets: [secret] }), "preflight_failed");
+  assert.equal(slack.received().filter(({ route }) => route === "critical").length, 1);
 });

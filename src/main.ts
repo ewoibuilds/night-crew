@@ -16,9 +16,9 @@ import { HostPathError, hostPaths, type HostPaths } from "./config/host.js";
 import { DEFAULT_LIMITS } from "./config/limits.js";
 import { FIXER_MODEL, REVIEWER_MODEL } from "./config/models.js";
 import { disableTelemetry } from "./config/telemetry.js";
-import { runCrew, stateFiles } from "./crew.js";
+import { runCrew, stateFiles, type PreflightStart } from "./crew.js";
 import type { CrewFolders } from "./omega/services.js";
-import { preflightChecks, runPreflight, slackProblem } from "./preflight/preflight.js";
+import { preflightChecks, runPreflight, slackProblem, type PreflightOutcome } from "./preflight/preflight.js";
 import { StopControl } from "./process/stop-control.js";
 import { examine } from "./doctor/doctor.js";
 import { STOP_EXIT_CODES } from "./domain/stop-reasons.js";
@@ -92,6 +92,7 @@ async function run(): Promise<number> {
   const tirionResults = join(folders.state, "tirion");
   const sandbox = join(SCRIPTS, "sandbox.sh");
   const scratch = join(folders.state, "scratch");
+  const modelProbe = new TirionModelProbe({ host, resultFolder: tirionResults, mask });
   const adapters: CrewAdapters = {
     issues: sonar,
     gate: sonar,
@@ -102,10 +103,10 @@ async function run(): Promise<number> {
     reviewer: new TirionReviewer({ host, resultFolder: tirionResults, worktrees, mask }),
     worktrees,
     clock,
-    model: new TirionModelProbe({ host, resultFolder: tirionResults, mask }),
+    model: modelProbe,
   };
   const webhooks = slackWebhooks(process.env);
-  const preflight = async (): Promise<string[]> => {
+  const preflight = async ({ modelReachable }: PreflightStart): Promise<PreflightOutcome> => {
     const checks = preflightChecks({
       host,
       git,
@@ -114,15 +115,17 @@ async function run(): Promise<number> {
       sandbox,
       scratch,
       providerProfiles: [FIXER_MODEL.providerProfile, REVIEWER_MODEL.providerProfile],
+      // A model the start probe found out begins an outage, so a lost sign-in only warns here.
+      ...(modelReachable === false ? { unreachableProfile: modelProbe.providerProfile } : {}),
       clone: worktrees,
       codeHost: github,
       gate: sonar,
       slack: () => slackProblem(webhooks),
     });
-    const { problems: failed, warnings } = await runPreflight(checks, mask);
-    for (const warning of warnings) process.stderr.write(`Preflight warning: ${warning}\n`);
-    if (failed.length > 0) print(["Night Crew does not start. The preflight failed:", ...failed.map((problem) => `  ${problem}`)]);
-    return [...failed];
+    const outcome = await runPreflight(checks, mask);
+    for (const warning of outcome.warnings) process.stderr.write(`Preflight warning: ${warning}\n`);
+    if (outcome.problems.length > 0) print(["Night Crew does not start. The preflight failed:", ...outcome.problems.map((problem) => `  ${problem}`)]);
+    return outcome;
   };
   const reason = await runCrew({
     folders,

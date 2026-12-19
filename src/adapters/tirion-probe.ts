@@ -41,6 +41,11 @@ function answerOf(result: TirionResult): ModelProbeAnswer {
 export class TirionModelProbe implements ModelProbe {
   constructor(private readonly options: TirionModelProbeOptions) {}
 
+  /** The provider profile the probe reaches the model through. */
+  get providerProfile(): string {
+    return (this.options.model ?? REVIEWER_MODEL).providerProfile;
+  }
+
   async probe(signal: AbortSignal): Promise<ModelProbeAnswer> {
     const { host, resultFolder, model = REVIEWER_MODEL, limits = MODEL_PROBE_TIRION_LIMITS, mask } = this.options;
     const attemptId = createAttemptId();

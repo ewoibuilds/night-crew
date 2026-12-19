@@ -93,6 +93,11 @@ export interface PreflightOptions {
   readonly scratch: string;
   /** The Tirion provider profiles the Fixer and the Reviewer use. */
   readonly providerProfiles: readonly string[];
+  /**
+   * The provider profile of the model the start probe found unreachable. Its check only warns: a lost sign-in begins an
+   * outage and the night waits for the model, as it does mid-night. Every other profile's check is still a problem.
+   */
+  readonly unreachableProfile?: string;
   readonly clone: ClonePreflight;
   readonly codeHost: Pick<CodeHost, "mainHead">;
   readonly gate: Pick<QualityGate, "read">;
@@ -174,10 +179,10 @@ export function preflightChecks(options: PreflightOptions): PreflightCheck[] {
     }
   };
 
-  const tirion = async (): Promise<string | undefined> => {
+  const tirion = async (profiles: readonly string[]): Promise<string | undefined> => {
     const env = { PATH: host.childPath, HOME: host.home, LANG: "C.UTF-8", TIRION_HOME: host.tirionHome };
     const reasons: string[] = [];
-    for (const profile of new Set(options.providerProfiles)) {
+    for (const profile of new Set(profiles)) {
       const ran = await exec(host.tirion, ["providers", "show", profile, "--json"], env);
       let configured: unknown;
       try {
@@ -191,6 +196,11 @@ export function preflightChecks(options: PreflightOptions): PreflightCheck[] {
     }
     return joined(reasons);
   };
+  const { unreachableProfile } = options;
+  const tirionChecks: PreflightCheck[] = [{ name: "tirion", run: () => tirion(options.providerProfiles.filter((profile) => profile !== unreachableProfile)) }];
+  if (unreachableProfile !== undefined && options.providerProfiles.includes(unreachableProfile)) {
+    tirionChecks.push({ name: "tirion", run: () => tirion([unreachableProfile]), warnOnly: true });
+  }
 
   return [
     { name: "machine", run: async () => joined(judgeMachine((system.machine ?? (() => readMachine(folders.state)))())) },
@@ -217,7 +227,7 @@ export function preflightChecks(options: PreflightOptions): PreflightCheck[] {
       },
     },
     { name: "sandbox", run: smokeRun },
-    { name: "tirion", run: tirion },
+    ...tirionChecks,
     { name: "github", run: async () => ((await mainHead()) === "" ? "GitHub named no head for main" : undefined) },
     {
       name: "clone",
