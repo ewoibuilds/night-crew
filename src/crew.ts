@@ -25,6 +25,7 @@ import { handleSignals } from "./process/signals.js";
 import { StopControl, type StopRequest } from "./process/stop-control.js";
 import { linuxProcessLayer, type ProcessLayer } from "./process/stop-processes.js";
 import { CONTINUED_RUN, NEW_RUN, reportFacts, writeMorningReport } from "./report/morning-report.js";
+import { makeVoiceNote, type VoiceDeps } from "./report/voice.js";
 import { resumeCrew, type LastStop } from "./resume/resume.js";
 import { Journal } from "./runlog/journal.js";
 import { readEvents } from "./runlog/log-files.js";
@@ -77,6 +78,8 @@ export interface CrewOptions {
   readonly sonarProject?: string;
   /** NIGHTCREW_GITHUB_REPO, `owner/name` of the fork. The Morning Report links pull requests only when it is given. */
   readonly githubRepo?: string;
+  /** How the voice note is made after the report, best effort. Without it, no voice note is made. */
+  readonly voice?: VoiceDeps;
 }
 
 export const stateFiles = (folder: string) => ({
@@ -281,9 +284,9 @@ function lastResortFor(services: CrewServices, isCurrent: () => boolean): LastRe
 }
 
 /** The report's message, built from the log's facts and never from the Markdown file. */
-function reportMessage(runsFolder: string, runId: string, reason: StopReason, file: string, links: LinkSettings): SlackContent | undefined {
+function reportMessage(runsFolder: string, runId: string, reason: StopReason, file: string, links: LinkSettings, voiceNote?: string): SlackContent | undefined {
   try {
-    return reportContent(reportFacts(readEvents(runsFolder, runId), undefined, { links, runId }), reason, file);
+    return reportContent(reportFacts(readEvents(runsFolder, runId), undefined, { links, runId }), reason, file, voiceNote);
   } catch {
     return undefined;
   }
@@ -291,7 +294,7 @@ function reportMessage(runsFolder: string, runId: string, reason: StopReason, fi
 
 const CRITICAL_STOPS: ReadonlySet<StopReason> = new Set<StopReason>(["fatal", "crash_loop", "circuit_open", "preflight_failed"]);
 
-async function finish({ services, log, start, notifier }: OpenedCrew, { reason, note, problems }: StopRequest): Promise<void> {
+async function finish({ services, log, start, notifier }: OpenedCrew, { reason, note, problems }: StopRequest, voice?: VoiceDeps): Promise<void> {
   const { journal, store, folders, mask, runId, adapters } = services;
   // Recorded first, so nothing beside the loop writes after the stop's own lines.
   services.stop.ask({ reason, note });
@@ -309,7 +312,19 @@ async function finish({ services, log, start, notifier }: OpenedCrew, { reason, 
   const links = linkSettingsOf(services);
   const warn = (note: string): void => journal.write({ agent: "reporter", event: "report.warning", result: note });
   const reportFile = await report({ runsFolder: folders.runs, runId, mask, links, warn });
-  if (notifier !== undefined) await notifier.finish(reportMessage(folders.runs, runId, reason, reportFile, links));
+  // Best effort and never critical: a skipped voice note is one log line, and the stop goes on.
+  const spoken =
+    voice === undefined
+      ? undefined
+      : await makeVoiceNote({ runsFolder: folders.runs, runId, mask, links }, voice, (outcome) =>
+          journal.write(
+            outcome.result === "written"
+              ? { agent: "reporter", event: "report.voice", result: "written", data: { file: outcome.wav } }
+              : { agent: "reporter", event: "report.voice", result: "skipped", data: { reason: outcome.reason } },
+          ),
+        );
+  const voiceNote = spoken?.result === "written" ? spoken.wav : undefined;
+  if (notifier !== undefined) await notifier.finish(reportMessage(folders.runs, runId, reason, reportFile, links, voiceNote));
   store.runs.end(start, reason, adapters.clock.now().toISOString());
   log.close();
   store.close();
@@ -345,7 +360,7 @@ async function runOpened(options: CrewOptions, opened: OpenedCrew, self: HostPro
         request = { reason: "fatal", note: error instanceof Error ? error.message : String(error) };
       }
     }
-    await finish(opened, request);
+    await finish(opened, request, options.voice);
     return request.reason;
   } finally {
     endWatches();

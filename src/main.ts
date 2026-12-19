@@ -32,7 +32,8 @@ import { linuxProcTable } from "./process/proc-table.js";
 import { createMask } from "./runlog/mask.js";
 import { verifyLog } from "./runlog/verify.js";
 import { readEvents } from "./runlog/log-files.js";
-import { dashboardOf, writeMorningReport } from "./report/morning-report.js";
+import { dashboardOf, reportFiles, writeMorningReport } from "./report/morning-report.js";
+import { DEFAULT_FFMPEG, makeVoiceNote, runProgram, type VoiceDeps } from "./report/voice.js";
 import { DRY_RUN_FOLDER, writeCrewDashboard } from "./report/crew-dashboard.js";
 import { linkSettingsOf, type LinkSettings } from "./domain/links.js";
 import { systemClock } from "./util/clock.js";
@@ -141,6 +142,7 @@ async function run(): Promise<number> {
     lock: stateFiles(STATE_FOLDER).lock,
     sonarProject: setting("NIGHTCREW_SONAR_PROJECT"),
     githubRepo: repo,
+    voice: voiceDeps(),
     // A dry run sends nothing to Slack, so the team never reads one as a night.
     ...(dryRun ? {} : { slack: { webhooks } }),
   });
@@ -226,8 +228,17 @@ function reportLinks(): LinkSettings {
 
 const RUN_ID = /^[A-Za-z0-9._-]{1,100}$/u;
 
-/** `report --run <id>` writes the Morning Report and the dashboard of one run again, from the run log only. */
-function reportCommand(): number {
+/** The voice note's ffmpeg: NIGHTCREW_FFMPEG, or /usr/bin/ffmpeg, run with no shell. */
+function voiceDeps(): VoiceDeps {
+  const set = checkConfig(process.env).config["NIGHTCREW_FFMPEG"] ?? "";
+  return { run: runProgram, ffmpeg: set === "" ? DEFAULT_FFMPEG : set };
+}
+
+/**
+ * `report --run <id>` writes the Morning Report, the comic strip and the dashboard of one run again, from the run log
+ * only, then the voice note, best effort.
+ */
+async function reportCommand(): Promise<number> {
   const options = process.argv.slice(3);
   const runId = options.length === 2 && options[0] === "--run" ? (options[1] ?? "") : "";
   if (!RUN_ID.test(runId) || runId === "." || runId === "..") {
@@ -238,8 +249,14 @@ function reportCommand(): number {
     print([`The run log has no line of run ${runId}. Nothing written.`]);
     return PROBLEM_FOUND;
   }
-  const file = writeMorningReport({ runsFolder: RUNS_FOLDER, runId, mask: createMask(checkConfig(process.env).secrets), links: reportLinks() });
-  print([`Written: runs/${file}`, `Written: runs/${dashboardOf(file)}`]);
+  const mask = createMask(checkConfig(process.env).secrets);
+  const links = reportLinks();
+  const file = writeMorningReport({ runsFolder: RUNS_FOLDER, runId, mask, links });
+  const { comic } = reportFiles(readEvents(RUNS_FOLDER, runId), runId);
+  print([`Written: runs/${file}`, `Written: runs/${comic}`, `Written: runs/${dashboardOf(file)}`]);
+  await makeVoiceNote({ runsFolder: RUNS_FOLDER, runId, mask, links }, voiceDeps(), (outcome) =>
+    print([outcome.result === "written" ? `Written: runs/${outcome.wav} and runs/${outcome.transcript}` : `Voice note skipped: ${outcome.reason}.`]),
+  );
   return 0;
 }
 

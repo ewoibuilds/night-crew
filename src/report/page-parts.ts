@@ -15,6 +15,14 @@ export interface DashboardOptions {
   readonly markdownFile: string;
   /** The hash of the newest log line when the page was written. */
   readonly lastHash?: string;
+  /** The night's voice note, only when its file exists beside the page. */
+  readonly voice?: VoiceOnPage;
+}
+
+/** The voice note's file name beside the page, and its transcript lines, already masked. */
+export interface VoiceOnPage {
+  readonly wav: string;
+  readonly lines: readonly string[];
 }
 
 /** A chart's drawing width in SVG units. At its 720 px minimum, a 16-unit label is 12 px. */

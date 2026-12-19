@@ -1,3 +1,4 @@
+import { existsSync, readFileSync } from "node:fs";
 import { basename, dirname } from "node:path";
 import { isAllowedLink, type LinkSettings } from "../domain/links.js";
 import { hashLine, type LogLine } from "../runlog/chain.js";
@@ -7,6 +8,7 @@ import { writeFileAtomic } from "../util/atomic-file.js";
 import { safePath } from "../util/safe-path.js";
 import { buildComic } from "./comic.js";
 import { buildDashboard } from "./dashboard.js";
+import type { VoiceOnPage } from "./page-parts.js";
 import {
   CONTINUED_RUN,
   duration,
@@ -508,16 +510,35 @@ export function writeMorningReport({ runsFolder, runId, mask, timeZone, links, w
   return markdown;
 }
 
-/** Writes the night page. Its events and facts are read again when not given. */
+/**
+ * Writes the night page. When the voice note of the run exists beside it, the page plays it and shows its transcript.
+ * Its events and facts are read again when not given.
+ */
 export function writeNightPage(
   { runsFolder, runId, mask, timeZone, links }: ReportTarget,
   events: readonly LogLine[] = readEvents(runsFolder, runId),
   facts: ReportFacts = reportFacts(events, timeZone, { runId, ...(links === undefined ? {} : { links }) }),
 ): void {
-  const { markdown, html } = reportFiles(events, runId);
+  const { markdown, html, wav, transcript } = reportFiles(events, runId);
   const hash = lastLogHash(runsFolder);
-  const page = buildDashboard(facts, { timeZone, links: links ?? {}, mask, markdownFile: markdown, ...(hash === undefined ? {} : { lastHash: hash }) });
+  const voice = voiceOf(runsFolder, wav, transcript);
+  const page = buildDashboard(facts, {
+    timeZone,
+    links: links ?? {},
+    mask,
+    markdownFile: markdown,
+    ...(hash === undefined ? {} : { lastHash: hash }),
+    ...(voice === undefined ? {} : { voice }),
+  });
   writeFileAtomic(safePath(runsFolder, html), mask(page));
+}
+
+/** The voice note beside the page, by its file name, with its transcript lines when the transcript is there too. */
+function voiceOf(runsFolder: string, wav: string, transcript: string): VoiceOnPage | undefined {
+  if (!existsSync(safePath(runsFolder, wav))) return undefined;
+  const text = safePath(runsFolder, transcript);
+  const lines = existsSync(text) ? readFileSync(text, "utf8").split("\n").filter((line) => line.trim() !== "") : [];
+  return { wav: basename(wav), lines };
 }
 
 const warnOnStderr = (note: string): void => {

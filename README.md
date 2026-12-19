@@ -155,6 +155,19 @@ run has its own two files, `runs/<date>/morning-report-<run id>.md` and `runs/<d
 the date being the UTC date the run started, so two runs on one date no longer overwrite each other.
 `node dist/src/main.js report --run <run id>` writes both again from the log.
 
+Each night also gets a comic strip and a short voice note. The strip, `runs/<date>/comic-<run id>.svg`, has 4 to 6
+panels in time order (the start, the first merge, the worst moment if there was one, a long pacing wait, the end with
+the totals), chosen by fixed rules from the report's facts. Every time, number and name comes from the log and every
+other word is a fixed phrase, picked by the run id, so one night is always drawn the same. It is plain shapes and
+escaped text, with no script and no link, shown inline under the headline of the night page and of `runs/index.html`,
+with a text version below it. The voice note, `runs/<date>/morning-report-<run id>.wav` with its transcript
+`morning-report-<run id>-voice.txt`, is 5 to 8 short lines read by the agents in different flite voices: the
+headline, the sign-offs and the needs-you line, at most 900 characters, reduced to letters, digits and plain
+punctuation. ffmpeg (`/usr/bin/ffmpeg`, or `NIGHTCREW_FFMPEG`) is run without a shell, through `nice`, with a
+60-second limit per call and only `PATH` and `LANG` set. The note is best effort: when ffmpeg or its flite filter is
+missing, or a call fails, the log gets one `report.voice` line with the result `skipped` and the reason, and the report
+and the stop go on. The night page plays the note and links to it; the Slack report names it.
+
 The report opens with one plain sentence about the night: what was fixed and merged, how many jobs were parked and
 whether anything needs you. When Decide this morning holds a serious flag, the sentence never says nothing needs you: it
 names the flag as one thing to check, or counts them. A night with nothing merged says so first and gives the main reason; a night with a

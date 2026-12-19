@@ -51,9 +51,9 @@ const REPORT_CUTS: Partial<Readonly<Record<ReportSectionId, CutRule>>> = {
  * The report at a stop, from the report's facts, never from its Markdown. Only a `window_closed` stop is the Morning
  * Report; any other is a stop report named by its reason. Critical when the night had a critical item, a warning when
  * jobs were parked, info when jobs were held for a person, else ok. The headline is the fact line, Needs you comes right
- * after At a glance and is never cut, and the last part names the dashboard file.
+ * after At a glance and is never cut, and the last part names the dashboard file, and the voice note when one was made.
  */
-export function reportContent(facts: ReportFacts, reason: string, file: string): SlackContent {
+export function reportContent(facts: ReportFacts, reason: string, file: string, voiceNote?: string): SlackContent {
   const known = Object.hasOwn(STOP_EXIT_CODES, reason);
   const title = reason === "window_closed" ? "Morning Report" : known ? `Stop report: ${reason}` : "Stop report";
   const dashboard = `The dashboard of this night: runs/${file.replace(/\.md$/u, ".html")}`;
@@ -68,7 +68,7 @@ export function reportContent(facts: ReportFacts, reason: string, file: string):
         return { type: "lines" as const, heading, lines, ...(cut === undefined ? {} : { cut }) };
       }),
       // A part of its own with no cut rule, so a cut never takes it.
-      { type: "lines", lines: [dashboard] },
+      { type: "lines", lines: [dashboard, ...(voiceNote === undefined ? [] : [`The voice note of this night: runs/${voiceNote}`])] },
     ],
     cutNote: `Cut to fit Slack: the full report is in runs/${file}.`,
   };

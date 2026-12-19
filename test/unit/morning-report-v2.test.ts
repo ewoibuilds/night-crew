@@ -159,7 +159,7 @@ test("the dashboard escapes every value with one function and carries the CSP li
   };
   const html = dashboard(hostile);
   assert.ok(html.includes(DASHBOARD_CSP));
-  assert.ok(html.includes(`content="default-src 'none'; style-src 'unsafe-inline'; img-src data:"`));
+  assert.ok(html.includes(`content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; media-src 'self'"`));
   assert.ok(html.includes("&lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt; &amp; &#39;y&#39;"));
   assert.ok(!/<script/iu.test(html), "no script");
   assert.ok(!html.includes("javascript:"), "no javascript: link");

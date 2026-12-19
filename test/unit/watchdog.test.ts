@@ -49,12 +49,13 @@ function setUp(t: TestContext) {
   const beat = (process: Omit<Beat, "time" | "monoMs"> = CREW): void =>
     writeFileAtomic(files.heartbeat, `${JSON.stringify({ ...process, time: clock.now().toISOString(), monoMs: clock.monoMs() })}\n`);
   /** A crew that wrote a few lines and then went silent, without closing its log. */
-  const crewLog = (last?: { event: string; result: string }): void => {
+  const crewLog = (last?: { event: string; result: string }, after: readonly { event: string; result: string }[] = []): void => {
     const log = new RunLog(files.runsFolder, createMask([]), clock);
     const line = (event: string, result: string) => ({ time: clock.now().toISOString(), monoMs: clock.monoMs(), runId: "night-1", agent: "supervisor" as const, event, result });
     log.append(line("crew.start", "new run"));
     log.append(line("round.start", "round 1"));
     if (last !== undefined) log.append(line(last.event, last.result));
+    for (const { event, result } of after) log.append(line(event, result));
     log.flush();
   };
   const watch = (mode: WatchdogMode = "timer") => runWatchdog(options, mode);
@@ -237,6 +238,20 @@ for (const reason of ["fatal", "crash_loop", "circuit_open"]) {
     assert.equal(readEvents(files.runsFolder).at(-1)?.event, "crew.stop");
   });
 }
+
+test("--down passes over the Reporter's lines after the crew's own stop", async (t) => {
+  const { files, clock, beat, crewLog, watch, incidents, journal } = setUp(t);
+  crewLog({ event: "crew.stop", result: "fatal" }, [
+    { event: "report.warning", result: "the crew dashboard runs/index.html was not written" },
+    { event: "report.voice", result: "skipped" },
+  ]);
+  beat();
+  clock.advance(STALE_MS);
+  const outcome = await watch("down");
+  assert.deepEqual([outcome.action, outcome.exitCode], ["closed_by_crew", 0]);
+  assert.deepEqual([incidents(), journal], [[], []]);
+  assert.equal(readEvents(files.runsFolder).some(({ event }) => event === "crew.down"), false);
+});
 
 test("a reboot continues only a night that a crash, a kill or a failed preflight interrupted", (t) => {
   const file = join(tempFolder(t, "night-open"), "crew.sqlite");

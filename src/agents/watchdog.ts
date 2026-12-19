@@ -89,9 +89,12 @@ function readSpell(file: string): SilentSpell | undefined {
 
 const saveSpell = (file: string, spell: SilentSpell): void => writeFileAtomic(file, `${JSON.stringify(spell)}\n`);
 
-/** Says whether the crew closed the night itself with a stop that writes its own report. */
+/**
+ * Says whether the crew closed the night itself with a stop that writes its own report. The Reporter's own lines after
+ * the stop (`report.warning`, `report.voice`) are not the crew's work, so they are passed over.
+ */
 function closedByCrew(runsFolder: string): string | undefined {
-  const last = readEvents(runsFolder).at(-1);
+  const last = readEvents(runsFolder).findLast(({ event }) => !event.startsWith("report."));
   return last?.event === "crew.stop" && CLOSED_BY_CREW.has(last.result) ? last.result : undefined;
 }
 

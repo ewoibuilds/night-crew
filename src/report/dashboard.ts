@@ -1,5 +1,5 @@
 import { comicFigure } from "./comic.js";
-import { chip, pageShell, tableCard, type Level } from "./html.js";
+import { chip, escapeHtml, pageShell, tableCard, type Level } from "./html.js";
 import { localDate, localTime } from "./local-time.js";
 import type { ReportFacts } from "./morning-report.js";
 import { NOT_RECORDED, type TimelinePoint } from "./night-story.js";
@@ -34,6 +34,18 @@ class Page extends NightPanels {
   private comic(): string {
     const { timeZone, mask } = this.options;
     return comicFigure(this.facts, { ...(timeZone === undefined ? {} : { timeZone }), mask });
+  }
+
+  /** The voice note, when its file is beside the page: a player, a plain link, and the transcript under them. */
+  private voice(): string {
+    const { voice } = this.options;
+    if (voice === undefined) return "";
+    const file = escapeHtml(voice.wav);
+    const transcript = voice.lines.length === 0 ? "" : `<ul>${voice.lines.map((line) => `<li>${this.v(line)}</li>`).join("")}</ul>`;
+    return this.section(
+      "The voice note",
+      `<audio controls preload="none" src="${file}">This browser plays no audio here.</audio><p><a href="${file}" rel="noopener noreferrer" download>Download the voice note</a></p>${transcript}`,
+    );
   }
 
 
@@ -196,6 +208,7 @@ class Page extends NightPanels {
     const hash = this.options.lastHash === undefined ? NOT_RECORDED : this.v(this.options.lastHash);
     const body = [
       this.header(),
+      this.voice(),
       this.decide(),
       this.tiles(),
       this.needs(),

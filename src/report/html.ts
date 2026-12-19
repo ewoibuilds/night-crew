@@ -1,9 +1,10 @@
 /**
  * What the night page and the crew dashboard share: the one escape, the CSP line, the stylesheet, status chips and the
- * page shell. No script, no request: inline styles only, images only as data.
+ * page shell. No script, no request: inline styles only, images only as data, media only from the page's own folder (the
+ * night's voice note).
  */
 
-export const DASHBOARD_CSP = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:">`;
+export const DASHBOARD_CSP = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; media-src 'self'">`;
 
 /** The one escape for every value that goes into a page, in text or in an attribute. */
 export const escapeHtml = (value: unknown): string =>
@@ -105,6 +106,7 @@ summary{cursor:pointer;color:var(--muted);font-size:13px}
 figure.strip{margin:24px 0 0}
 .comic{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:8px}.comic.n4{grid-template-columns:repeat(4,minmax(0,1fr))}.comic.n5{grid-template-columns:repeat(5,minmax(0,1fr))}
 .comic svg text{fill:#1f1f1f}
+audio{width:100%;max-width:480px;margin:4px 0}
 @media (max-width:720px){.comic,.comic.n5{grid-template-columns:repeat(3,minmax(0,1fr))}.comic.n4{grid-template-columns:repeat(2,minmax(0,1fr))}}
 footer{margin-top:64px;padding-top:20px;border-top:1px solid var(--line);color:var(--muted);font-size:13px}
 @media (max-width:600px){main{padding:28px 16px 56px}h1{font-size:28px}.headline{font-size:17px}.tile .value{font-size:22px}.big .value{font-size:36px}.card{padding:16px}}
