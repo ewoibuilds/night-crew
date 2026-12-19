@@ -267,6 +267,12 @@ async function finish({ services, log, start, notifier }: OpenedCrew, { reason, 
   store.close();
 }
 
+/**
+ * After an operator stop is asked (a signal or the kill switch), the processes the crew started may die of the same
+ * signal and fail their step. Such an error belongs to the stop. A `FatalError` is still fatal.
+ */
+const isPartOfStop = (asked: StopRequest, error: unknown): boolean => asked.reason === "operator_stop" && !(error instanceof FatalError);
+
 async function runOpened(options: CrewOptions, opened: OpenedCrew, self: HostProcess): Promise<StopReason> {
   const { services } = opened;
   const endWatches = startWatches(opened, self);
@@ -276,7 +282,12 @@ async function runOpened(options: CrewOptions, opened: OpenedCrew, self: HostPro
       request = await work(opened, options.preflight ?? (() => machineProblems(options.folders.state)));
     } catch (error) {
       const asked = services.stop.request;
-      if (services.stop.cancel.aborted && asked !== undefined) {
+      if (asked !== undefined && (services.stop.cancel.aborted || isPartOfStop(asked, error))) {
+        if (!services.stop.cancel.aborted) {
+          // A child the same Ctrl+C killed fails its step. That is the stop, not a bug: no incident file is written.
+          const note = services.mask((error instanceof Error ? error.message : String(error)).split("\n", 1)[0] ?? "");
+          services.journal.write({ agent: "supervisor", event: "stop.error_after_stop", result: "an error after the stop request is part of the stop", data: { note } });
+        }
         request = asked;
       } else if (error instanceof CredentialError) {
         // An explained stop, not a bug: the owner has to fix a setting. No incident file is written.
