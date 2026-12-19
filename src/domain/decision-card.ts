@@ -5,6 +5,7 @@ import { mergeSwitchWords } from "../process/hold-merges.js";
 import { plain } from "../report/plain.js";
 import type { Mask } from "../runlog/mask.js";
 import { limitText } from "../util/limit-text.js";
+import { ISSUE, issueUrl, PROJECT, RULE, rulePageUrl, SHA } from "./links.js";
 
 /** The decision card is the pull request body. GitHub shows it whole; it stays well under its limit. */
 export const MAX_CARD_CHARS = 3_000;
@@ -14,18 +15,9 @@ const MAX_CHECK_ROWS = 12;
 
 export const NOT_RECORDED = "not recorded";
 
-const RULE = /^[A-Za-z0-9:_-]{1,40}$/;
-const ISSUE = /^[A-Za-z0-9_:-]{1,60}$/;
 const FILE = /^[A-Za-z0-9._/-]{1,200}$/;
 const KEY = /^[A-Za-z0-9._-]{1,200}$/;
-const SHA = /^[0-9a-f]{7,64}$/;
 const NAME = /^[A-Za-z0-9._-]{1,40}$/;
-/** A rule with a page on rules.sonarsource.com: its language and its RSPEC number. */
-const RULE_PAGE = /^([a-z]+):S([0-9]+)$/;
-const PROJECT = /^[A-Za-z0-9_.:-]{1,100}$/;
-
-const SONARCLOUD_ISSUES = "https://sonarcloud.io/project/issues";
-const RULES_SITE = "https://rules.sonarsource.com";
 
 /** The facts the crew recorded for one attempt. A fact it could not find is undefined, and its row says so. */
 export interface CardFacts {
@@ -183,12 +175,10 @@ function foundLines(facts: CardFacts, mask: Mask): string[] {
     const text = where.join(", ");
     lines.push(`- ${text.charAt(0).toUpperCase()}${text.slice(1)}.`);
   }
-  if (issue !== undefined && project !== undefined) {
-    const url = `${SONARCLOUD_ISSUES}?id=${encodeURIComponent(project)}&open=${encodeURIComponent(issue)}`;
-    lines.push(`- [Issue ${plain(issue)} on SonarQube Cloud](${url})`);
-  }
-  const page = rule === undefined ? null : RULE_PAGE.exec(rule);
-  if (page !== null) lines.push(`- [What the rule asks for](${RULES_SITE}/${page[1] ?? ""}/RSPEC-${page[2] ?? ""}/)`);
+  const url = issueUrl(project, issue);
+  if (url !== undefined) lines.push(`- [Issue ${plain(issue)} on SonarQube Cloud](${url})`);
+  const page = rulePageUrl(rule);
+  if (page !== undefined) lines.push(`- [What the rule asks for](${page})`);
   return lines.length > 0 ? lines : ["- The issue's rule, file and line are left out: none of them fits its pattern."];
 }
 

@@ -110,6 +110,16 @@ export class TokensAndValue {
     return `$${(usdMicros / 1_000_000).toFixed(2)} at API prices${part}`;
   }
 
+  /** The estimate per merged fix, or why there is none. A partial estimate says over how many runs it is. */
+  costPerMergedFix(): string {
+    const { usdMicros, runs, runsWithUsd } = totalOf(this.spent);
+    const merged = this.merged();
+    if (merged === 0) return "no fix merged";
+    if (runsWithUsd === 0) return "not recorded";
+    const part = runsWithUsd < runs ? ` for ${runsWithUsd} of ${runs} runs` : "";
+    return `$${(usdMicros / 1_000_000 / merged).toFixed(2)} at API prices${part}`;
+  }
+
   private named(event: string): LogLine[] {
     return this.events.filter((line) => line.event === event);
   }
