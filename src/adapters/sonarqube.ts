@@ -2,7 +2,7 @@ import type { GateReading } from "../domain/gate.js";
 import type { Mask } from "../runlog/mask.js";
 import type { Clock } from "../util/clock.js";
 import { arrayOf, HttpClient, isCount, isObject, isString, type Query } from "./http.js";
-import type { AnalysedIssues, FoundIssue, GateTarget, IssueSource, QualityGate } from "./types.js";
+import type { AnalysedIssues, FoundIssue, GateTarget, IssueSource, NewIssue, QualityGate } from "./types.js";
 
 export interface SonarSettings {
   /** NIGHTCREW_SONAR_URL, a scheme and a host. */
@@ -151,25 +151,30 @@ export class SonarQube implements IssueSource, QualityGate {
     const commit = await this.revision();
     if (commit === undefined) throw this.http.noAnswer("main has no analysis with a commit");
     const found: FoundIssue[] = [];
-    const keys = new Set<string>();
     let skipped = 0;
-    let total: number | undefined;
-    for (let page = 1; total === undefined || (page - 1) * PAGE_SIZE < total; page += 1) {
-      const answer = await this.issuePage({ componentKeys: this.project, resolved: false, ps: PAGE_SIZE, p: page });
-      if (answer.total > MAX_ISSUES) throw this.http.noAnswer(`main has ${answer.total} open issues, and only ${MAX_ISSUES} can be read`);
-      if (total !== undefined && answer.total !== total) throw this.http.noAnswer("the number of open issues changed while they were read");
-      total = answer.total;
-      if (answer.issues.length === 0 && keys.size + skipped < total) throw this.http.noAnswer(`page ${page} of the open issues is empty`);
-      for (const issue of answer.issues) {
-        if (keys.has(issue.key)) throw this.http.noAnswer(`the issue ${issue.key} came twice`);
-        keys.add(issue.key);
-        if (issue.line === undefined) skipped += 1;
-        else found.push(this.toFound(issue, issue.line));
-      }
+    for (const issue of await this.everyOpenIssue({ componentKeys: this.project }, "main")) {
+      if (issue.line === undefined) skipped += 1;
+      else found.push(this.toFound(issue, issue.line));
     }
-    if (keys.size !== total) throw this.http.noAnswer(`${keys.size} open issues were read, and SonarQube counts ${total}`);
     if ((await this.revision()) !== commit) throw this.http.noAnswer("a new analysis of main landed while the issues were read");
     return { commit, issues: found, skipped };
+  }
+
+  /**
+   * The open issues new on a crew branch in one file. A crew branch is a short branch, so the search lists only the
+   * issues new on it. An issue of another file, or with a status the crew does not know, is no answer.
+   */
+  async newIssues(branch: string, file: string): Promise<readonly NewIssue[]> {
+    const component = `${this.project}:${file}`;
+    const found: NewIssue[] = [];
+    for (const issue of await this.everyOpenIssue({ componentKeys: component, branch }, `${file} on ${branch}`)) {
+      if (issue.component !== component) throw this.http.noAnswer(`the issue ${issue.key} is not in ${file}`);
+      if (CLOSED_STATUSES.has(issue.issueStatus)) continue;
+      if (!OPEN_STATUSES.has(issue.issueStatus)) throw this.http.noAnswer(`the issue ${issue.key} has the unknown status ${issue.issueStatus}`);
+      const line = issue.line === undefined ? {} : { line: issue.line };
+      found.push({ rule: this.http.mask(issue.rule), ...line, message: this.http.mask(issue.message) });
+    }
+    return found;
   }
 
   async isOpen(issueKey: string): Promise<boolean> {
@@ -262,6 +267,30 @@ export class SonarQube implements IssueSource, QualityGate {
     const listed = answer?.branches.filter(({ name }) => name === branch) ?? [];
     if (listed.length > 1) throw this.http.noAnswer(`SonarQube lists the branch ${branch} twice`);
     return listed[0]?.commit?.sha;
+  }
+
+  /**
+   * Every unresolved issue the search finds, read page by page. A count that changes between pages, an empty page, an
+   * issue that comes twice or a list SonarQube cannot give whole is no answer.
+   */
+  private async everyOpenIssue(query: Query, where: string): Promise<SonarIssue[]> {
+    const all: SonarIssue[] = [];
+    const keys = new Set<string>();
+    let total: number | undefined;
+    for (let page = 1; total === undefined || (page - 1) * PAGE_SIZE < total; page += 1) {
+      const answer = await this.issuePage({ ...query, resolved: false, ps: PAGE_SIZE, p: page });
+      if (answer.total > MAX_ISSUES) throw this.http.noAnswer(`${where} has ${answer.total} open issues, and only ${MAX_ISSUES} can be read`);
+      if (total !== undefined && answer.total !== total) throw this.http.noAnswer("the number of open issues changed while they were read");
+      total = answer.total;
+      if (answer.issues.length === 0 && keys.size < total) throw this.http.noAnswer(`page ${page} of the open issues is empty`);
+      for (const issue of answer.issues) {
+        if (keys.has(issue.key)) throw this.http.noAnswer(`the issue ${issue.key} came twice`);
+        keys.add(issue.key);
+        all.push(issue);
+      }
+    }
+    if (keys.size !== total) throw this.http.noAnswer(`${keys.size} open issues were read, and SonarQube counts ${total}`);
+    return all;
   }
 
   private async issuePage(query: Query): Promise<{ readonly total: number; readonly issues: readonly SonarIssue[] }> {

@@ -66,6 +66,11 @@ export function fakeAdapters(world: FakeWorld, options: FakeOptions = {}): CrewA
         return gates[gateKey({ sha: mainSha })] ?? { sha: mainSha, status: "OK", complete: true, problems: [] };
       },
       countOpenIssues: async () => world.state.issues.length,
+      // A crew branch is a short branch: only the issues new on it are listed.
+      newIssues: async (branch, file) => {
+        world.count("new_issues", `${branch} ${file}`);
+        return (world.state.branchIssues?.[branch] ?? []).filter((issue) => issue.file === file).map(({ rule, line, message }) => ({ rule, line, message }));
+      },
     },
     builder: {
       fix: async (context, brief) => {

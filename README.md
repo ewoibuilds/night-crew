@@ -181,8 +181,9 @@ which candidate was used.
 a GitHub Actions workflow to the fork that analyses pushes to `master` and to `nightcrew/**`, and pull requests. It uses
 secretless analysis through GitHub OIDC, so no analysis token is stored anywhere, not in Actions secrets either. The
 `analyse` step only waits for the analysis of that commit on that branch. A reading counts only when the branch's newest
-analysis is of exactly that commit. `gateTimeoutMs` (15 minutes) now includes the time the workflow waits in the queue
-and runs.
+analysis is of exactly that commit. A gate that is OK is not enough: the fix must also leave no new SonarQube issue in
+its file on that branch, or the attempt fails with one finding per new issue. `gateTimeoutMs` (15 minutes) now includes
+the time the workflow waits in the queue and runs.
 
 **GitHub token.** `NIGHTCREW_GITHUB_TOKEN` is a classic token with the `repo` scope only, because fine-grained tokens do
 not work for an outside collaborator. `repo` reaches every repository the account can reach, so give the account write

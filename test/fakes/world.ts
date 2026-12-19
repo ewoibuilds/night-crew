@@ -27,6 +27,19 @@ export interface Script {
   readonly updateGate?: readonly string[];
   /** Somebody else's change lands on main right after the pull request opens, so its branch is stale. */
   readonly mainMovesWhenOpened?: boolean;
+  /**
+   * How many new issues of the job's rule each analysed attempt leaves in its file, in order. None when not named.
+   * They sit on the line the issue was on, as when a fix raises the same rule again.
+   */
+  readonly newIssues?: readonly number[];
+}
+
+/** An open issue new on a crew branch, as the fork's CI analysis found it. */
+export interface BranchIssue {
+  readonly rule: string;
+  readonly file: string;
+  readonly line: number;
+  readonly message: string;
 }
 
 export interface FakePullRequest extends PullRequest {
@@ -72,6 +85,8 @@ export interface WorldState {
   readonly mainGates?: readonly string[];
   /** The fork's CI never analyses main after a merge, so its gate never comes. */
   readonly mainGateMissing?: boolean;
+  /** The open issues new on each analysed crew branch. */
+  readonly branchIssues?: Readonly<Record<string, readonly BranchIssue[]>>;
 }
 
 /**
@@ -184,7 +199,14 @@ export class FakeWorld {
     const number = new Set(this.calls("analyse").map(({ subject }) => subject).filter((subject) => subject.startsWith(`${issue} `))).size;
     const status = answer(this.script(issue).gate, number);
     const problems = status === "OK" ? [] : ["SonarQube: a new issue appeared"];
-    this.change(({ gates }) => ({ gates: { ...gates, [gateKey({ sha, branch })]: { sha, status, complete: true, problems } } }));
+    const found = this.state.issues.find(({ issueKey }) => issueKey === issue);
+    const count = answer(this.script(issue).newIssues ?? [0], number);
+    const added: BranchIssue[] =
+      found === undefined ? [] : Array.from({ length: count }, () => ({ rule: found.rule, file: found.file, line: found.line, message: found.message }));
+    this.change(({ gates, branchIssues }) => ({
+      gates: { ...gates, [gateKey({ sha, branch })]: { sha, status, complete: true, problems } },
+      branchIssues: { ...branchIssues, [branch]: added },
+    }));
   }
 
   /** An update of a branch with main is analysed by the fork's CI, as a push is. */

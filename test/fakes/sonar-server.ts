@@ -30,6 +30,8 @@ export interface FakeSonarState {
   analyses: Record<string, string[]>;
   /** The gate of each branch's newest analysis. The empty name is main. */
   gates: Record<string, FakeGate>;
+  /** The open issues new on each short branch. A search on a branch lists only these, never main's. */
+  branchIssues: Record<string, FakeSonarIssue[]>;
 }
 
 export const sonarIssue = (number: number, extra: Partial<FakeSonarIssue> = {}): FakeSonarIssue => ({
@@ -50,7 +52,7 @@ export type Interceptor = (request: Recorded, params: URLSearchParams, respond: 
 
 /** SonarQube Cloud's read API on 127.0.0.1, with the field names read from the live API. */
 export class FakeSonar {
-  readonly state: FakeSonarState = { issues: [], analyses: { "": ["main-1"] }, gates: { "": { status: "OK", conditions: [] } } };
+  readonly state: FakeSonarState = { issues: [], analyses: { "": ["main-1"] }, gates: { "": { status: "OK", conditions: [] } }, branchIssues: {} };
   intercept: Interceptor = () => false;
 
   private constructor(readonly http: FakeHttp) {}
@@ -72,7 +74,7 @@ export class FakeSonar {
     if (this.intercept(request, params, respond)) return;
     if (request.headers.authorization !== `Bearer ${TEST_TOKEN}`) return respond(401, { errors: [{ msg: "Not authorized" }] });
     const branch = params.get("branch") ?? "";
-    if (url.pathname === "/api/issues/search") return respond(200, this.issues(params));
+    if (url.pathname === "/api/issues/search") return respond(200, this.issues(params, branch));
     if (url.pathname === "/api/project_analyses/search") {
       if (branch !== "" && branch !== SONAR_MAIN) return respond(400, { errors: [{ msg: `Branch '${branch}' is not of type LONG` }] });
       const analyses = this.state.analyses[""];
@@ -107,9 +109,13 @@ export class FakeSonar {
     return [entry(SONAR_MAIN, ""), ...others.map((key) => entry(key, key))];
   }
 
-  private issues(params: URLSearchParams): unknown {
+  /** `componentKeys` is the project, or one file as `project:path`. A branch other than main lists its new issues only. */
+  private issues(params: URLSearchParams, branch: string): unknown {
     const key = params.get("issues");
-    const matching = key === null ? this.state.issues.filter(({ component }) => component.startsWith(`${params.get("componentKeys")}:`)) : this.state.issues.filter((issue) => issue.key === key);
+    const components = params.get("componentKeys");
+    const pool = branch === "" || branch === SONAR_MAIN ? this.state.issues : (this.state.branchIssues[branch] ?? []);
+    const inComponent = ({ component }: FakeSonarIssue): boolean => component === components || component.startsWith(`${components}:`);
+    const matching = key === null ? pool.filter(inComponent) : pool.filter((issue) => issue.key === key);
     const size = Number(params.get("ps") ?? 100);
     const page = Number(params.get("p") ?? 1);
     const total = matching.length;
