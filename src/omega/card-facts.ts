@@ -61,6 +61,8 @@ function storeFacts(run: JobRun): Omit<CardFacts, "guards" | "checks" | "gate"> 
     rule: job.rule,
     file: job.file,
     jobFile: job.file,
+    line: job.line,
+    ...(services.sonarProject === undefined ? {} : { sonarProject: services.sonarProject }),
     jobKey: job.key,
     headSha,
     behaviour: job.behaviour,
@@ -89,7 +91,16 @@ function logFacts(run: JobRun): Pick<CardFacts, "guards" | "checks" | "gate"> {
     const checks = checksOf(verify);
     const gate = gateOf(steps.get("gate"));
     return {
-      ...(verify === undefined ? {} : { guards: { diffLines: numberOf(verify["diff_lines"]) } }),
+      ...(verify === undefined
+        ? {}
+        : {
+            guards: {
+              diffLines: numberOf(verify["diff_lines"]),
+              files: numberOf(verify["diff_files"]),
+              added: numberOf(verify["added_lines"]),
+              removed: numberOf(verify["removed_lines"]),
+            },
+          }),
       ...(checks === undefined ? {} : { checks }),
       ...(gate === undefined ? {} : { gate }),
     };
@@ -110,6 +121,7 @@ export function decisionCard(run: JobRun): string {
     rule: job.rule,
     file: job.file,
     jobFile: job.file,
+    line: job.line,
     jobKey: job.key,
     headSha: job.candidateSha ?? "",
     behaviour: job.behaviour,

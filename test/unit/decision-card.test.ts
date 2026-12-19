@@ -24,7 +24,9 @@ test("a card with every floor passed has every row in the order the crew checked
   t.diagnostic(`Sample decision card:\n${body}`);
   const lines = body.split("\n");
   assert.equal(lines[0], "Fixes SonarQube issue AZ-1 (python:S1481) in `library/module_1.py`.");
-  assert.deepEqual(lines.slice(2, 4), ["| Floor | Result | Detail |", "|---|---|---|"]);
+  const table = lines.indexOf("| Floor | Result | Detail |");
+  assert.deepEqual(lines.slice(table, table + 2), ["| Floor | Result | Detail |", "|---|---|---|"]);
+  assert.ok(table > lines.indexOf("**How it was checked**"), "the summary comes before the table");
   assert.deepEqual(rowsOf(body), [
     "| Guards | passed | one file changed, 2 lines, no suppression |",
     "| Check ruff | passed | 0.4 s |",
@@ -40,9 +42,70 @@ test("a card with every floor passed has every row in the order the crew checked
     "| Merge switch | merges allowed | state/HOLD_MERGES absent |",
   ]);
   assert.ok(lines.includes(AUTOMERGE_CLOSING));
-  assert.equal(lines.at(-1), `Attempt 1 of 2. Job key: \`${CARD_FACTS.jobKey}\``);
+  assert.deepEqual(lines.slice(-3), ["**Crew details**", "", `Attempt 1 of 2. Job key: \`${CARD_FACTS.jobKey}\``]);
   assert.ok([...body].length < MAX_CARD_CHARS);
   for (const row of rowsOf(body)) assert.equal(row.split(" | ").length, 3, `three cells in ${row}`);
+});
+
+/** The lines of the summary, from its first heading to the table. */
+const summaryOf = (body: string): string[] => {
+  const lines = body.split("\n");
+  return lines.slice(lines.indexOf("**What SonarQube found**"), lines.indexOf("| Floor | Result | Detail |") - 1);
+};
+
+const ISSUE_LINK = "- [Issue AZ-1 on SonarQube Cloud](https://sonarcloud.io/project/issues?id=ewoibuilds_arrow&open=AZ-1)";
+const RULE_LINK = "- [What the rule asks for](https://rules.sonarsource.com/python/RSPEC-1481/)";
+
+test("before the table, a plain summary says what SonarQube found, what changed and how it was checked", () => {
+  assert.deepEqual(summaryOf(card()), [
+    "**What SonarQube found**",
+    "",
+    "- Rule `python:S1481`, file `library/module_1.py`, line 12.",
+    ISSUE_LINK,
+    RULE_LINK,
+    "",
+    "**What changed**",
+    "",
+    "The tested diff: 1 file, 1 line added, 1 line removed. The full change is in the Files tab.",
+    "",
+    "**How it was checked**",
+    "",
+    "Each floor the crew checked is a row in the table below, in the order it checked them.",
+  ]);
+  const bigger = summaryOf(card({ guards: { diffLines: 9, files: 2, added: 5, removed: 4 } }));
+  assert.ok(bigger.includes("The tested diff: 2 files, 5 lines added, 4 lines removed. The full change is in the Files tab."));
+  const { guards: _guards, ...bare } = CARD_FACTS;
+  assert.ok(summaryOf(pullRequestBody(bare, createMask())).includes("The size of the tested diff was not recorded. The full change is in the Files tab."));
+  const fileLevel = summaryOf(card({ line: 0 }));
+  assert.ok(fileLevel.includes("- Rule `python:S1481`, file `library/module_1.py`."), "a line that is not a line number is left out");
+});
+
+test("an issue key, rule or project key that fails its pattern is left out of the summary, never printed raw", () => {
+  const issue = summaryOf(card({ issueKey: "AZ-1 [x](https://example.invalid)" }));
+  assert.ok(!issue.some((line) => line.includes("sonarcloud.io")), "no issue link");
+  assert.ok(!issue.join("\n").includes("example.invalid"));
+  assert.ok(issue.includes(RULE_LINK));
+
+  const rule = summaryOf(card({ rule: "python:S1481 <!channel>" }));
+  assert.ok(!rule.join("\n").includes("<!channel>"));
+  assert.ok(!rule.some((line) => line.includes("rules.sonarsource.com")), "no rule link");
+  assert.ok(rule.includes("- File `library/module_1.py`, line 12."), "the rule is left out of the line");
+  assert.ok(rule.includes(ISSUE_LINK));
+  const noPage = summaryOf(card({ rule: "external_ruff:E501" }));
+  assert.ok(noPage.includes("- Rule `external_ruff:E501`, file `library/module_1.py`, line 12."));
+  assert.ok(!noPage.some((line) => line.includes("rules.sonarsource.com")), "a rule without an RSPEC number has no page");
+
+  for (const sonarProject of ["arrow&open=x", "arrow project", "p".repeat(101)]) {
+    const project = summaryOf(card({ sonarProject }));
+    assert.ok(!project.some((line) => line.includes("sonarcloud.io")), sonarProject);
+    assert.ok(!project.join("\n").includes(sonarProject), sonarProject);
+  }
+  const { sonarProject: _project, ...unset } = CARD_FACTS;
+  assert.ok(!summaryOf(pullRequestBody(unset, createMask())).some((line) => line.includes("sonarcloud.io")), "no project key, no link");
+
+  const none = summaryOf(card({ issueKey: "bad key", rule: "bad rule", file: "../x.py", jobFile: "../x.py", line: 1.5 }));
+  assert.ok(none.includes("- The issue's rule, file and line are left out: none of them fits its pattern."));
+  assert.ok(!none.join("\n").includes("x.py") && !none.join("\n").includes("bad rule"));
 });
 
 test("the closing line holds for a person by policy or by the switch, and the switch row says which", () => {

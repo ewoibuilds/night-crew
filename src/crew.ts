@@ -57,6 +57,8 @@ export interface CrewOptions {
   readonly lock?: string;
   /** The autonomy table. Only tests pass their own; production always uses `AUTONOMY`. */
   readonly autonomy?: AutonomyTable;
+  /** The SonarQube project key, NIGHTCREW_SONAR_PROJECT. The decision card links the issue only when it is given. */
+  readonly sonarProject?: string;
 }
 
 export const stateFiles = (folder: string) => ({
@@ -161,7 +163,8 @@ function openCrew(options: CrewOptions, self: HostProcess, mask: Mask, stop: Sto
       journal.write({ agent: "supervisor", event: "mailbox.locked", result: `waited ${waitedMs} ms` }),
     );
     const dryRun = options.dryRun === true;
-    const services = { runId, startId: start.id, folders, store, journal, mailbox, adapters, limits, mask, stop, processes, hooks, dryRun, autonomy };
+    const project = options.sonarProject === undefined ? {} : { sonarProject: options.sonarProject };
+    const services = { runId, startId: start.id, folders, store, journal, mailbox, adapters, limits, mask, stop, processes, hooks, dryRun, autonomy, ...project };
     return { services, log, start, last, inCrashLoop, notifier };
   } catch (error) {
     store.close();

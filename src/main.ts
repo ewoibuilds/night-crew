@@ -130,6 +130,7 @@ async function run(): Promise<number> {
     preflight,
     dryRun,
     lock: stateFiles(STATE_FOLDER).lock,
+    sonarProject: setting("NIGHTCREW_SONAR_PROJECT"),
     // A dry run sends nothing to Slack, so the team never reads one as a night.
     ...(dryRun ? {} : { slack: { webhooks } }),
   });

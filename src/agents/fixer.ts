@@ -2,7 +2,7 @@ import { judgeRun, type RunJudgement, type TirionResult } from "../adapters/tiri
 import { asksText } from "../adapters/tirion-stream.js";
 import type { Finding } from "../domain/findings.js";
 import type { WorktreeState } from "../adapters/types.js";
-import { pullRequestTitle } from "../domain/job-key.js";
+import { fixCommitMessage } from "../domain/job-key.js";
 import { failedAttempt, parked, passed, skipped, type StepResult } from "../domain/step-result.js";
 import { FatalError } from "../domain/stop-reasons.js";
 import type { JobRun } from "../omega/job-run.js";
@@ -87,7 +87,7 @@ export async function fix(run: JobRun): Promise<StepResult> {
   if (files.length === 0) {
     return failedAttempt(attempt.id, "the Fixer changed nothing", [{ source: "guards", text: "nothing was changed" }], { data, spend });
   }
-  const candidateSha = await worktrees.commit(attempt.worktree, pullRequestTitle(job.rule, job.key));
+  const candidateSha = await worktrees.commit(attempt.worktree, fixCommitMessage(job.rule, job.file, job.key));
   const state = await worktrees.inspect(attempt.worktree);
   if (state?.headSha !== candidateSha) throw new Error("The worktree does not show the commit that was just made.");
   return passed(`attempt ${attempt.number} made a candidate`, {
