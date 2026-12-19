@@ -1,3 +1,4 @@
+import { comicFigure } from "./comic.js";
 import { chip, pageShell, tableCard, type Level } from "./html.js";
 import { localDate, localTime } from "./local-time.js";
 import type { ReportFacts } from "./morning-report.js";
@@ -18,16 +19,23 @@ class Page extends NightPanels {
   private header(): string {
     const { window, runId } = this.facts;
     if (window === undefined) {
-      return `<header><h1>Night Crew, a night with no times in its log</h1><p class="sub">Run <code>${this.v(runId)}</code></p><p class="headline">${this.v(this.facts.headline)}</p></header>`;
+      return `<header><h1>Night Crew, a night with no times in its log</h1><p class="sub">Run <code>${this.v(runId)}</code></p><p class="headline">${this.v(this.facts.headline)}</p>${this.comic()}</header>`;
     }
     const zone = localTime(window.start, this.options.timeZone).split(" ").slice(1).join(" ");
     const span = `${this.v(this.time(window.start))} to ${this.v(this.time(window.end))}`;
     return [
       `<header><h1>Night Crew, night of ${this.v(localDate(window.start, this.options.timeZone))}</h1>`,
       `<p class="sub">Run <code>${this.v(runId)}</code>, ${span}, times in ${this.v(zone)}</p>`,
-      `<p class="headline">${this.v(this.facts.headline)}</p></header>`,
+      `<p class="headline">${this.v(this.facts.headline)}</p>${this.comic()}</header>`,
     ].join("");
   }
+
+  /** The comic strip of the night, inline: the page's CSP allows images only as data. */
+  private comic(): string {
+    const { timeZone, mask } = this.options;
+    return comicFigure(this.facts, { ...(timeZone === undefined ? {} : { timeZone }), mask });
+  }
+
 
   private tile(label: string, value: string, note = ""): string {
     return `<div class="tile"><div class="label">${label}</div><div class="value">${value}</div>${note === "" ? "" : `<div class="note">${note}</div>`}</div>`;

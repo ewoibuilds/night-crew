@@ -5,6 +5,7 @@ import { listLogFiles, readCompleteLines, readEvents } from "../runlog/log-files
 import type { Mask } from "../runlog/mask.js";
 import { writeFileAtomic } from "../util/atomic-file.js";
 import { safePath } from "../util/safe-path.js";
+import { buildComic } from "./comic.js";
 import { buildDashboard } from "./dashboard.js";
 import {
   CONTINUED_RUN,
@@ -56,14 +57,31 @@ const ALIVE = "crew.alive";
 
 const RUN_FILE_ID = /^[A-Za-z0-9._-]{1,100}$/u;
 
+/** The files of one run's report, below the runs folder. */
+export interface ReportFileNames {
+  readonly markdown: string;
+  readonly html: string;
+  /** The comic strip, `<date>/comic-<run id>.svg`. */
+  readonly comic: string;
+  /** The voice note and its transcript, written best effort. */
+  readonly wav: string;
+  readonly transcript: string;
+}
+
 /**
- * The report files of a run: `<date>/morning-report-<run id>.md` and `.html`, the date being the UTC date on which the
- * run started. Two runs that start on one date each keep their own files.
+ * The report files of a run: `<date>/morning-report-<run id>.md`, `.html` and the files beside them, the date being the
+ * UTC date on which the run started. Two runs that start on one date each keep their own files.
  */
-export function reportFiles(events: readonly LogLine[], runId: string): { readonly markdown: string; readonly html: string } {
+export function reportFiles(events: readonly LogLine[], runId: string): ReportFileNames {
   const date = (events[0]?.time ?? new Date().toISOString()).slice(0, 10);
   const id = RUN_FILE_ID.test(runId) && runId !== "." && runId !== ".." ? runId : runId.replace(/[^A-Za-z0-9._-]/gu, "_").slice(0, 100) || "unknown";
-  return { markdown: `${date}/morning-report-${id}.md`, html: `${date}/morning-report-${id}.html` };
+  return {
+    markdown: `${date}/morning-report-${id}.md`,
+    html: `${date}/morning-report-${id}.html`,
+    comic: `${date}/comic-${id}.svg`,
+    wav: `${date}/morning-report-${id}.wav`,
+    transcript: `${date}/morning-report-${id}-voice.txt`,
+  };
 }
 
 /** The dashboard's name for a Markdown report's name. */
@@ -219,6 +237,7 @@ class Report {
       costPerFix: tokens.costPerMergedFix(),
       spend: tokens.spend(),
       charts: this.charts(),
+      moments: this.moments(),
       glance: [
         { label: "SonarQube open before", value: open("before") },
         { label: "SonarQube open after", value: open("after") },
@@ -246,6 +265,28 @@ class Report {
       ],
       urgent: urgent.length,
     };
+  }
+
+  /** The Reviewer's refusals and the restarts, with their times, for the comic strip. */
+  private moments(): NightMoments {
+    const refusals = this.story
+      .named("step.done")
+      .filter(({ data, result }) => data?.["step"] === "review" && result.startsWith("review: failed"))
+      .map(({ time, job_id: job }) => {
+        const file = this.story.named("job.state").findLast(({ job_id: id, data }) => id === job && data?.["file"] !== undefined)?.data?.["file"];
+        return { time, ...(file === undefined ? {} : { file: oneLine(file) }) };
+      });
+    const text = (value: unknown): string | undefined => (typeof value === "string" && !Number.isNaN(Date.parse(value)) ? value : undefined);
+    const restarts = this.story.restarts().map(({ time, stoppedAt, crashed, resumed }) => {
+      const stopped = text(stoppedAt);
+      return {
+        startedAt: time,
+        crashed,
+        ...(stopped === undefined ? {} : { stoppedAt: stopped }),
+        ...(resumed === undefined ? {} : { resumedAt: resumed.time, step: oneLine(resumed.number), of: oneLine(resumed.of) }),
+      };
+    });
+    return { refusals, restarts };
   }
 
   private health(): string[] {
@@ -369,6 +410,19 @@ export interface ReportList {
   readonly items: readonly ReportItem[];
 }
 
+/** Moments of the night with their UTC times, for the comic strip. Values are on one line, unescaped. */
+export interface NightMoments {
+  readonly refusals: readonly { readonly time: string; readonly file?: string }[];
+  readonly restarts: readonly {
+    readonly startedAt: string;
+    readonly crashed: boolean;
+    readonly stoppedAt?: string;
+    readonly resumedAt?: string;
+    readonly step?: string;
+    readonly of?: string;
+  }[];
+}
+
 /** The figures and lines of a report, read from the log only. Part of no Markdown text. Values are on one line, unescaped. */
 export interface ReportFacts {
   readonly runId: string;
@@ -405,6 +459,8 @@ export interface ReportFacts {
   readonly spend: SpendFacts;
   /** Lanes, outcomes, the rule scorecard, suggestions and the flags of the decision panel. */
   readonly charts: NightCharts;
+  /** Refusals and restarts with their times. Left out by a report made by hand, such as a preview. */
+  readonly moments?: NightMoments;
   /** Critical items that lead the Needs-you list. */
   readonly urgent?: number;
   /** Label and value. More figures can be added here without changing the message. */
@@ -430,18 +486,17 @@ function lastLogHash(runsFolder: string): string | undefined {
 }
 
 /**
- * Uses nothing but the log. The folder is the UTC date on which the run started. Writes the Markdown report and the
- * HTML dashboard beside it, both masked and written atomically. Returns the Markdown report's path below the runs folder.
+ * Uses nothing but the log. The folder is the UTC date on which the run started. Writes the Markdown report, the comic
+ * strip and the HTML dashboard beside it, all masked and written atomically. Returns the Markdown report's path below the runs folder.
  */
 export function writeMorningReport({ runsFolder, runId, mask, timeZone, links, warn }: ReportTarget): string {
   const events = readEvents(runsFolder, runId);
-  const { markdown, html } = reportFiles(events, runId);
+  const { markdown, comic } = reportFiles(events, runId);
   const options: ReportOptions = { runId, ...(links === undefined ? {} : { links }) };
   writeFileAtomic(safePath(runsFolder, markdown), mask(buildReport(events, timeZone, options)));
   const facts = reportFacts(events, timeZone, options);
-  const hash = lastLogHash(runsFolder);
-  const page = buildDashboard(facts, { timeZone, links: links ?? {}, mask, markdownFile: markdown, ...(hash === undefined ? {} : { lastHash: hash }) });
-  writeFileAtomic(safePath(runsFolder, html), mask(page));
+  writeFileAtomic(safePath(runsFolder, comic), mask(buildComic(facts, { ...(timeZone === undefined ? {} : { timeZone }), mask })));
+  writeNightPage({ runsFolder, runId, mask, ...(timeZone === undefined ? {} : { timeZone }), ...(links === undefined ? {} : { links }) }, events, facts);
   // Best effort: the crew dashboard is derived, so a failure is a warning and the night's report stands.
   const top = DRY_RUN_COPY.test(basename(runsFolder)) ? dirname(runsFolder) : runsFolder;
   try {
@@ -451,6 +506,18 @@ export function writeMorningReport({ runsFolder, runId, mask, timeZone, links, w
     (warn ?? warnOnStderr)(`the crew dashboard runs/index.html was not written: ${mask(why).split("\n", 1)[0] ?? ""}`);
   }
   return markdown;
+}
+
+/** Writes the night page. Its events and facts are read again when not given. */
+export function writeNightPage(
+  { runsFolder, runId, mask, timeZone, links }: ReportTarget,
+  events: readonly LogLine[] = readEvents(runsFolder, runId),
+  facts: ReportFacts = reportFacts(events, timeZone, { runId, ...(links === undefined ? {} : { links }) }),
+): void {
+  const { markdown, html } = reportFiles(events, runId);
+  const hash = lastLogHash(runsFolder);
+  const page = buildDashboard(facts, { timeZone, links: links ?? {}, mask, markdownFile: markdown, ...(hash === undefined ? {} : { lastHash: hash }) });
+  writeFileAtomic(safePath(runsFolder, html), mask(page));
 }
 
 const warnOnStderr = (note: string): void => {

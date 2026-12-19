@@ -6,6 +6,7 @@ import type { Mask } from "../runlog/mask.js";
 import { verifyLog } from "../runlog/verify.js";
 import { writeFileAtomic } from "../util/atomic-file.js";
 import { safePath } from "../util/safe-path.js";
+import { comicFigure } from "./comic.js";
 import { chip, escapeHtml, numbersTable, pageShell, shortId, tableCard, type Level } from "./html.js";
 import { localDate, localDay, localDayKey, localStart, localTime, zoneLabel } from "./local-time.js";
 import { reportFacts, reportFiles, type ReportFacts } from "./morning-report.js";
@@ -194,7 +195,11 @@ class CrewPage extends NightPanels {
       latest === undefined
         ? "No run has a log that verifies yet."
         : `Latest night: ${this.v(latest.first === undefined ? NOT_RECORDED : localDate(latest.first, this.options.timeZone))}, run <code>${this.v(latest.runId)}</code>`;
-    const headline = latest?.facts === undefined ? "" : `<p class="headline">${this.v(latest.facts.headline)}</p>`;
+    const { timeZone, mask } = this.options;
+    const headline =
+      latest?.facts === undefined
+        ? ""
+        : `<p class="headline">${this.v(latest.facts.headline)}</p>${comicFigure(latest.facts, { ...(timeZone === undefined ? {} : { timeZone }), mask })}`;
     return `<header><h1>Night Crew</h1><p class="sub">${sub}</p>${headline}</header>`;
   }
 

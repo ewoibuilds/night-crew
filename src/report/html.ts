@@ -102,6 +102,10 @@ summary{cursor:pointer;color:var(--muted);font-size:13px}
 .card h3{margin:0 0 12px}
 .day{margin-top:40px}
 .day h3{display:flex;gap:10px;align-items:baseline;flex-wrap:wrap;margin:0 0 6px}
+figure.strip{margin:24px 0 0}
+.comic{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:8px}.comic.n4{grid-template-columns:repeat(4,minmax(0,1fr))}.comic.n5{grid-template-columns:repeat(5,minmax(0,1fr))}
+.comic svg text{fill:#1f1f1f}
+@media (max-width:720px){.comic,.comic.n5{grid-template-columns:repeat(3,minmax(0,1fr))}.comic.n4{grid-template-columns:repeat(2,minmax(0,1fr))}}
 footer{margin-top:64px;padding-top:20px;border-top:1px solid var(--line);color:var(--muted);font-size:13px}
 @media (max-width:600px){main{padding:28px 16px 56px}h1{font-size:28px}.headline{font-size:17px}.tile .value{font-size:22px}.big .value{font-size:36px}.card{padding:16px}}
 @media print{:root{color-scheme:light;--bg:#ffffff;--fg:#191919;--muted:#555555;--line:#d9d9d9;--grid:#eeeeee;--card:#ffffff;--soft:#f6f6f6;--link:#191919;
