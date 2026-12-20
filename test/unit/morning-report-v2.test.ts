@@ -49,7 +49,7 @@ test("the headline of a good night says what was done and that nothing needs you
   assert.equal(facts.tone, "clean");
   assert.equal(
     facts.headline,
-    "Quiet night, nobody woken: while you slept the crew fixed 1 SonarQube issue and merged 1 pull request; 0 jobs were parked and nothing needs you urgently.",
+    "Quiet night, nobody woken: while you slept the crew fixed 1 SonarQube issue and merged 1 pull request, no job was parked and nothing needs you urgently.",
   );
   assert.deepEqual(facts.needsYou, { empty: true, items: [{ text: "Nothing needs you. Go get coffee." }] });
   assert.deepEqual(facts.wentWell.items.map(({ text }) => text), [
@@ -338,7 +338,11 @@ test("the headline says fixed only when SonarQube agrees, else merged with what 
   ];
   // The real night: five merges, 164 open before and 160 after.
   const real = reportFacts(night(164, 160, 5), "UTC");
-  assert.ok(real.headline.includes("the crew merged 5 fixes; SonarQube shows 4 fewer open issues;"), real.headline);
+  assert.equal(
+    real.headline,
+    "Quiet night, nobody woken: while you slept the crew merged 5 fixes, and SonarQube shows 4 fewer open issues, no job was parked and nothing needs you urgently.",
+  );
+  assert.ok(!real.headline.includes(";"), "the headline is one sentence with no semicolon");
   assert.ok(!real.headline.includes("fixed 5"), real.headline);
   assert.ok(!buildReport(night(164, 160, 5), "UTC").includes("fixed 5"));
   const end = comicPanels(real, { timeZone: "UTC" }).at(-1);
@@ -347,7 +351,8 @@ test("the headline says fixed only when SonarQube agrees, else merged with what 
   assert.ok(agreed.headline.includes("the crew fixed 5 SonarQube issues and merged 5 pull requests"), agreed.headline);
   assert.ok((comicPanels(agreed, { timeZone: "UTC" }).at(-1)?.words ?? "").includes("5 fixed, 5 merged, 0 parked"));
   const unread = reportFacts(night(164, undefined, 2), "UTC");
-  assert.ok(unread.headline.includes("the crew merged 2 fixes; the after count was not read;"), unread.headline);
+  assert.ok(unread.headline.includes("the crew merged 2 fixes, and the after count was not read, no job was parked and"), unread.headline);
+  assert.ok(!unread.headline.includes(";"), unread.headline);
   assert.equal(unread.glance.find(({ label }) => label === "Fixes merged")?.value, "2");
 });
 

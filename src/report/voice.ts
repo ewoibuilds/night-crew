@@ -84,6 +84,8 @@ export function speakable(text: string): string {
       const words = ruleWords(rule);
       return words === rule ? ` rule ${rule.slice(rule.indexOf(":") + 1)} ` : ` ${words} `;
     })
+    // A semicolon is read as a comma, so the clause break it marks is never lost.
+    .replace(/\s*;[\s;]*/gu, ", ")
     .replace(NOT_SPOKEN, " ")
     .replace(/\s+/gu, " ")
     .replace(/ ([.,:])/gu, "$1")
@@ -98,12 +100,14 @@ const capital = (text: string): string => (text === "" ? text : `${text[0]?.toUp
 
 /**
  * A headline as it is read out: whole when it is at most 160 characters spoken, else its first clause, which ends at
- * the first semicolon or, with none, at the first comma. A first clause that is still too long is cut at a word.
+ * the first semicolon or, with none, at the first comma after the opening words ("Quiet night, nobody woken: "). A
+ * first clause that is still too long is cut at a word.
  */
 export function spokenHeadline(headline: string): string {
   const whole = speakable(headline);
   if (whole.length <= MAX_HEADLINE_CHARS) return whole;
-  const at = [";", ","].map((mark) => headline.indexOf(mark)).find((index) => index > 0);
+  const opening = headline.indexOf(": ");
+  const at = [headline.indexOf(";"), headline.indexOf(",", opening < 0 ? 0 : opening)].find((index) => index > 0);
   const clause = speakable(at === undefined ? headline : headline.slice(0, at));
   if (clause.length <= MAX_HEADLINE_CHARS) return `${clause.replace(/[ .,:'-]+$/u, "")}.`;
   const cut = clause.slice(0, MAX_HEADLINE_CHARS);

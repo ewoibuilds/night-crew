@@ -101,18 +101,29 @@ test("the closing line says what the flags and the headline say: nothing, one se
 });
 
 test("a headline over 160 characters is read as its first clause, and the transcript keeps it whole", () => {
-  const short = "Quiet night, nobody woken: while you slept the crew fixed 1 SonarQube issue and merged 1 pull request; 0 jobs were parked.";
+  const short = "Quiet night, nobody woken: while you slept the crew fixed 1 SonarQube issue and merged 1 pull request, no job was parked.";
   assert.equal(spokenHeadline(short), speakable(short), "a short headline is read whole");
   const facts = streakNight();
   assert.ok(facts.headline.length > MAX_HEADLINE_CHARS && !facts.headline.includes(";"), facts.headline);
   assert.equal(spokenHeadline(facts.headline), "Rough night: the crew fixed 3 SonarQube issues and merged 3 pull requests.");
-  const long = `Critical first: ${"a very long account of the night ".repeat(3)}at 00:30 UTC; the crew also fixed 1 SonarQube issue and merged 1 pull request, 0 jobs were parked, and 1 thing needs you.`;
+  const long = `Critical first: ${"a very long account of the night ".repeat(3)}at 00:30 UTC; the crew also fixed 1 SonarQube issue and merged 1 pull request, no job was parked, and 1 thing needs you.`;
   assert.equal(spokenHeadline(long), `Critical first: ${"a very long account of the night ".repeat(3)}at 00:30 UTC.`);
   const script = voiceScript(facts);
   assert.equal(script[1]?.text, "Rough night: the crew fixed 3 SonarQube issues and merged 3 pull requests.");
   assert.equal(script[1]?.full, facts.headline);
   assert.ok(transcriptOf(script).split("\n").includes(`Reporter: ${facts.headline}`), "the transcript has the full headline");
   assert.equal(voiceScript(reportFacts(cleanNight(), "UTC"))[1]?.full, undefined, "a headline read whole is not repeated");
+});
+
+test("a semicolon is read as a comma, so a clause break is never lost", () => {
+  const headline = "Quiet night, nobody woken: while you slept the crew merged 5 fixes; SonarQube shows 4 fewer open issues; 0 jobs were parked and nothing needs you urgently.";
+  const spoken = "Quiet night, nobody woken: while you slept the crew merged 5 fixes, SonarQube shows 4 fewer open issues, 0 jobs were parked and nothing needs you urgently.";
+  assert.equal(speakable(headline), spoken);
+  assert.equal(speakable("one ; two;;three;"), "one, two, three,");
+  const facts: ReportFacts = { ...reportFacts(cleanNight(), "UTC"), headline };
+  assert.equal(voiceScript(facts)[1]?.text, spoken);
+  const long = `Quiet night, nobody woken: while you slept the crew ${"worked hard ".repeat(6)}and merged 5 fixes, and SonarQube shows 4 fewer open issues, no job was parked and nothing needs you urgently.`;
+  assert.equal(spokenHeadline(long), `Quiet night, nobody woken: while you slept the crew ${"worked hard ".repeat(6)}and merged 5 fixes.`, "a long headline with no semicolon is cut after its opening words");
 });
 
 test("each agent keeps one voice, kal, slt, rms and awb in turn", () => {

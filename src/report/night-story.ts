@@ -1043,7 +1043,7 @@ export class NightStory {
     const calm = toCheck.length === 0 ? "nothing needs you urgently" : check;
     const needs = urgent === 0 ? calm : `${plural(urgent, "thing")} ${urgent === 1 ? "needs" : "need"} you`;
     const work = workWords(fixed, prs, this.openCount("before"), this.openCount("after"));
-    const parkedWords = `${plural(parked, "job")} ${parked === 1 ? "was" : "were"} parked`;
+    const parkedWords = parked === 0 ? "no job was parked" : `${plural(parked, "job")} ${parked === 1 ? "was" : "were"} parked`;
     const tone = this.tone();
     if (tone === "critical") {
       // A critical job or a critical line leads; an outage or a held main has its own item, so it leads only alone.
@@ -1082,7 +1082,7 @@ export class NightStory {
       const streak = this.signInStreakWords();
       return `Rough night: the crew ${work}, ${parkedWords}${model}${streak === undefined ? "" : `, ${streak}`}, and ${needs}.`;
     }
-    return `${urgent === 0 ? "Quiet night, nobody woken" : "Quiet night"}: while you slept the crew ${work}; ${parkedWords} and ${needs}.`;
+    return `${urgent === 0 ? "Quiet night, nobody woken" : "Quiet night"}: while you slept the crew ${work}, ${parkedWords} and ${needs}.`;
   }
 }
 
@@ -1110,11 +1110,12 @@ export function sonarShows(before: number | undefined, after: number | undefined
 
 /**
  * What the crew did, from the merge count and the SonarQube reads: "fixed 2 SonarQube issues and merged 2 pull requests"
- * only when SonarQube agrees, else "merged 5 fixes; SonarQube shows 4 fewer open issues".
+ * only when SonarQube agrees, else "merged 5 fixes, and SonarQube shows 4 fewer open issues". It has no semicolon, so a
+ * headline that holds it never has two in one sentence.
  */
 export function workWords(merged: number, prs: number, before: number | undefined, after: number | undefined): string {
   if (sonarAgrees(merged, before, after)) return `fixed ${plural(merged, "SonarQube issue")} and merged ${plural(prs, "pull request")}`;
-  return `merged ${plural(merged, "fix", "fixes")}; ${sonarShows(before, after)}`;
+  return `merged ${plural(merged, "fix", "fixes")}, and ${sonarShows(before, after)}`;
 }
 
 /** How a `step.done` line ended, from its result `<step>: <result>`, such as `failed` or `skipped`. */

@@ -221,7 +221,7 @@ test("three same-reason failures in a row: a serious flag, a rough tone and a he
   assert.equal(facts.tone, "rough");
   assert.equal(
     facts.headline,
-    "Rough night: the crew merged 3 fixes; the after count was not read, 0 jobs were parked, 3 candidates in a row ended with exit code 1, and one thing to check: candidates failed in a row with the same exit code.",
+    "Rough night: the crew merged 3 fixes, and the after count was not read, no job was parked, 3 candidates in a row ended with exit code 1, and one thing to check: candidates failed in a row with the same exit code.",
   );
   assert.ok(!facts.headline.includes("nothing needs you"), "the headline agrees with the serious flag");
   assert.ok(buildReport(night.lines, "UTC", { links: LINKS }).includes(facts.headline), "the Markdown report leads with the same headline");
