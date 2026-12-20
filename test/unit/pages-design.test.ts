@@ -324,8 +324,60 @@ test("a brand file that is missing or holds anything but plain shapes is left ou
     writeFileSync(join(folder, "two.svg"), "<p>x</p><svg></svg>");
     assert.equal(brandFile("ok.svg", folder), '<svg xmlns="http://www.w3.org/2000/svg"><rect width="1" height="1"/></svg>');
     for (const name of ["script.svg", "link.svg", "handler.svg", "two.svg", "missing.svg"]) assert.equal(brandFile(name, folder), "", name);
+    // The opening tag and the closing tag, checked as plain text.
+    const kept: Record<string, string> = {
+      "spaced.svg": "  <svg viewBox=\"0 0 1 1\"><rect/></svg>\n",
+      "newline.svg": "<svg\nviewBox=\"0 0 1 1\"></svg>",
+      "bare.svg": "<svg></svg>",
+    };
+    const dropped: Record<string, string> = {
+      "other-tag.svg": "<svgx></svgx>",
+      "self-closed.svg": "<svg/>",
+      "unclosed.svg": "<svg><rect/>",
+      "trailing.svg": "<svg></svg><p>x</p>",
+      "leading.svg": "x<svg></svg>",
+      "empty.svg": "",
+      "short.svg": "<svg</svg>",
+    };
+    for (const [name, text] of Object.entries({ ...kept, ...dropped })) writeFileSync(join(folder, name), text);
+    for (const [name, text] of Object.entries(kept)) assert.equal(brandFile(name, folder), text.trim(), name);
+    for (const name of Object.keys(dropped)) assert.equal(brandFile(name, folder), "", name);
   } finally {
     rmSync(folder, { recursive: true, force: true });
+  }
+});
+
+test("the owner's five brand files all pass the plain-shape check as they are", () => {
+  for (const name of ["favicon.svg", "horizontal-dark.svg", "horizontal-light.svg", "mark-dark.svg", "mark-light.svg"]) {
+    const text = brandAsGiven(name);
+    assert.ok(text.length > 0, name);
+    assert.equal(brandFile(name), text, name);
+  }
+});
+
+test("no figure on a tile, in the hero or in a big number is cut off: each value wraps instead of clipping to one line", () => {
+  const rules = [...PAGE_CSS.matchAll(/([^{}]+)\{([^{}]*)\}/gu)].filter(([, selectors = ""]) => /\.value\b/u.test(selectors));
+  assert.ok(rules.length >= 3, "the tile, hero and big values are styled");
+  for (const [, selectors = "", body = ""] of rules) {
+    assert.ok(!/text-overflow|line-clamp|white-space:\s*(?:nowrap|pre)\b|overflow(?:-x)?:\s*(?:hidden|clip)/u.test(body), `${selectors.trim()} clips its value: ${body}`);
+  }
+  assert.ok(!/text-overflow:\s*ellipsis/u.test(PAGE_CSS), "no ellipsis anywhere on the pages");
+  assert.match(PAGE_CSS, /\.tile \.value\{[^}]*overflow-wrap:anywhere/u, "a long tile value wraps");
+  const tileValues = (html: string): string[] => [...html.matchAll(/<div class="tile"><div class="label">[^<]*<\/div><div class="value">([^<]*)<\/div>/gu)].map(([, value = ""]) => value);
+  const night = tileValues(nightPage(roughNight()));
+  assert.ok(night.some((value) => /^\d+(?:\.\d+)? h working$/u.test(value)), `the time on jobs in full: ${night.join(" | ")}`);
+  assert.ok(tileValues(crewPage()).length > 0, "the crew page has tiles too");
+});
+
+test("the kicker's lime square sits on the kicker's first line when the kicker wraps", () => {
+  for (const heading of [".hero h1", ".group>h2"]) {
+    const at = PAGE_CSS.indexOf(`\n${heading}{`);
+    const body = PAGE_CSS.slice(at, PAGE_CSS.indexOf("}", at));
+    assert.match(body, /display:flex;align-items:flex-start/u, `${heading} keeps the square at the top`);
+    const font = /font:\d+ (\d+)px\/([\d.]+)/u.exec(body);
+    const firstLine = Number(font?.[1]) * Number(font?.[2]);
+    const offset = Number(new RegExp(`${heading.replace(".", "\\.")}::before\\{margin-top:(\\d+)px\\}`, "u").exec(PAGE_CSS)?.[1]);
+    assert.ok(Math.abs(offset + 4 - firstLine / 2) <= 1, `${heading}: the 8 px square ${offset} px down, centred on a ${firstLine} px first line`);
   }
 });
 

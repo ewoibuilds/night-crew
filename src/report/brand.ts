@@ -10,8 +10,7 @@ import { fileURLToPath } from "node:url";
 /** `assets/brand/` of the checkout: this module runs from `dist/src/report/`. */
 export const BRAND_FOLDER = fileURLToPath(new URL("../../../assets/brand/", import.meta.url));
 
-/** One whole `<svg>` element and nothing that runs, links or loads. */
-const PLAIN_SVG = /^<svg\b[^]*<\/svg>$/u;
+/** Nothing that runs, links or loads. */
 const ACTIVE = /<script|<foreignObject|<style|\bon[a-z]+\s*=|href|url\(|@import/iu;
 
 /** A brand file's markup, trimmed, or "" when it cannot be read or is not a plain SVG. */
@@ -22,7 +21,16 @@ export function brandFile(name: string, folder: string = BRAND_FOLDER): string {
   } catch {
     return "";
   }
-  return PLAIN_SVG.test(text) && !ACTIVE.test(text) ? text : "";
+  return isWholeSvg(text) && !ACTIVE.test(text) ? text : "";
+}
+
+/** Trimmed text that opens with an `<svg` tag (then a space or `>`) and closes with `</svg>`: one whole element. */
+function isWholeSvg(text: string): boolean {
+  const open = "<svg";
+  const close = "</svg>";
+  if (!text.startsWith(open) || !text.endsWith(close) || text.length < open.length + 1 + close.length) return false;
+  const next = text.charAt(open.length);
+  return next === ">" || next.trim() === "";
 }
 
 /** The horizontal logo for a dark background, at the top left of every page. */
