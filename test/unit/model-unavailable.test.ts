@@ -146,6 +146,60 @@ test("a failed run without a failed event, or one that did make model requests, 
   assert.equal(judgeRun(await builder.fix(stub.context(), "brief"), { crewStopped: false }).action, "count_attempt", "a token count");
 });
 
+test("Tirion's words for a reached usage limit or a lapsed sign-in make a run model_unavailable even after model steps, never a spent attempt or fatal", () => {
+  const failed = (failedMessage: string, extra: Partial<TirionResult> = {}): TirionResult => ({
+    exitCode: 1,
+    classification: "failure",
+    sessionId: "s",
+    tokens: 9_700,
+    modelSteps: 3,
+    finalText: "",
+    failedMessage,
+    ...extra,
+  });
+  const cases: readonly [string, RegExp][] = [
+    ["The request to the provider failed: quota exhausted; resets in 2h 10m (03:40)", /usage limit is reached/u],
+    ["The provider's reply stopped early: the stated reset 01:00 has passed", /usage limit is reached/u],
+    ["claude-plan is out of quota", /usage limit is reached/u],
+    ["Claude Code isn't signed in. Run claude auth login", /sign-in lapsed/u],
+    ["Claude Code is signed in with an API key, not a Claude plan", /sign-in lapsed/u],
+  ];
+  for (const [text, words] of cases) {
+    const judged = judgeRun(failed(text), { crewStopped: false });
+    assert.equal(judged.action, "model_unavailable", text);
+    assert.match(judged.reason, words);
+    assert.doesNotMatch(judged.reason, /claude auth|API key|resets in/u, "the reason is the crew's own words");
+  }
+  assert.equal(judgeRun(failed("quota exhausted; resets in 1h", { exitCode: 75, classification: "connection_lost" }), { crewStopped: false }).action, "model_unavailable");
+  // Not Tirion's documented words: an ordinary failure, as before.
+  assert.equal(judgeRun(failed("the tests failed with exit 1"), { crewStopped: false }).action, "count_attempt");
+  // A wrong command stays fatal, and a crew stop stays a crew stop.
+  assert.equal(judgeRun(failed("quota exhausted; resets in 1h", { exitCode: 2 }), { crewStopped: false }).action, "fatal");
+  assert.equal(judgeRun(failed("quota exhausted; resets in 1h", { exitCode: 143 }), { crewStopped: true }).action, "crew_stopped");
+});
+
+test("a Fixer run stopped by the plan's usage limit sends the job back to PLANNED with no attempt spent, and the night waits for the model", async (t) => {
+  const night = TestNight.with(t, { 1: {} });
+  const real = night.adapters.builder;
+  let limited = true;
+  night.adapters = {
+    ...night.adapters,
+    builder: {
+      fix: async (context, brief) => {
+        if (!limited) return real.fix(context, brief);
+        limited = false;
+        return { exitCode: 1, classification: "failure", sessionId: "s", tokens: 4_000, modelSteps: 2, finalText: "", failedMessage: "quota exhausted; resets in 40m (02:10)" };
+      },
+    },
+  };
+  assert.equal(await night.run(), "window_closed");
+  assert.deepEqual(night.jobs().map(({ state }) => state), ["MERGED"]);
+  assert.equal(states(night)[5], "PLANNED", "back to PLANNED, not a failed attempt");
+  const attempts = night.withStore((store) => store.attempts.ofJob(store.jobs.all()[0]?.key ?? "").map(({ number, status }) => [number, status]));
+  assert.deepEqual(attempts, [[1, "discarded"], [2, "running"]], "the limited run is discarded, not spent");
+  assert.ok(night.events("model.wait").length >= 1, "the night waited for the model");
+});
+
 test("the Reviewer reports model_unavailable with its own cause, and Tirion's text only in the failed message", async (t) => {
   const stub = stubTirion(t);
   const reviewer = new TirionReviewer({ host: stub.host, resultFolder: stub.resultFolder, worktrees: { diff: async () => ({ files: ["a.py"], patch: "+x" }) } });
@@ -378,7 +432,7 @@ test("with the model out at start, any other preflight problem still stops the s
   const critical = slack.received().filter(({ route }) => route === "critical");
   assert.equal(critical.length, 1, JSON.stringify(critical));
   const body = JSON.stringify(critical[0]?.body);
-  assert.match(critical[0]?.body.text ?? "", /Night Crew stopped: preflight_failed: 2 preflight problems/u);
+  assert.match(critical[0]?.body.text ?? "", /Ewoibuilds Night Crew stopped: preflight_failed: 2 preflight problems/u);
   assert.ok(body.includes("The night did not start: the preflight failed."), body);
   assert.ok(body.includes("clone: the clone has changes of its own: [masked]") && body.includes("reboot: a reboot is pending"), body);
   assert.ok(!body.includes(secret), "masked");

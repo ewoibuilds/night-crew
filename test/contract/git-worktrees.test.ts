@@ -3,9 +3,9 @@ import { execFileSync } from "node:child_process";
 import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
-import { CredentialError } from "../../src/adapters/ask.js";
+import { CredentialError, NoAnswerError } from "../../src/adapters/ask.js";
 import { GitWorktrees, MAIN_REF } from "../../src/adapters/git-worktrees.js";
-import { WorktreeTamperedError } from "../../src/adapters/types.js";
+import { GitError, WorktreeTamperedError } from "../../src/adapters/types.js";
 import { checkDiff } from "../../src/domain/guards.js";
 import { createMask } from "../../src/runlog/mask.js";
 import { sha256 } from "../../src/util/hash.js";
@@ -250,4 +250,25 @@ test("a fetch the fork refuses is a credential error", async (t) => {
   const { fake, root, worktrees } = await setUp(t, { token: "not-the-token-the-fake-knows" });
   const next = await newOnMain(fake, "next");
   await assert.rejects(worktrees.create(join(root, "worktrees", "attempt-1"), next), CredentialError);
+});
+
+test("a fetch that reaches no server is a GitHub no-answer, so the outage path waits for it", async (t) => {
+  const { clone } = await setUp(t);
+  const offline = new GitWorktrees({
+    git: GIT,
+    clone,
+    remote: { repo: REPO, gitOrigin: "http://127.0.0.1:1", allowPlainHttp: true },
+    token: TEST_TOKEN,
+    mainBranch: MAIN,
+    mask: createMask([TEST_TOKEN]),
+  });
+  await assert.rejects(offline.fetchMain(), (error: unknown) => error instanceof NoAnswerError && error.outage === "GitHub");
+});
+
+test("a fetch that a stale lock file stops is a GitError that names git's first line, never a no-answer", async (t) => {
+  const { fake, clone, worktrees } = await setUp(t);
+  await newOnMain(fake, "next");
+  mkdirSync(join(clone, ".git", "refs", "nightcrew"), { recursive: true });
+  writeFileSync(join(clone, ".git", "refs", "nightcrew", "main.lock"), "");
+  await assert.rejects(worktrees.fetchMain(), (error: unknown) => error instanceof GitError && /main\.lock/u.test(error.firstLine));
 });

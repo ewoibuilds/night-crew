@@ -13,6 +13,24 @@ export class WorktreeTamperedError extends Error {
   }
 }
 
+/**
+ * A git command failed for a reason that is neither a refused token nor the network, such as a stale `.lock` file that a
+ * killed git left. Waiting cannot fix it, so a job step that meets it parks its job as `git_failed`; the night goes on.
+ * `firstLine` is the first line of git's own message, masked and cut.
+ */
+export class GitError extends Error {
+  override readonly name = "GitError";
+
+  constructor(
+    readonly command: string,
+    readonly exitCode: number,
+    readonly firstLine: string,
+    detail: string,
+  ) {
+    super(`${command} ended with exit code ${exitCode}: ${detail}`);
+  }
+}
+
 export interface AttemptCommand {
   readonly command: string;
   readonly args: readonly string[];
@@ -77,6 +95,8 @@ export interface QualityGate {
    * while it was read. Undefined when main has no analysis.
    */
   mainGate(): Promise<GateReading | undefined>;
+  /** One cheap read with no side effect and no retry, to learn whether SonarQube answers. Without it, it counts as answering. */
+  ping?(): Promise<void>;
   /** For the before and after numbers in the Morning Report. */
   countOpenIssues(): Promise<number>;
   /**
@@ -151,6 +171,8 @@ export interface CodeHost {
   ownLogin(): Promise<string>;
   /** Adds one comment to the pull request's conversation. */
   commentOnPullRequest(request: { readonly number: number; readonly body: string }): Promise<void>;
+  /** One cheap read with no side effect and no retry, to learn whether GitHub answers. Without it, it counts as answering. */
+  ping?(): Promise<void>;
 }
 
 export interface Builder {

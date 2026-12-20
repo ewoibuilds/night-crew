@@ -93,6 +93,26 @@ export function modelNeverAnswered({ exitCode, classification, modelSteps, token
 }
 
 /**
+ * Tirion's own words, from its docs on Claude plan failures, for a plan whose usage limit is reached: "quota
+ * exhausted; resets in <time> (<local time>)", "the stated reset <time> has passed", or a plan "out of quota".
+ */
+const PLAN_LIMIT = /quota exhausted; resets in|the stated reset\b.*\bhas passed|\bout of quota\b/iu;
+
+/** Tirion's words for a Claude plan sign-in that lapsed: "Claude Code isn't signed in", or signed in, "not a Claude plan". */
+const PLAN_SIGN_IN = /Claude Code isn't signed in|Claude Code is signed in with .*, not a Claude plan/iu;
+
+/**
+ * The model's plan stopped the run: its usage limit, or its sign-in. Tirion exits 1 for a provider's refusal, as for
+ * other failures, so only the words of its `failed` event tell these apart. They decide the action and never reach
+ * the reason. Words Tirion's docs do not name (such as a bare "token expired") stay an ordinary failure.
+ */
+export function planStopped({ exitCode, classification, failedMessage }: TirionResult): "usage_limit" | "sign_in" | undefined {
+  if (exitCode === 0 || classification === "success" || failedMessage === undefined) return undefined;
+  if (PLAN_LIMIT.test(failedMessage)) return "usage_limit";
+  return PLAN_SIGN_IN.test(failedMessage) ? "sign_in" : undefined;
+}
+
+/**
  * Judges a run by its exit code and the classification in its result file. A wrong command stops the night, so it can
  * never use up the attempts of every job. A denied permission parks only its own job: the denial already protected the
  * crew. `crewStopped` is true when the crew's own stop ended the run. The final text never reaches the reason: it can
@@ -108,6 +128,12 @@ export function judgeRun(result: TirionResult, { crewStopped }: { readonly crewS
   }
   if (classification === "budget_cap") return { action: "hold_fixer_runs", reason: `Tirion's budget cap was reached: ${ended(result)}` };
   if (KILLED.has(exitCode) && crewStopped) return { action: "crew_stopped", reason: `the crew stopped the run: ${ended(result)}` };
+  // Even after model steps: the plan, not the job, stopped the run, so the attempt is not spent.
+  const plan = planStopped(result);
+  if (plan !== undefined) {
+    const why = plan === "usage_limit" ? "the Claude plan's usage limit is reached" : "the Claude plan's sign-in lapsed";
+    return { action: "model_unavailable", reason: `${why}: ${ended(result)}` };
+  }
   if (modelNeverAnswered(result)) {
     return { action: "model_unavailable", reason: `the model answered no request (no model step, no token count): ${ended(result)}` };
   }

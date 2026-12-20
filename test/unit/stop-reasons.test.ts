@@ -84,6 +84,14 @@ test("the kill switch finishes the current step, and the night goes on when it i
   assert.match(reportOf(night), /stopped at \d\d:\d\d \S+, picked up at \d\d:\d\d \S+ from step 5 of 17 \(fingerprint\)/);
 });
 
+test("the preflight learns whether this start continues an open night: a first start is not, a restart after a failed preflight is", async (t) => {
+  const night = TestNight.with(t, { 1: {} });
+  const seen: boolean[] = [];
+  assert.equal(await night.run({ preflight: ({ continuedNight }) => (seen.push(continuedNight), ["github: no answer"]) }), "preflight_failed");
+  assert.equal(await night.run({ preflight: ({ continuedNight }) => (seen.push(continuedNight), []) }), "window_closed");
+  assert.deepEqual(seen, [false, true]);
+});
+
 test("a failed preflight starts no work", async (t) => {
   const night = TestNight.with(t, { 1: {} });
   assert.equal(await night.run({ preflight: () => ["the disk is full"] }), "preflight_failed");
@@ -107,11 +115,32 @@ test("the night ends when its window closes", async (t) => {
   assert.equal(await night.run({ limits: { ...FAST_LIMITS, nightWindowMs: 300 }, stop, hooks }), "window_closed");
 });
 
-test("three jobs in a row without a gate answer open the circuit", async (t) => {
+test("three jobs in a row without a gate answer start a cool-down, never a stop: the crew waits about 20 minutes, counts again and carries on", async (t) => {
   const night = TestNight.with(t, { 1: {}, 2: {}, 3: {}, 4: {} });
   night.adapters = { ...night.adapters, gate: { ...night.adapters.gate, read: async () => undefined } };
-  assert.equal(await night.run(), "circuit_open");
-  assert.deepEqual(night.jobs().map(({ park }) => park), ["gate_unavailable", "gate_unavailable", "gate_unavailable", null]);
+  assert.equal(await night.run(), "window_closed");
+  assert.deepEqual(night.jobs().map(({ park }) => park), ["gate_unavailable", "gate_unavailable", "gate_unavailable", "gate_unavailable"]);
+  const cooldowns = night.events("circuit.cooldown");
+  assert.equal(cooldowns.length, 1, "the fourth job starts the count again");
+  const [cooldown] = cooldowns;
+  assert.equal(cooldown?.data?.["minutes"], 20);
+  assert.match(String(cooldown?.data?.["reason"]), /^3 jobs in a row got no usable answer/u);
+  const all = night.events();
+  const at = all.findIndex(({ event }) => event === "circuit.cooldown");
+  const after = all.slice(at + 1).find(({ event }) => event !== "crew.alive");
+  assert.ok(Date.parse(String(after?.time)) >= Date.parse(String(cooldown?.data?.["until"])), `no job before the cool-down ends: ${after?.event}`);
+  assert.match(night.report(), /cooled down after jobs in a row got no usable answer 20 min/u);
+});
+
+test("a cool-down never lasts past the window's end", async (t) => {
+  const night = TestNight.with(t, { 1: {}, 2: {}, 3: {} });
+  night.adapters = { ...night.adapters, gate: { ...night.adapters.gate, read: async () => undefined } };
+  assert.equal(await night.run({ limits: { ...FAST_LIMITS, circuitCooldownMs: 10 * 60 * 60_000 } }), "window_closed");
+  const [cooldown] = night.events("circuit.cooldown");
+  const [start] = night.events("crew.start");
+  const windowEnd = Date.parse(String(start?.time)) + FAST_LIMITS.nightWindowMs;
+  assert.ok(Date.parse(String(cooldown?.data?.["until"])) <= windowEnd + 1_000, `until ${String(cooldown?.data?.["until"])}`);
+  assert.ok(Number(cooldown?.data?.["minutes"]) <= 120);
 });
 
 test("an issue list that never answers ends the night only when its window closes", async (t) => {

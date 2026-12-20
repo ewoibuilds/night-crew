@@ -2,6 +2,7 @@
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { GitHub } from "./adapters/github.js";
+import { RetryRelay } from "./adapters/http.js";
 import { GitWorktrees } from "./adapters/git-worktrees.js";
 import { SandboxedBehaviour } from "./adapters/sandboxed-behaviour.js";
 import { SandboxedChecks } from "./adapters/sandboxed-checks.js";
@@ -90,13 +91,18 @@ async function run(): Promise<number> {
   const folders = foldersFor(dryRun);
   const clock = systemClock;
   const [repo, token, mainBranch, git] = ["NIGHTCREW_GITHUB_REPO", "NIGHTCREW_GITHUB_TOKEN", "NIGHTCREW_MAIN_BRANCH", "NIGHTCREW_GIT"].map(setting) as [string, string, string, string];
+  // Each retry of a read is one line of the run log, once the crew has opened it.
+  const httpRetries = new RetryRelay();
+  const { onRetry, onLimited } = httpRetries;
   const sonar = new SonarQube({
     settings: { url: setting("NIGHTCREW_SONAR_URL"), project: setting("NIGHTCREW_SONAR_PROJECT"), token: setting("NIGHTCREW_SONAR_TOKEN") },
     clock,
     signal: stop.cancel,
     mask,
+    onRetry,
+    onLimited,
   });
-  const github = new GitHub({ settings: { repo, token, mainBranch, git }, clock, signal: stop.cancel, mask });
+  const github = new GitHub({ settings: { repo, token, mainBranch, git }, clock, signal: stop.cancel, mask, onRetry, onLimited });
   const worktrees = new GitWorktrees({ git, clone: host.arrow, remote: { repo }, token, mainBranch, mask });
   const tirionResults = join(folders.state, "tirion");
   const sandbox = join(SCRIPTS, "sandbox.sh");
@@ -117,7 +123,7 @@ async function run(): Promise<number> {
     planner: new TirionPlanner({ host, resultFolder: tirionResults, mask }),
   };
   const webhooks = slackWebhooks(process.env);
-  const preflight = async ({ modelReachable }: PreflightStart): Promise<PreflightOutcome> => {
+  const preflight = async ({ modelReachable, continuedNight }: PreflightStart): Promise<PreflightOutcome> => {
     const checks = preflightChecks({
       host,
       git,
@@ -128,6 +134,8 @@ async function run(): Promise<number> {
       providerProfiles: [FIXER_MODEL.providerProfile, REVIEWER_MODEL.providerProfile],
       // A model the start probe found out begins an outage, so a lost sign-in only warns here.
       ...(modelReachable === false ? { unreachableProfile: modelProbe.providerProfile } : {}),
+      // A restart of a night that is open waits out an outage instead of failing its preflight.
+      continuedNight,
       clone: worktrees,
       codeHost: github,
       gate: sonar,
@@ -142,6 +150,7 @@ async function run(): Promise<number> {
   const reason = await runCrew({
     folders,
     adapters,
+    httpRetries,
     secrets,
     stop,
     preflight,

@@ -2,6 +2,9 @@ import type { Mask } from "../runlog/mask.js";
 import { reasonWords, type CardFacts } from "./decision-card.js";
 import { checkRunUrl, commitUrl, isAllowedLink, shortShaOf, sonarPullRequestUrl, type LinkSettings } from "./links.js";
 import { redThenGreenLine } from "./red-attempt.js";
+import { shownReason } from "./shown-reason.js";
+
+export { MAX_REASON_CHARS, shownReason } from "./shown-reason.js";
 
 /**
  * The Supervisor's handoff comments on a pull request: who decided what, in the crew's own words. Each comment carries a
@@ -11,14 +14,9 @@ export type HandoffKind = "review" | "gate";
 
 /** The most of the Reviewer's reasons a comment shows. The rest are counted. */
 export const MAX_SHOWN_REASONS = 5;
-/** The longest reason, in characters, a comment shows. */
-export const MAX_REASON_CHARS = 160;
 
 const ATTEMPT_ID = /^nca-[0-9a-f]{40}$/u;
 const FULL_SHA = /^[0-9a-f]{40}$/u;
-/** Letters, digits, spaces and . , : ; ' ( ) - / _ only. */
-const REASON_CHARACTERS = /^[\p{L}\p{N} .,:;'()/_-]+$/u;
-const LINK_WORDS = /http|www/iu;
 
 /**
  * The hidden marker of one comment: the attempt and the kind, and for a gate comment the commit it was read on, since a
@@ -28,17 +26,6 @@ export function handoffMarker(attemptId: string, kind: HandoffKind, sha?: string
   if (!ATTEMPT_ID.test(attemptId)) return undefined;
   if (kind === "review") return `<!-- nightcrew:handoff attempt=${attemptId} kind=review -->`;
   return sha !== undefined && FULL_SHA.test(sha) ? `<!-- nightcrew:handoff attempt=${attemptId} kind=gate sha=${sha} -->` : undefined;
-}
-
-/**
- * A reason from the model is shown only when the mask leaves it as it is, it has at most `MAX_REASON_CHARS` characters,
- * it uses only the allowed characters, and it names no link. The text it returns has `_` escaped for Markdown.
- */
-export function shownReason(reason: string, mask: Mask): string | undefined {
-  const text = reason.trim();
-  if (text === "" || mask(reason) !== reason || [...text].length > MAX_REASON_CHARS) return undefined;
-  if (!REASON_CHARACTERS.test(text) || LINK_WORDS.test(text)) return undefined;
-  return text.replaceAll("_", "\\_");
 }
 
 /** The Reviewer's words that pass the filter, at most `MAX_SHOWN_REASONS`, and how many are kept back. */

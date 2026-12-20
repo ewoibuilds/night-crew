@@ -182,7 +182,11 @@ test("the crew page has no script, the CSP line, only the three hosts, and relat
   withFixture((runs) => {
     writeMorningReport({ runsFolder: runs, runId: "run-rough", mask, links: LINKS });
     writeMorningReport({ runsFolder: join(runs, "dry-run"), runId: "dry-now", mask, links: LINKS });
-    const html = readFileSync(join(runs, DASHBOARD_FILE), "utf8");
+    const page = readFileSync(join(runs, DASHBOARD_FILE), "utf8");
+    // The tab icon is the one href that is not a link: a data: SVG, which the CSP's img-src allows.
+    assert.equal([...page.matchAll(/<link\b/gu)].length, 1, "one link element");
+    const html = page.replace(/<link rel="icon" type="image\/svg\+xml" href="data:image\/svg\+xml,[^"]*">/u, "");
+    assert.ok(!/<link\b/u.test(html), "the one link element is the data: icon");
     assert.ok(html.includes(DASHBOARD_CSP) && !/<script/iu.test(html));
     assert.ok(!/<(form|button|input)\b/iu.test(html), "read-only");
     const hrefs = [...html.matchAll(/href="([^"]*)"/gu)].map(([, url]) => url ?? "");
@@ -246,7 +250,7 @@ test("history groups by the local day it shows, newest first; short ids; success
     assert.match(html, /code\.id\{white-space:nowrap;overflow-wrap:normal\}/u, "an id never breaks across lines");
     assert.equal([...html.matchAll(/<table>/gu)].length, [...html.matchAll(/<div class="scroll tablecard[^"]*"><table>/gu)].length, "every table sits in a card that scrolls sideways");
 
-    assert.match(html, /<p class="headline">Rough night: [^<]*3 candidates in a row ended with exit code 1/u);
+    assert.match(html, /<p class="headline">Rough night: (?:[^<]|<span class="key">|<\/span>)*3 candidates in a row ended with exit code 1/u);
     assert.match(sectionOf(html, "Flags now"), /<span class="chip serious">.*?Candidates failed in a row with the same exit code.*?check the model sign-in before tonight/su);
     assert.match(html, /<dt>Merge success<\/dt><dd class="value">80%<\/dd><dd class="note">4 of 5 jobs tried; 4 skipped<\/dd>/u);
     const rules = sectionOf(html, "Rules across all nights");

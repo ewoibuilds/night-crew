@@ -22,6 +22,34 @@ export function criticalContent(lead: string, fact: string, detail: readonly Lin
   };
 }
 
+/** At most this many issue lines in a grouped critical message; the rest are counted. */
+export const GROUP_LINES = 10;
+
+/** The kinds sent for one job each. Several of one kind that come due in one pass go out as one message. */
+export type JobAlertKind = "critical_over_limits" | "critical_not_fixed";
+
+/** The title of a grouped message, with the count. */
+export const GROUP_TITLES: Readonly<Record<JobAlertKind, (count: number) => string>> = {
+  critical_over_limits: (count) => `${count} critical issues are over the limits`,
+  critical_not_fixed: (count) => `${count} critical issues could not be fixed`,
+};
+
+/**
+ * Several critical issues of one kind in one message: the title with the count, then at most `GROUP_LINES` lines
+ * (`SEVERITY rule in file`), then "and N more". The title is the crew's own words; the lines are masked by `buildBlocks`.
+ */
+export function criticalGroupContent(title: string, lines: readonly string[]): SlackContent {
+  const shown = lines.slice(0, GROUP_LINES);
+  const more = lines.length - shown.length;
+  const first = lines[0] ?? "";
+  return {
+    severity: "critical",
+    title,
+    fact: lines.length > 1 ? `${first} and ${lines.length - 1} more` : first,
+    parts: [{ type: "lines", heading: `${title}.`, lines: [...shown, ...(more > 0 ? [`and ${more} more`] : [])] }],
+  };
+}
+
 export interface SummaryFacts {
   readonly round: number;
   /** Jobs of this run by state. */
@@ -92,6 +120,33 @@ export function modelReachableContent(since: string, until: string, minutes: num
     severity: "info",
     fact: "The model is reachable again",
     parts: [{ type: "lines", lines: [`The model was not reachable for ${minutes} min, from ${since} to ${until}.`, "The night goes on from its next job."] }],
+  };
+}
+
+/** Once at the start of an outage of SonarQube or GitHub. The crew's own words only. */
+export function serviceOutageContent(service: string, since: string): SlackContent {
+  return {
+    severity: "warning",
+    fact: `${service} is not answering`,
+    parts: [{ type: "lines", lines: [`${service} is not answering; the crew is waiting and will carry on by itself.`, `Since ${since}. No job starts and nothing merges until it answers.`] }],
+  };
+}
+
+/** Once when a probe gets an answer again. */
+export function serviceBackContent(service: string, since: string, until: string, minutes: number, probes: number): SlackContent {
+  return {
+    severity: "info",
+    fact: `${service} answers again`,
+    parts: [{ type: "lines", lines: [`${service} did not answer for ${minutes} min, from ${since} to ${until} (${probes} probes); the crew waited and carried on.`] }],
+  };
+}
+
+/** Once when the crew lifts the merge hold it set because main's gate could not be read. */
+export function mergesReleasedContent(reading: string): SlackContent {
+  return {
+    severity: "info",
+    fact: "merges allowed again",
+    parts: [{ type: "lines", lines: [`Main's gate was read again: ${reading}.`, "The crew had held merges only because the gate could not be read, so it deleted its own state/HOLD_MERGES."] }],
   };
 }
 

@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { CredentialError } from "./adapters/ask.js";
+import { limitedText, retryText, type RetryRelay } from "./adapters/http.js";
 import type { CrewAdapters } from "./adapters/types.js";
 import { report } from "./agents/reporter.js";
 import { startSentinel } from "./agents/sentinel.js";
@@ -50,6 +51,8 @@ const CRASH_LOOP = 3;
 export interface PreflightStart {
   /** The start probe's answer, or undefined when no probe is set up. */
   readonly modelReachable: boolean | undefined;
+  /** A run of the same night is open in the state, so this start continues it. */
+  readonly continuedNight: boolean;
 }
 
 /** The problems alone, or the problems and the warnings. */
@@ -70,6 +73,8 @@ export interface CrewOptions {
   readonly preflight?: (start: PreflightStart) => PreflightAnswer | Promise<PreflightAnswer>;
   /** Sends critical messages and reports to Slack beside the crew. Without it, nothing is sent. */
   readonly slack?: NotifierOptions["slack"];
+  /** Takes the retries of SonarQube's and GitHub's reads; each becomes one `http.retry` line of the run log. */
+  readonly httpRetries?: RetryRelay;
   /** Stops the crew at the first push, before anything is sent. Its folders must be its own. */
   readonly dryRun?: boolean;
   /** The instance lock. By default the state folder's; a dry run takes the real crew's, so only one of them runs. */
@@ -104,6 +109,8 @@ interface OpenedCrew {
   readonly notifier: Notifier | undefined;
   /** The probe of the model before the night opened, or undefined when no probe is set up. */
   readonly modelAtStart: ModelProbeAnswer | undefined;
+  /** A run of the same night was open in the state, and this start continues it. */
+  readonly continuedNight: boolean;
 }
 
 const newRunId = (now: Date): string => `${now.toISOString().slice(0, 19).replaceAll(":", "-")}Z-${randomBytes(3).toString("hex")}`;
@@ -145,6 +152,17 @@ function openCrew(
     // Listens before the catch-up, so a line a crash left out still becomes its message.
     const notifier = options.slack === undefined ? undefined : new Notifier({ store, mask, clock, runId, limits, slack: options.slack, autonomy: options.autonomy ?? AUTONOMY });
     if (notifier !== undefined) journal.observe((line) => notifier.take(line));
+    options.httpRetries?.attach(
+      (retry) => {
+        const { service, method, label, retry: number, of, waitMs, error } = retry;
+        journal.write({ agent: "supervisor", event: "http.retry", result: retryText(retry), data: { service, method, path: label, retry: number, of, wait_ms: waitMs, error } });
+      },
+      (limited) => {
+        const { service, method, label, status, waitMs, header } = limited;
+        const data = { service, method, path: label, status, wait_s: Math.ceil(waitMs / 1_000), header };
+        journal.write({ agent: "supervisor", event: "http.limited", result: limitedText(limited), data });
+      },
+    );
     const missing = journal.catchUp();
     const last = lastStop(store, log, unfinished);
     const recent = store.runs.recent(CRASH_LOOP);
@@ -205,7 +223,7 @@ function openCrew(
       ...(options.githubRepo === undefined ? {} : { githubRepo: options.githubRepo }),
     };
     const services = { runId, startId: start.id, folders, store, journal, mailbox, adapters, limits, mask, stop, processes, hooks, dryRun, autonomy, ...project };
-    return { services, log, start, last, inCrashLoop, notifier, modelAtStart };
+    return { services, log, start, last, inCrashLoop, notifier, modelAtStart, continuedNight: unfinished !== undefined };
   } catch (error) {
     store.close();
     throw error;
@@ -222,9 +240,9 @@ async function recordVortex({ adapters, journal }: CrewServices): Promise<void> 
 }
 
 async function work(opened: OpenedCrew, preflight: NonNullable<CrewOptions["preflight"]>): Promise<StopRequest> {
-  const { services, last, inCrashLoop, modelAtStart } = opened;
+  const { services, last, inCrashLoop, modelAtStart, continuedNight } = opened;
   if (inCrashLoop) return { reason: "crash_loop", note: `${CRASH_LOOP} crashes in a row without a new checkpoint` };
-  const answer = await preflight({ modelReachable: modelAtStart?.reachable });
+  const answer = await preflight({ modelReachable: modelAtStart?.reachable, continuedNight });
   const { problems, warnings } = isProblemList(answer) ? { problems: answer, warnings: [] } : answer;
   // A warning, such as the provider check of a model the start probe found out, starts the night all the same.
   for (const warning of warnings) services.journal.write({ agent: "supervisor", event: "preflight.warning", result: warning });

@@ -6,9 +6,9 @@ import { basename, dirname, isAbsolute, join, relative } from "node:path";
 import type { Mask } from "../runlog/mask.js";
 import { sha256 } from "../util/hash.js";
 import { limitText } from "../util/limit-text.js";
-import { gitRefusal, gitRemoteInvocation, type GitRemote } from "./github.js";
+import { gitFailure, gitFirstLine, gitRemoteInvocation, type GitRemote } from "./github.js";
 import type { CheckSource } from "./sandboxed-checks.js";
-import { WorktreeTamperedError, type WorktreeDiff, type Worktrees, type WorktreeState } from "./types.js";
+import { GitError, WorktreeTamperedError, type WorktreeDiff, type Worktrees, type WorktreeState } from "./types.js";
 
 /** The crew's own copy of the fork's main, so that no branch of the clone is ever moved. */
 export const MAIN_REF = "refs/nightcrew/main";
@@ -51,6 +51,8 @@ interface GitRun {
   readonly code: number;
   readonly stdout: Buffer;
   readonly stderr: string;
+  /** True when git was stopped by a signal, which is its timeout: the crew passes it no other. */
+  readonly timedOut: boolean;
 }
 
 interface GitCall {
@@ -206,7 +208,10 @@ export class GitWorktrees implements Worktrees, CheckSource {
     return missing.length === 0 ? undefined : `the clone's own config has no ${missing.join(" and ")}, so no commit identity`;
   }
 
-  /** Fetches the fork's main into MAIN_REF and returns its commit. The token is only in this git's environment. */
+  /**
+   * Fetches the fork's main into MAIN_REF and returns its commit. The token is only in this git's environment. A remote
+   * that gives no answer is a GitHub `NoAnswerError`; any other failure is a `GitError` (see `gitFailure`).
+   */
   async fetchMain(): Promise<string> {
     return this.fetchInto(this.options.mainBranch, MAIN_REF);
   }
@@ -237,9 +242,7 @@ export class GitWorktrees implements Worktrees, CheckSource {
     const refspec = `+refs/heads/${branch}:${ref}`;
     const fetched = await this.run(clone, [...config, "fetch", "--no-tags", "--no-write-fetch-head", "-q", url, refspec], { env, timeoutMs: FETCH_TIMEOUT_MS });
     if (fetched.code !== 0) {
-      const refused = gitRefusal(remote, fetched.stderr, "git fetch");
-      if (refused !== undefined) throw refused;
-      throw new Error(`git fetch of ${branch} ended with exit code ${fetched.code}: ${limitText(mask(fetched.stderr).trim(), 512)}`);
+      throw gitFailure(remote, { command: "git fetch", exitCode: fetched.code, stderr: fetched.stderr, timedOut: fetched.timedOut }, mask);
     }
     return (await this.ok(clone, "rev-parse", ["rev-parse", "--verify", `${ref}^{commit}`])).toString("utf8").trim();
   }
@@ -262,7 +265,8 @@ export class GitWorktrees implements Worktrees, CheckSource {
 
   private async ok(cwd: string, name: string, args: readonly string[], call: GitCall = {}): Promise<Buffer> {
     const { code, stdout, stderr } = await this.run(cwd, args, call);
-    if (code !== 0) throw new Error(`git ${name} ended with exit code ${code}: ${limitText(this.options.mask(stderr).trim(), 512)}`);
+    const { mask } = this.options;
+    if (code !== 0) throw new GitError(`git ${name}`, code, gitFirstLine(stderr, mask), limitText(mask(stderr).trim(), 512));
     return stdout;
   }
 
@@ -284,7 +288,7 @@ export class GitWorktrees implements Worktrees, CheckSource {
       child.stdout.on("data", (chunk: Buffer) => out.push(chunk));
       child.stderr.on("data", (chunk: Buffer) => (stderr += chunk.toString("utf8")));
       child.on("error", reject);
-      child.on("close", (code) => resolve({ code: code ?? 1, stdout: Buffer.concat(out), stderr }));
+      child.on("close", (code, signal) => resolve({ code: code ?? 1, stdout: Buffer.concat(out), stderr, timedOut: signal !== null }));
     });
   }
 }

@@ -118,7 +118,7 @@ function storeFacts(run: JobRun): Omit<CardFacts, "guards" | "checks" | "gate"> 
 }
 
 /** The facts the store does not keep, from the run log. Any problem leaves them out, so their rows read "not recorded". */
-function logFacts(run: JobRun): Pick<CardFacts, "guards" | "checks" | "gate" | "behaviourMs"> {
+function logFacts(run: JobRun): Pick<CardFacts, "guards" | "checks" | "gate" | "behaviourMs" | "behaviourNotes"> {
   const { services, job } = run;
   if (job.attemptId === null) return {};
   try {
@@ -127,8 +127,10 @@ function logFacts(run: JobRun): Pick<CardFacts, "guards" | "checks" | "gate" | "
     const checks = checksOf(verify);
     const gate = gateOf(steps.get("gate"));
     const behaviourMs = checksOf(steps.get("break"))?.find(({ name }) => name === "behaviour")?.ms;
+    const behaviourNotes = steps.get("break")?.["behaviour_notes"];
     return {
       ...(behaviourMs === undefined ? {} : { behaviourMs }),
+      ...(typeof behaviourNotes === "string" ? { behaviourNotes } : {}),
       ...(verify === undefined
         ? {}
         : {

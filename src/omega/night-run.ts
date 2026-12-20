@@ -5,7 +5,9 @@ import {
   type DurableRunRecord,
 } from "@future-agi/omega-core";
 import { NoAnswerError } from "../adapters/ask.js";
+import { GitError } from "../adapters/types.js";
 import { countOpenIssues } from "../agents/scout.js";
+import { reconcileUnsettled } from "../resume/reconcile-intents.js";
 import { autonomyOfJob, autonomyReason } from "../config/autonomy.js";
 import { isActive, type ParkReason } from "../domain/states.js";
 import { passed } from "../domain/step-result.js";
@@ -13,11 +15,13 @@ import { FatalError } from "../domain/stop-reasons.js";
 import type { Job } from "../store/jobs.js";
 import { safePath } from "../util/safe-path.js";
 import { runJob } from "./job-workflow.js";
+import { releaseUnreadHold } from "./main-gate.js";
 import { modelIsOut, waitForModel } from "./model-outage.js";
 import { scoutAndPlan } from "./night-steps.js";
 import { endRound, isoTime, LIMIT_NAMES, nowMs, paceWait, roundNow, usedUpLimits, windowEnd, windowNote } from "./rounds.js";
 import { createRole, createRuntime, silentTrace } from "./runtime.js";
 import { saveUpdate } from "./save-step.js";
+import { beginServiceOutage, outageOf, serviceIsOut, ServiceOutageError, waitForService } from "./service-outage.js";
 import { pause, type CrewServices } from "./services.js";
 import { tidyWorktrees } from "./tidy-worktrees.js";
 
@@ -51,25 +55,55 @@ interface InARow {
 /** Runs one job, and keeps count of the jobs in a row that ended a way that can stop the night. */
 async function runOneJob(services: CrewServices, job: Job, { unanswered, denied }: InARow): Promise<InARow> {
   const { store, stop, limits } = services;
-  await runJob(services, job);
+  // SonarQube or GitHub gave a step no answer: the job keeps its state and checkpoint, and waits with the night.
+  let serviceOut = false;
+  try {
+    await runJob(services, job);
+  } catch (error) {
+    if (!(error instanceof ServiceOutageError)) throw error;
+    serviceOut = true;
+  }
   await tidyWorktrees(services);
   const after = store.jobs.require(job.key);
   // A job goes back to PLANNED only when the model could not be reached, and that starts an outage.
   const modelOut = after.state === "PLANNED" && modelIsOut(services);
-  if (stop.request === undefined && (isActive(after.state) || (after.state === "PLANNED" && !modelOut))) {
+  if (stop.request === undefined && !serviceOut && (isActive(after.state) || (after.state === "PLANNED" && !modelOut))) {
     throw new FatalError(`The workflow of job ${job.key} ended while the job is ${after.state}.`);
   }
-  // An outage of the model is waited out with probes, so a job it returned neither counts toward the circuit nor
-  // starts the count again.
-  const inARow = modelOut ? unanswered : UNANSWERED.has(after.parkReason) ? unanswered + 1 : 0;
-  if (inARow >= limits.circuitBreaks) {
-    stop.ask({ reason: "circuit_open", note: `${inARow} jobs in a row got no usable answer from an outside service` });
+  // An outage of the model, SonarQube or GitHub is waited out with probes, so a job it sent back neither counts toward
+  // the circuit nor starts the count again.
+  let inARow = modelOut || serviceOut ? unanswered : UNANSWERED.has(after.parkReason) ? unanswered + 1 : 0;
+  if (inARow >= limits.circuitBreaks && stop.request === undefined) {
+    await coolDown(services, inARow);
+    inARow = 0;
   }
   const deniedInARow = after.parkReason === "permission_denied" ? denied + 1 : 0;
   if (deniedInARow >= limits.deniedInARow) {
     stop.ask({ reason: "fatal", note: `Tirion denied a permission in ${deniedInARow} jobs in a row; its settings look wrong` });
   }
   return { unanswered: inARow, denied: deniedInARow };
+}
+
+/**
+ * The reason of a cool-down. An outage never gets here: it is waited out. Only jobs that a service that answers left
+ * without a usable answer count, for example three gate readings whose analysis did not arrive in time.
+ */
+export const circuitNote = (inARow: number): string =>
+  `${inARow} jobs in a row got no usable answer from an outside service that answers (a refusal, an answer that could not be used, or no answer again after it answered the probes)`;
+
+/**
+ * The circuit tripped: the crew starts no job for `circuitCooldownMs`, never past the window, with one
+ * `circuit.cooldown` line, and then carries on with the count at zero. Counting never ends the night.
+ */
+async function coolDown(services: CrewServices, inARow: number): Promise<void> {
+  const { journal, limits } = services;
+  const until = Math.min(nowMs(services) + limits.circuitCooldownMs, windowEnd(services));
+  const minutes = Math.ceil(Math.max(0, until - nowMs(services)) / MINUTE);
+  const reason = circuitNote(inARow);
+  const data = { reason, minutes, in_a_row: inARow, until: isoTime(until) };
+  journal.write({ agent: "supervisor", event: "circuit.cooldown", result: `${reason}; the crew starts no job for ${minutes} minutes, until ${data.until}, then carries on`, data });
+  journal.flush();
+  await waitUntil(services, until);
 }
 
 /** Writes each used-up limit once per start, and returns whether any is used up. */
@@ -109,12 +143,22 @@ async function scoutOrWait(services: CrewServices, round: number, tries: number)
     await scoutAndPlan(services, round);
     return 0;
   } catch (error) {
-    if (!(error instanceof NoAnswerError)) throw error;
+    // A git failure of the clone, such as a stale lock file, is waited on as no answer is: it never ends the night.
+    const gitFailed = error instanceof GitError && services.stop.request === undefined;
+    if (!gitFailed && !(error instanceof NoAnswerError)) throw error;
     // A stop is under way, so there is no next try to name.
     if (services.stop.drain.aborted) return tries + 1;
+    // No answer at all: the outage is waited out with probes, and the next pass scouts again.
+    const service = outageOf(error);
+    if (service !== undefined && error instanceof NoAnswerError) {
+      beginServiceOutage(services, service, error.message, null, error.limited);
+      return tries + 1;
+    }
+    const what = error instanceof NoAnswerError ? error.what : "the fork clone";
+    const message = error instanceof GitError ? `git failed: ${error.firstLine}` : error instanceof Error ? error.message : String(error);
     const until = isoTime(nowMs(services) + retryPause(services, tries));
-    const data = { round, what: error.what, error: error.message, try: tries + 1, until };
-    services.journal.write({ agent: "scout", event: "scout.wait", result: `no answer about ${error.what}, the next try is at ${until}`, data });
+    const data = { round, what, error: message, try: tries + 1, until };
+    services.journal.write({ agent: "scout", event: "scout.wait", result: `no answer about ${what}, the next try is at ${until}`, data });
     services.journal.flush();
     await waitUntil(services, Date.parse(until));
     return tries + 1;
@@ -131,6 +175,7 @@ async function workInRounds(services: CrewServices): Promise<void> {
   const noticed = new Set<string>();
   let inARow: InARow = { unanswered: 0, denied: 0 };
   let scoutTries = 0;
+  let reconciledRound: number | undefined;
   while (stop.request === undefined) {
     if (nowMs(services) >= windowEnd(services)) {
       stop.ask({ reason: "window_closed", note: windowNote(services) });
@@ -140,7 +185,19 @@ async function workInRounds(services: CrewServices): Promise<void> {
       await waitForModel(services);
       continue;
     }
+    if (serviceIsOut(services)) {
+      await waitForService(services);
+      // The outage ended: a hold the crew set only because main's gate could not be read is read again.
+      if (!serviceIsOut(services) && stop.request === undefined) await releaseUnreadHold(services);
+      continue;
+    }
     const { round, idleUntil } = await roundNow(services);
+    // A merge or a pull request of a parked job that got no clear answer: GitHub is asked again, once a round.
+    if (round.number !== reconciledRound) {
+      reconciledRound = round.number;
+      await reconcileUnsettled(services);
+      if (stop.request !== undefined) break;
+    }
     if (idleUntil !== undefined) {
       const data = { round: round.number, until: isoTime(idleUntil) };
       journal.write({ agent: "supervisor", event: "crew.idle", result: `nothing to do, the next scout is at ${data.until}`, data });

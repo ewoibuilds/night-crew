@@ -169,7 +169,11 @@ test("the dashboard escapes every value with one function and carries the CSP li
 });
 
 test("the dashboard has no script and links only to the three hosts, each with noopener noreferrer", () => {
-  const html = dashboard(reportFacts(GOOD_NIGHT, "UTC", { links: LINKS }));
+  const page = dashboard(reportFacts(GOOD_NIGHT, "UTC", { links: LINKS }));
+  // The tab icon is the one href that is not a link: a data: SVG, which the CSP's img-src allows.
+  assert.equal([...page.matchAll(/<link\b/gu)].length, 1, "one link element");
+  const html = page.replace(/<link rel="icon" type="image\/svg\+xml" href="data:image\/svg\+xml,[^"]*">/u, "");
+  assert.ok(!/<link\b/u.test(html), "the one link element is the data: icon");
   assert.ok(!/<script/iu.test(html));
   const all = [...html.matchAll(/href="([^"]*)"/gu)].map(([, url]) => url ?? "");
   // In-page anchors (the skip link and the section navigation) go to an id on this page, never off it.
@@ -270,6 +274,38 @@ test("a CRITICAL issue that is not fixed is a critical item: it leads the headli
   assert.equal(facts.needsYou.items.length, 1, "the MINOR one is only in what went wrong");
 });
 
+test("CRITICAL issues skipped by our rule table are one skipped line, never Needs you or the headline; an over-limit one still leads", () => {
+  const locales = { ...WHERE, rule: "python:S1192", file: "arrow/locales.py" };
+  const skipped = Array.from({ length: 12 }, (_, index) => [
+    discovered(`P${index}`, "CRITICAL", locales),
+    line("00:02", "job.state", "SKIPPED", { ...locales, state: "SKIPPED", severity: "CRITICAL", mode: "skip", note: "python:S1192 is skipped by policy" }, `P${index}`),
+  ]).flat();
+  const quietNight = [line("00:00", "crew.start", "new run"), ...skipped, ...merged("A", "00:10", 7), line("01:00", "crew.stop", "window_closed")];
+  assert.equal(criticalJob("SKIPPED", null, "CRITICAL", "skip"), undefined);
+  assert.equal(criticalJob("SKIPPED", null, "CRITICAL", "automerge")?.kind, "over_limits");
+  const expected = "Left alone on purpose: 12 critical issues skipped by our rule table (python:S1192 in arrow/locales.py).";
+  const quiet = reportFacts(quietNight, "UTC", { links: LINKS });
+  assert.equal(quiet.critical, 0);
+  assert.notEqual(quiet.tone, "critical");
+  assert.deepEqual(quiet.needsYou, { empty: true, items: [{ text: "Nothing needs you. Go get coffee." }] });
+  assert.ok(!/critical|S1192|locales/iu.test(quiet.headline), quiet.headline);
+  assert.deepEqual(quiet.alsoHappened, [expected]);
+  assert.ok(buildReport(quietNight, "UTC").includes(`- ${expected}`), "the Markdown report");
+  const well = slackLines(slackBody(quiet));
+  assert.ok(well.includes(`• ${expected}`), well.join("\n"));
+  assert.ok(!well.slice(well.indexOf("*Needs you*"), well.indexOf("*What went wrong*")).some((text) => text.includes("S1192")), "never under Needs you");
+  assert.ok(dashboard(quiet).includes(`<li>${expected}</li>`), "the night page");
+
+  const risky = { ...WHERE, file: "arrow/risky.py" };
+  const overLimit = [discovered("R", "CRITICAL", risky), line("00:03", "job.state", "SKIPPED", { ...risky, state: "SKIPPED", severity: "CRITICAL", mode: "automerge", note: "risk 9 is over the limit of 6" }, "R")];
+  const loud = reportFacts([...quietNight.slice(0, -1), ...overLimit, line("01:00", "crew.stop", "window_closed")], "UTC");
+  assert.equal(loud.critical, 1);
+  assert.match(loud.headline, /^Critical first: A CRITICAL issue is over the limits for python:S1481 in arrow\/risky\.py at 00:03 UTC; /u);
+  assert.equal(loud.needsYou.items.length, 1);
+  assert.ok(!loud.needsYou.items.some(({ text }) => text.includes("S1192")), JSON.stringify(loud.needsYou));
+  assert.equal(loud.alsoHappened[0], expected);
+});
+
 test("what went wrong folds a job's failed candidates into one line, names a streak, and holds no skip and no raw state", () => {
   const fail = (job: string, time: string, candidate: number): LogLine =>
     line(time, "step.done", "decide: passed", { step: "decide", candidate, candidate_failed: "the Fixer ended with exit code 1" }, job);
@@ -331,6 +367,24 @@ test("the night page: a dated title, short tiles, an HTML legend, a scrolling st
   const shown = [...crowded.matchAll(/<text [^>]*aria-hidden="true">PR (\d+)<\/text>/gu)].length;
   assert.ok(shown >= 1 && shown < 6, `close labels are skipped (${shown} shown)`);
   assert.equal([...crowded.matchAll(/<title>[^<]*merged: PR \d+<\/title>/gu)].length, 6, "every merge keeps its title");
+});
+
+test("the night page's Behaviour cell shows the Breaker's notes after the verdict, filtered", () => {
+  const withBreak = (notes: string): LogLine[] => [
+    ...GOOD_NIGHT.slice(0, 2),
+    line("00:09", "step.done", "break: passed", { step: "break", behaviour: "not_covered", checks: "behaviour", check_ms: "5", behaviour_notes: notes }, "A"),
+    ...GOOD_NIGHT.slice(2),
+  ];
+  const facts = reportFacts(withBreak("no library code changed: the change touches only tests"), "UTC", { links: LINKS });
+  assert.equal(facts.changes[0]?.behaviourNote, "no library code changed: the change touches only tests");
+  assert.ok(dashboard(facts).includes('<td>not covered <span class="muted">no library code changed: the change touches only tests</span></td>'));
+  const held = reportFacts(withBreak("the base's tests pass against the change and ran 1 of its 1 changed library line."), "UTC", { links: LINKS });
+  assert.equal(held.changes[0]?.behaviourNote, "the base's tests pass against the change and ran 1 of its 1 changed library line");
+  for (const notes of ["see https://example.invalid", "<script>x</script>", "y".repeat(161), "run A failed in /home/me/arrow"]) {
+    const hostile = reportFacts(withBreak(notes), "UTC", { links: LINKS });
+    assert.equal(hostile.changes[0]?.behaviourNote, undefined, notes);
+    assert.ok(dashboard(hostile).includes("<td>not covered</td>"), notes);
+  }
 });
 
 test("the headline says fixed only when SonarQube agrees, else merged with what SonarQube shows", () => {

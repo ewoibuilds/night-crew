@@ -6,7 +6,8 @@ import { CredentialError, NoAnswerError } from "./ask.js";
 export type Query = Readonly<Record<string, string | number | boolean | undefined>>;
 
 export interface HttpRequest {
-  readonly method?: "GET" | "POST" | "PUT";
+  /** Only a GET or a HEAD is ever sent again: a POST or a PUT may have changed something already. */
+  readonly method?: "GET" | "HEAD" | "POST" | "PUT";
   /** Starts with `/`. It is always read against the client's own origin. */
   readonly path: string;
   readonly query?: Query;
@@ -16,7 +17,71 @@ export interface HttpRequest {
   /** Named in error texts instead of the path, when the path is itself a secret, as a webhook's is. */
   readonly label?: string;
   readonly timeoutMs?: number;
+  /** False sends a GET or a HEAD once, with no retry, as a probe does. */
+  readonly retry?: boolean;
+  /** The longest time from the first try to the end of the last one, retries included. */
+  readonly deadlineMs?: number;
 }
+
+/** One retry of a GET or a HEAD, for one line of the log. It names no query and no header. */
+export interface HttpRetry {
+  readonly service: string;
+  readonly method: string;
+  /** The path without its query, or the request's label. */
+  readonly label: string;
+  /** 1 for the first retry. */
+  readonly retry: number;
+  readonly of: number;
+  readonly waitMs: number;
+  /** The first line of the failure, masked. */
+  readonly error: string;
+}
+
+/** Where the wait of a limited answer came from: a header, or GitHub's minute for a secondary limit that names none. */
+export type LimitHeader = "retry-after" | "x-ratelimit-reset" | "none";
+
+/** One wait for a rate limit, for one `http.limited` line. It names no query, no token and no header value. */
+export interface HttpLimited {
+  readonly service: string;
+  readonly method: string;
+  /** The path without its query, or the request's label. */
+  readonly label: string;
+  readonly status: number;
+  readonly waitMs: number;
+  readonly header: LimitHeader;
+}
+
+/**
+ * Hands each retry on to the run log once the crew has opened it. Before that, a retry goes to stderr, which systemd
+ * keeps in the journal.
+ */
+export class RetryRelay {
+  private sink: ((retry: HttpRetry) => void) | undefined;
+  private limitSink: ((limited: HttpLimited) => void) | undefined;
+
+  readonly onRetry = (retry: HttpRetry): void => {
+    if (this.sink !== undefined) this.sink(retry);
+    else process.stderr.write(`${retryText(retry)}\n`);
+  };
+
+  readonly onLimited = (limited: HttpLimited): void => {
+    if (this.limitSink !== undefined) this.limitSink(limited);
+    else process.stderr.write(`${limitedText(limited)}\n`);
+  };
+
+  attach(sink: (retry: HttpRetry) => void, limitSink?: (limited: HttpLimited) => void): void {
+    this.sink = sink;
+    this.limitSink = limitSink;
+  }
+}
+
+/** The crew's words for one wait for a rate limit. */
+export const limitedText = ({ service, method, label, status, waitMs, header }: HttpLimited): string =>
+  `${service}: ${method} ${label} answered ${status} for a rate limit, the crew waits ${Math.ceil(waitMs / 1_000)} s (${header === "none" ? "no header named a time" : `set by ${header}`})`;
+
+/** The crew's words for one retry: the service, the method, the path and the masked error. */
+export const retryText = ({ service, method, label, retry, of, waitMs, error }: HttpRetry): string =>
+  `${service}: ${method} ${label} is tried again (${retry} of ${of}) in ${Math.ceil(waitMs / 1_000)} s after: ${error}`;
 
 export interface HttpAnswer {
   readonly status: number;
@@ -48,10 +113,27 @@ export interface HttpClientOptions {
   readonly maxBodyBytes?: number;
   /** False returns a limited answer to the caller, which schedules its own retry. Slack's sender uses this. */
   readonly waitForLimits?: boolean;
+  /** The cap of the pause before each retry of a GET or a HEAD. Each pause is a random part of its cap (full jitter). */
+  readonly retryCapsMs?: readonly number[];
+  /** A number from 0 up to 1. Tests pass a fixed one. */
+  readonly random?: () => number;
+  /** Called once before each retry, to write its line. */
+  readonly onRetry?: (retry: HttpRetry) => void;
+  /** Called once before each wait for a rate limit, to write its `http.limited` line. */
+  readonly onLimited?: (limited: HttpLimited) => void;
+  /** The deadline of a request that names none. */
+  readonly deadlineMs?: number;
 }
 
 const SECOND = 1_000;
 export const API_TIMEOUT_MS = 30 * SECOND;
+/** Three retries at most, after pauses of up to 2 s, 8 s and 20 s. */
+export const RETRY_CAPS_MS: readonly number[] = [2 * SECOND, 8 * SECOND, 20 * SECOND];
+export const REQUEST_DEADLINE_MS = 2 * 60 * SECOND;
+/** The methods without side effects. Nothing else is ever sent twice. */
+const SAFE_METHODS: ReadonlySet<string> = new Set(["GET", "HEAD"]);
+/** The answers of a gateway or a service that is down for a moment. */
+const RETRY_STATUSES: ReadonlySet<number> = new Set([502, 503, 504]);
 export const MAX_WAIT_MS = 5 * 60 * SECOND;
 const MAX_BODY_BYTES = 5 * 1024 * 1024;
 const MAX_REDIRECTS = 3;
@@ -75,6 +157,8 @@ export const arrayOf =
 
 const ERROR_TEXT_BYTES = 512;
 const MAX_INNER_ERRORS = 4;
+
+const firstLine = (text: string): string => text.split("\n", 1)[0] ?? "";
 
 const codeOf = (error: Error): string => {
   const code = (error as { code?: unknown }).code;
@@ -111,10 +195,16 @@ export function describeError(error: unknown): string {
 /**
  * The one way the crew talks to an outside service. Every request has a timeout and stops with the crew, never
  * leaves its origin, and turns anything it cannot read into `NoAnswerError`. A refused token is a `CredentialError`.
+ * A GET or a HEAD that failed at the network level or with a 502, 503 or 504 is tried again, never past its deadline
+ * and never after a stop. A failure at the network level or with a 5xx names the service as out (`outage`).
  */
 export class HttpClient {
   readonly origin: string;
   private blockedUntil = 0;
+  /** The status of the answer that used up the rate limit, for the `http.limited` line of the wait it causes. */
+  private blockedStatus = 0;
+  /** The failures that a GET or a HEAD may be tried again after. */
+  private readonly retryable = new WeakSet<object>();
 
   constructor(private readonly options: HttpClientOptions) {
     const url = new URL(options.origin);
@@ -132,33 +222,62 @@ export class HttpClient {
   async request(request: HttpRequest): Promise<HttpAnswer> {
     const method = request.method ?? "GET";
     const label = request.label ?? request.path;
-    let url = this.urlOf(request);
+    const { clock, signal, service } = this.options;
+    const url = this.urlOf(request);
+    const deadline = clock.now().getTime() + (request.deadlineMs ?? this.options.deadlineMs ?? REQUEST_DEADLINE_MS);
+    const caps = request.retry === false || !SAFE_METHODS.has(method) ? [] : (this.options.retryCapsMs ?? RETRY_CAPS_MS);
+    for (let retry = 0; ; retry += 1) {
+      try {
+        return await this.requestOnce(method, label, request, url, deadline);
+      } catch (error) {
+        const cap = caps[retry];
+        if (cap === undefined || !(error instanceof NoAnswerError) || !this.retryable.has(error)) throw error;
+        signal.throwIfAborted();
+        const waitMs = Math.floor(Math.min(1, Math.max(0, (this.options.random ?? Math.random)())) * cap);
+        // The pause and at least a second of the next try must end before the deadline.
+        if (clock.now().getTime() + waitMs + SECOND > deadline) throw error;
+        const text = firstLine(error.cause instanceof Error ? error.cause.message : error.message);
+        this.options.onRetry?.({ service, method, label, retry: retry + 1, of: caps.length, waitMs, error: this.mask(text) });
+        await clock.sleep(waitMs, signal);
+        signal.throwIfAborted();
+      }
+    }
+  }
+
+  private async requestOnce(method: string, label: string, request: HttpRequest, first: URL, deadline: number): Promise<HttpAnswer> {
+    let url = first;
     let redirects = 0;
     let waits = 0;
     for (;;) {
       await this.waitForReset(method, label);
-      const answer = await this.send(method, url, request, label);
+      const answer = await this.send(method, url, request, label, deadline);
       if (REDIRECTS.has(answer.status)) {
         redirects += 1;
         url = this.redirectTarget(answer, url, method, label, redirects);
         continue;
       }
-      const pause = this.pauseFor(answer);
-      if (pause !== undefined) {
+      const limit = this.pauseFor(answer);
+      if (limit !== undefined) {
         waits += 1;
+        const { ms: pause, header } = limit;
         const maxWaitMs = this.options.maxWaitMs ?? MAX_WAIT_MS;
-        if (pause > maxWaitMs) throw this.noAnswer(`${method} ${label} asked for a wait of ${Math.ceil(pause / SECOND)} s, longer than ${maxWaitMs / SECOND} s`);
-        if (waits > MAX_WAITS) throw this.noAnswer(`${method} ${label} was still limited after ${MAX_WAITS} waits`);
+        // Only a time a header named is a reset to wait for; GitHub's own minute is not.
+        const until = header === "none" ? undefined : this.options.clock.now().getTime() + pause;
+        if (pause > maxWaitMs) throw this.limitedOut(`${method} ${label} asked for a wait of ${Math.ceil(pause / SECOND)} s, longer than ${maxWaitMs / SECOND} s`, until);
+        if (waits > MAX_WAITS) throw this.limitedOut(`${method} ${label} was still limited after ${MAX_WAITS} waits`, until);
+        this.options.onLimited?.({ service: this.options.service, method, label, status: answer.status, waitMs: pause, header });
         await this.options.clock.sleep(pause, this.options.signal);
         continue;
       }
-      this.noteRateLimit(answer.headers);
+      this.noteRateLimit(answer);
       if ((answer.status >= 200 && answer.status < 300) || request.accept?.includes(answer.status) === true) return answer;
       const { credential } = this.options;
       if ((answer.status === 401 || answer.status === 403) && credential !== undefined) {
         throw new CredentialError({ variable: credential.variable, host: new URL(this.origin).host, method, path: label, status: answer.status });
       }
-      throw this.noAnswer(`${method} ${label} answered ${answer.status}: ${this.bodyText(answer.text)}`);
+      const text = `${method} ${label} answered ${answer.status}: ${this.bodyText(answer.text)}`;
+      if (answer.status >= 500) throw this.unreachable(text, RETRY_STATUSES.has(answer.status));
+      throw this.noAnswer(text);
     }
   }
 
@@ -185,6 +304,22 @@ export class HttpClient {
     return new NoAnswerError(this.options.service, "unexplained", new Error(this.mask(text)));
   }
 
+  /** No answer at all: the network failed or the service answered 5xx. `retry` lets a GET or a HEAD try again. */
+  private unreachable(text: string, retry: boolean): NoAnswerError {
+    const error = new NoAnswerError(this.options.service, "unexplained", new Error(this.mask(text)), this.options.service);
+    if (retry) this.retryable.add(error);
+    return error;
+  }
+
+  /**
+   * The service still limits the crew: an outage of it, with the reset time when a header named one. Never retried here,
+   * never parked, and never counted toward the circuit: the crew waits for the reset, or probes when none was named.
+   */
+  private limitedOut(text: string, until: number | undefined): NoAnswerError {
+    const { service } = this.options;
+    return new NoAnswerError(service, "unexplained", new Error(this.mask(text)), service, { until });
+  }
+
   private bodyText(text: string): string {
     return limitText(this.mask(text).replace(/\s+/gu, " ").trim(), ERROR_BODY_BYTES);
   }
@@ -208,10 +343,11 @@ export class HttpClient {
     };
   }
 
-  private async send(method: string, url: URL, request: HttpRequest, label: string): Promise<HttpAnswer> {
-    const { signal } = this.options;
+  private async send(method: string, url: URL, request: HttpRequest, label: string, deadline: number): Promise<HttpAnswer> {
+    const { signal, clock } = this.options;
     signal.throwIfAborted();
-    const timeoutMs = request.timeoutMs ?? this.options.timeoutMs ?? API_TIMEOUT_MS;
+    const own = request.timeoutMs ?? this.options.timeoutMs ?? API_TIMEOUT_MS;
+    const timeoutMs = Math.min(own, Math.max(SECOND, deadline - clock.now().getTime()));
     const timeout = AbortSignal.timeout(timeoutMs);
     const both = AbortSignal.any([timeout, signal]);
     try {
@@ -227,8 +363,8 @@ export class HttpClient {
     } catch (error) {
       if (signal.aborted) throw signal.reason;
       if (error instanceof NoAnswerError) throw error;
-      if (timeout.aborted) throw this.noAnswer(`${method} ${label} took longer than ${timeoutMs} ms`);
-      throw this.noAnswer(`${method} ${label} failed: ${describeError(error)}`);
+      if (timeout.aborted) throw this.unreachable(`${method} ${label} took longer than ${timeoutMs} ms`, true);
+      throw this.unreachable(`${method} ${label} failed: ${describeError(error)}`, true);
     }
   }
 
@@ -268,16 +404,16 @@ export class HttpClient {
   }
 
   /** How long a limited answer asks the crew to wait, or undefined when it is not a limit. */
-  private pauseFor({ status, headers, text }: HttpAnswer): number | undefined {
+  private pauseFor({ status, headers, text }: HttpAnswer): { readonly ms: number; readonly header: LimitHeader } | undefined {
     if (this.options.waitForLimits === false) return undefined;
     if (status !== 429 && status !== 403 && status !== 503) return undefined;
     const retryAfter = this.retryAfterMs(headers.get("retry-after"));
-    if (retryAfter !== undefined) return retryAfter;
+    if (retryAfter !== undefined) return { ms: retryAfter, header: "retry-after" };
     if (status === 503) return undefined;
     const reset = this.resetMs(headers);
-    if (reset !== undefined) return reset;
+    if (reset !== undefined) return { ms: reset, header: "x-ratelimit-reset" };
     // A secondary rate limit of GitHub can come without headers. It only ever makes the crew wait.
-    return status === 429 || /rate limit/iu.test(text) ? SECONDARY_LIMIT_WAIT_MS : undefined;
+    return status === 429 || /rate limit/iu.test(text) ? { ms: SECONDARY_LIMIT_WAIT_MS, header: "none" } : undefined;
   }
 
   private retryAfterMs(value: string | null): number | undefined {
@@ -295,18 +431,23 @@ export class HttpClient {
     return Math.max(0, reset * SECOND - this.options.clock.now().getTime()) + SECOND;
   }
 
-  private noteRateLimit(headers: Headers): void {
+  private noteRateLimit({ status, headers }: HttpAnswer): void {
     const wait = this.resetMs(headers);
-    if (wait !== undefined) this.blockedUntil = this.options.clock.now().getTime() + wait;
+    if (wait === undefined) return;
+    this.blockedUntil = this.options.clock.now().getTime() + wait;
+    this.blockedStatus = status;
   }
 
   /** The last answer used up the rate limit, so the next request waits for its reset. */
   private async waitForReset(method: string, label: string): Promise<void> {
-    const wait = this.blockedUntil - this.options.clock.now().getTime();
+    const until = this.blockedUntil;
+    const wait = until - this.options.clock.now().getTime();
     this.blockedUntil = 0;
     if (wait <= 0) return;
     const maxWaitMs = this.options.maxWaitMs ?? MAX_WAIT_MS;
-    if (wait > maxWaitMs) throw this.noAnswer(`${method} ${label} has to wait ${Math.ceil(wait / SECOND)} s for the rate limit, longer than ${maxWaitMs / SECOND} s`);
+    if (wait > maxWaitMs) throw this.limitedOut(`${method} ${label} has to wait ${Math.ceil(wait / SECOND)} s for the rate limit, longer than ${maxWaitMs / SECOND} s`, until);
+    // The status is the one of the answer that used up the limit.
+    this.options.onLimited?.({ service: this.options.service, method, label, status: this.blockedStatus, waitMs: wait, header: "x-ratelimit-reset" });
     await this.options.clock.sleep(wait, this.options.signal);
   }
 }

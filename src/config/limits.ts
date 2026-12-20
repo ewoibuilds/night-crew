@@ -34,14 +34,21 @@ export interface CrewLimits {
   readonly checksSettleMs: number;
   readonly adapterTries: number;
   readonly adapterPauseMs: number;
-  /** Jobs in a row that an outside service left without an answer, before the crew stops for the night. */
+  /** Jobs in a row that an outside service left without a usable answer, before the crew cools down. */
   readonly circuitBreaks: number;
+  /** How long the crew starts no job after `circuitBreaks` jobs in a row, never past the window. Then the count starts again. */
+  readonly circuitCooldownMs: number;
   /** Jobs in a row that park because Tirion denied a permission, before the crew stops as `fatal`. */
   readonly deniedInARow: number;
   /** Pauses before the scout and plan try again after an outside service gave no answer. The last one repeats. */
   readonly scoutRetryMs: readonly number[];
   /** While the model cannot be reached, the crew starts no job and probes the model once every this many ms. */
   readonly modelProbeMs: number;
+  /**
+   * While SonarQube or GitHub gives no answer, the crew starts no job and probes the service after each of these pauses,
+   * with jitter. The last one repeats.
+   */
+  readonly serviceProbeMs: readonly number[];
   readonly heartbeatMs: number;
   readonly sentinelMs: number;
   /** How often the Sentinel writes `crew.alive`, so that a quiet stretch still has lines in the log. */
@@ -103,9 +110,11 @@ export const DEFAULT_LIMITS: CrewLimits = {
   adapterTries: 3,
   adapterPauseMs: 2 * SECOND,
   circuitBreaks: 3,
+  circuitCooldownMs: 20 * MINUTE,
   deniedInARow: 3,
   scoutRetryMs: [1 * MINUTE, 2 * MINUTE, 4 * MINUTE, 8 * MINUTE, 15 * MINUTE],
   modelProbeMs: 10 * MINUTE,
+  serviceProbeMs: [1 * MINUTE, 2 * MINUTE, 5 * MINUTE, 10 * MINUTE, 15 * MINUTE],
   heartbeatMs: 5 * SECOND,
   sentinelMs: 30 * SECOND,
   aliveMs: 5 * MINUTE,

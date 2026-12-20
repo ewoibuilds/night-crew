@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { AUTONOMY, type AutonomyTable } from "../config/autonomy.js";
 import type { CrewLimits } from "../config/limits.js";
 import { criticalJob } from "../domain/critical-jobs.js";
+import { CREW_NAME } from "../report/crew-name.js";
 import { NEW_RUN } from "../report/morning-report.js";
 import type { EventFacts } from "../runlog/journal.js";
 import type { Mask } from "../runlog/mask.js";
@@ -12,7 +13,20 @@ import type { CrewStore } from "../store/store.js";
 import type { Clock } from "../util/clock.js";
 import { sha256 } from "../util/hash.js";
 import { buildBlocks, type SlackContent } from "./blocks.js";
-import { criticalContent, modelReachableContent, modelUnavailableContent, nightStartContent, summaryContent, type SummaryFacts } from "./messages.js";
+import {
+  criticalContent,
+  criticalGroupContent,
+  GROUP_TITLES,
+  mergesReleasedContent,
+  modelReachableContent,
+  modelUnavailableContent,
+  serviceBackContent,
+  serviceOutageContent,
+  nightStartContent,
+  summaryContent,
+  type JobAlertKind,
+  type SummaryFacts,
+} from "./messages.js";
 import { ACTIVE_ROUTES, ROUTES, routeOf, type MessageKind, type RouteName } from "./routes.js";
 import { SlackWebhook, type SendResult, type SlackSettings } from "./slack.js";
 
@@ -29,7 +43,18 @@ const ONCE = Number.POSITIVE_INFINITY;
 
 const STOPS_TO_SEND = new Set(["crash_loop", "circuit_open", "fatal", "preflight_failed"]);
 /** Kinds sent once for their key, however long ago the last one was. */
-const SENT_ONCE: ReadonlySet<MessageKind> = new Set<MessageKind>(["crew_stop", "night_start", "main_gate_red", "model_unavailable", "model_reachable", "job_stalled"]);
+const SENT_ONCE: ReadonlySet<MessageKind> = new Set<MessageKind>([
+  "crew_stop",
+  "night_start",
+  "main_gate_red",
+  "main_gate_unread",
+  "model_unavailable",
+  "model_reachable",
+  "job_stalled",
+  "service_outage",
+  "service_back",
+  "merges_released",
+]);
 
 const text = (value: unknown): string => (typeof value === "string" || typeof value === "number" ? String(value) : "");
 
@@ -52,7 +77,7 @@ function preflightFailedMessage(runId: string, line: CrewEvent, note: string | u
   return {
     kind: "crew_stop",
     key: `crew_stop:${runId}:preflight_failed:${sha256(problems.join("\n")).slice(0, 16)}`,
-    content: { ...content, title: "Night Crew stopped: preflight_failed" },
+    content: { ...content, title: `${CREW_NAME} stopped: preflight_failed` },
   };
 }
 
@@ -60,6 +85,36 @@ export interface MessageFacts {
   readonly kind: MessageKind;
   readonly key: string;
   readonly content: SlackContent;
+}
+
+/** A critical message about one job: its own message, and its line in a grouped one (`SEVERITY rule in file`). */
+export interface JobAlert extends MessageFacts {
+  readonly kind: JobAlertKind;
+  readonly item: string;
+}
+
+const isJobAlert = (message: MessageFacts): message is JobAlert => Object.hasOwn(GROUP_TITLES, message.kind) && "item" in message;
+
+/**
+ * Saves the job alerts of one kind as one message: a job's own message when only one is new, else the count, at most
+ * `GROUP_LINES` lines and "and N more". A job's key that any earlier message saved or covered is left out, however long
+ * ago, so a job never alerts twice, also after a restart. The message records every key it covers. Returns those keys.
+ */
+export function enqueueJobAlerts(
+  store: SlackMessageStore,
+  kind: JobAlertKind,
+  alerts: readonly JobAlert[],
+  { runId, mask, at }: { readonly runId: string; readonly mask: Mask; readonly at: Date },
+): readonly string[] {
+  const byKey = new Map(alerts.filter((alert) => alert.kind === kind).map((alert) => [alert.key, alert]));
+  const time = at.toISOString();
+  return store.enqueueCovering([...byKey.keys()], time, ONCE, (fresh) => {
+    const chosen = fresh.flatMap((key) => byKey.get(key) ?? []);
+    const only = chosen.length === 1 ? chosen[0] : undefined;
+    const content = only?.content ?? criticalGroupContent(GROUP_TITLES[kind](chosen.length), chosen.map(({ item }) => item));
+    const key = only?.key ?? `${kind}:group:${sha256(fresh.join("\n")).slice(0, 16)}`;
+    return { runId, kind, route: routeOf(kind), key, body: buildBlocks({ kind, content, runId, time }, mask) };
+  });
 }
 
 /** Saves a masked Block Kit message in the outbox. Returns false when its key was saved too recently. */
@@ -148,6 +203,8 @@ export class Notifier {
   private hour: string | undefined;
   private criticalLines = 0;
   private dropped = 0;
+  /** Job alerts that came due since the last pass; the next pass saves them, grouped by kind. */
+  private pending: JobAlert[] = [];
 
   constructor(private readonly options: NotifierOptions) {
     const { store, clock, mask, slack } = options;
@@ -161,6 +218,10 @@ export class Notifier {
       if (line.critical === true) this.criticalLines += 1;
       const message = this.messageFor(line);
       if (message === undefined) return;
+      if (isJobAlert(message)) {
+        this.pending.push(message);
+        return;
+      }
       this.enqueue(message, SENT_ONCE.has(message.kind) ? ONCE : DEDUPE_MS);
     } catch {
       // A message that cannot be saved is lost; the line itself is in the log and the Morning Report.
@@ -182,6 +243,7 @@ export class Notifier {
   /** Saves the report's message, then sends for at most `flushMs`. What is left goes out on the next start. */
   async finish(report: SlackContent | undefined): Promise<void> {
     this.quiet();
+    this.saveAlerts();
     if (report !== undefined) this.enqueue({ kind: "morning_report", key: `morning_report:${this.options.runId}:${this.options.clock.now().toISOString()}`, content: report }, DEDUPE_MS);
     this.stopping = true;
     this.wake?.();
@@ -201,7 +263,23 @@ export class Notifier {
     this.wake?.();
   }
 
-  private messageFor(line: CrewEvent): MessageFacts | undefined {
+  /** Saves the job alerts that came due since the last pass: one message per kind. */
+  private saveAlerts(): void {
+    if (this.pending.length === 0) return;
+    const pending = this.pending;
+    this.pending = [];
+    const { store, runId, mask, clock } = this.options;
+    for (const kind of new Set(pending.map(({ kind: found }) => found))) {
+      try {
+        const keys = new Set(pending.filter((alert) => alert.kind === kind).map(({ key }) => key));
+        this.dropped += keys.size - enqueueJobAlerts(store.slack, kind, pending, { runId, mask, at: clock.now() }).length;
+      } catch {
+        // Alerts that cannot be saved are lost; their lines are in the log and the Morning Report.
+      }
+    }
+  }
+
+  private messageFor(line: CrewEvent): MessageFacts | JobAlert | undefined {
     const { runId } = this.options;
     const note = typeof line.data?.["note"] === "string" ? line.data["note"] : undefined;
     const notes = note === undefined ? [] : [note];
@@ -212,7 +290,7 @@ export class Notifier {
     if (line.event === "crew.stop" && STOPS_TO_SEND.has(line.result)) {
       // The reason is one of the crew's own stop reasons, so it may stand in the lead.
       const content = criticalContent(`The crew stopped: ${line.result}.`, note?.split("\n", 1)[0] ?? line.result, notes);
-      return { kind: "crew_stop", key: `crew_stop:${runId}:${line.result}`, content: { ...content, title: `Night Crew stopped: ${line.result}` } };
+      return { kind: "crew_stop", key: `crew_stop:${runId}:${line.result}`, content: { ...content, title: `${CREW_NAME} stopped: ${line.result}` } };
     }
     if (line.event === "crew.start" && line.result === NEW_RUN) {
       const gate = line.data?.["main_gate"];
@@ -234,6 +312,21 @@ export class Notifier {
       const content = modelReachableContent(since, text(line.data?.["until"]), Number(line.data?.["minutes"]) || 0);
       return { kind: "model_reachable", key: `model_reachable:${runId}:${since}`, content };
     }
+    // The service is one of the crew's own two names, and the times and counts are its own.
+    if (line.event === "outage.started") {
+      const service = text(line.data?.["service"]);
+      const since = text(line.data?.["since"]);
+      return { kind: "service_outage", key: `service_outage:${runId}:${service}:${since}`, content: serviceOutageContent(service, since) };
+    }
+    if (line.event === "outage.ended") {
+      const service = text(line.data?.["service"]);
+      const since = text(line.data?.["since"]);
+      const content = serviceBackContent(service, since, text(line.data?.["until"]), Number(line.data?.["minutes"]) || 0, Number(line.data?.["probes"]) || 0);
+      return { kind: "service_back", key: `service_back:${runId}:${service}:${since}`, content };
+    }
+    if (line.event === "merges.released_by_crew") {
+      return { kind: "merges_released", key: `merges_released:${runId}:${text(line.data?.["sha"])}`, content: mergesReleasedContent(line.result) };
+    }
     if (line.event === "job.stalled" && line.jobId !== undefined) {
       // The crew's own words and counts; the step is one of the crew's step names.
       const step = text(line.data?.["step"]);
@@ -245,6 +338,13 @@ export class Notifier {
       const sha = text(line.data?.["sha"]) || "an unknown commit";
       const merge = `pull request ${text(line.data?.["pr"])} merged as ${sha}`;
       const problems = text(line.data?.["problems"]).split("; ").filter((problem) => problem !== "");
+      // A gate that could not be read is never called red: the lead names the pull request and the reason.
+      if (line.data?.["reading"] === "unread") {
+        const reason = text(line.data?.["reason"]) || text(line.data?.["status"]);
+        const words = `main's gate could not be read after pull request ${text(line.data?.["pr"])} (${reason})`;
+        const lead = `Main's gate could not be read after pull request ${text(line.data?.["pr"])} (${reason}), so the crew held merges.`;
+        return { kind: "main_gate_unread", key: `main_gate_unread:${sha}`, content: criticalContent(lead, merge, [merge, words], notes) };
+      }
       const detail = [merge, `main's gate: ${text(line.data?.["status"])}`, ...problems];
       const content = criticalContent("Main's quality gate is red after a merge, so the crew turned merges off.", merge, detail, notes);
       return { kind: "main_gate_red", key: `main_gate_red:${sha}`, content };
@@ -258,21 +358,23 @@ export class Notifier {
     const where = `${String(line.data?.["rule"] ?? "")} in ${String(line.data?.["file"] ?? "")}`;
     // The same rule the Morning Report reads. A critical park leads with its reason, one of the crew's own; otherwise
     // only BLOCKER or CRITICAL get here, so the severity may stand in the lead.
-    const found = criticalJob(state, line.data?.["park"], severity);
+    // A skip by the team's own table is a decision already made: no alert, whatever the severity.
+    const found = criticalJob(state, line.data?.["park"], severity, line.data?.["mode"]);
     if (found === undefined) return undefined;
     const about = `${severity} ${where}`;
     if (found.kind === "over_limits") {
       const content = criticalContent(`${found.lead}.`, about, [`${about} is over the limits`, ...notes]);
-      return { kind: "critical_over_limits", key: `critical_over_limits:${line.jobId}`, content };
+      return { kind: "critical_over_limits", key: `critical_over_limits:${line.jobId}`, content, item: about };
     }
     const content = criticalContent(`${found.lead}.`, about, [`${about} was not fixed (${line.result})`, ...notes]);
-    return { kind: "critical_not_fixed", key: `critical_not_fixed:${line.jobId}:${String(state)}`, content };
+    return { kind: "critical_not_fixed", key: `critical_not_fixed:${line.jobId}:${String(state)}`, content, item: `${about} (${line.result})` };
   }
 
   private async loop(): Promise<void> {
     while (!this.stopping) {
       try {
         this.tick();
+        this.saveAlerts();
         await this.sender.sendDue();
       } catch {
         // The next pass tries again.

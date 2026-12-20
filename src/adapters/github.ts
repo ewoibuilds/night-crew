@@ -2,9 +2,10 @@ import { isAbsolute } from "node:path";
 import type { Mask } from "../runlog/mask.js";
 import type { Clock } from "../util/clock.js";
 import { limitText } from "../util/limit-text.js";
-import { CredentialError } from "./ask.js";
-import { arrayOf, HttpClient, isCount, isObject, isString } from "./http.js";
+import { CredentialError, NoAnswerError } from "./ask.js";
+import { arrayOf, HttpClient, isCount, isObject, isString, type HttpLimited, type HttpRetry } from "./http.js";
 import {
+  GitError,
   HeadChangedError,
   MainMovedError,
   UpdateConflictError,
@@ -31,6 +32,13 @@ const MAX_COMMENT_PAGES = 10;
 const SHA = /^[0-9a-f]{40}$/u;
 /** git's own client messages for a 401 or 403, read with LC_ALL=C. */
 const GIT_REFUSED = /The requested URL returned error: (40[13])|Authentication failed|Invalid username or (?:password|token)/u;
+/**
+ * git's own client messages, read with LC_ALL=C, when the remote gave no answer at all: the name did not resolve, the
+ * connection failed, timed out or broke off, or the server answered 5xx or 429.
+ */
+const GIT_UNREACHABLE =
+  /Could not resolve host|Failed to connect to|Connection timed out|Connection refused|Connection reset|Operation timed out|early EOF|RPC failed|the remote end hung up unexpectedly|unexpected disconnect|Empty reply from server|The requested URL returned error: (?:5\d\d|429)|gnutls_handshake\(\) failed|SSL_connect|SSL_read|TLS connection was non-properly terminated|Recv failure|Send failure|HTTP\/2 stream \d+ was not closed cleanly/u;
+const GIT_LINE_CHARS = 200;
 
 export interface GitRemote {
   /** `owner/name` of the fork. */
@@ -56,6 +64,10 @@ export interface GitHubOptions {
   readonly signal: AbortSignal;
   readonly mask: Mask;
   readonly timeoutMs?: number;
+  /** One call per retry of a read, for its log line. */
+  readonly onRetry?: (retry: HttpRetry) => void;
+  /** One call per wait for a rate limit, for its log line. */
+  readonly onLimited?: (limited: HttpLimited) => void;
 }
 
 export interface GitInvocation {
@@ -105,6 +117,39 @@ export function gitRefusal(remote: GitRemote, stderr: string, command: string): 
   if (match === null) return undefined;
   const host = new URL(remote.gitOrigin ?? GITHUB_GIT).host;
   return new CredentialError({ variable: TOKEN_SETTING, host, method: command, path: `/${remote.repo}.git`, status: match[1] ?? "refused" });
+}
+
+/** The first line of git's message that says something, masked and cut. */
+export function gitFirstLine(stderr: string, mask: Mask): string {
+  const line = mask(stderr)
+    .split("\n")
+    .map((text) => text.trim())
+    .find((text) => text !== "");
+  return line === undefined ? "git wrote no message" : limitText(line, GIT_LINE_CHARS);
+}
+
+/** A failed git command, as git and the run tell it. `timedOut` is true when the crew stopped git because its time ran out. */
+export interface GitFailure {
+  readonly command: string;
+  readonly exitCode: number;
+  readonly stderr: string;
+  readonly timedOut?: boolean;
+}
+
+/**
+ * What a failed git command against the fork means. A refused token is a `CredentialError`, as before. No answer at all
+ * (the network, a 5xx or a 429, or a git the crew stopped because its time ran out) is a GitHub `NoAnswerError` that
+ * names GitHub as out, so the outage path waits for it. Anything else is a `GitError`.
+ */
+export function gitFailure(remote: GitRemote, { command, exitCode, stderr, timedOut = false }: GitFailure, mask: Mask): Error {
+  const refused = gitRefusal(remote, stderr, command);
+  if (refused !== undefined) return refused;
+  const line = gitFirstLine(stderr, mask);
+  if (timedOut || GIT_UNREACHABLE.test(stderr)) {
+    const why = timedOut ? `${command} took too long and was stopped` : `${command} ended with exit code ${exitCode}: ${line}`;
+    return new NoAnswerError(`the fork's git remote (${command})`, "unexplained", new Error(why), "GitHub");
+  }
+  return new GitError(command, exitCode, line, limitText(mask(stderr).trim(), 512));
 }
 
 /** Text from SonarQube goes into titles and bodies: nobody is mentioned, nothing is linked, and nothing secret goes out. */
@@ -202,7 +247,7 @@ export class GitHub implements CodeHost {
   private login: string | undefined;
 
   constructor(private readonly options: GitHubOptions) {
-    const { settings, clock, signal, mask, timeoutMs } = options;
+    const { settings, clock, signal, mask, timeoutMs, onRetry, onLimited } = options;
     const custom = (settings.apiOrigin ?? GITHUB_API) !== GITHUB_API || (settings.gitOrigin ?? GITHUB_GIT) !== GITHUB_GIT;
     const local = [settings.apiOrigin, settings.gitOrigin].every((origin) => origin === undefined || /^http:\/\/127\.0\.0\.1:\d+$/u.test(origin));
     if (custom && !(settings.allowPlainHttp === true && local)) throw new Error("GitHub is only reached at api.github.com and github.com.");
@@ -218,7 +263,14 @@ export class GitHub implements CodeHost {
       signal,
       mask,
       ...(timeoutMs === undefined ? {} : { timeoutMs }),
+      ...(onRetry === undefined ? {} : { onRetry }),
+      ...(onLimited === undefined ? {} : { onLimited }),
     });
+  }
+
+  /** One read of the repository, with no retry: the probe while GitHub is out. */
+  async ping(): Promise<void> {
+    await this.http.request({ path: this.repoPath, retry: false });
   }
 
   private get owner(): string {
@@ -254,9 +306,8 @@ export class GitHub implements CodeHost {
       timeoutMs: PUSH_TIMEOUT_MS,
     });
     if (outcome.exitCode === 0) return;
-    const refused = gitRefusal(settings, outcome.stderr, "git push");
-    if (refused !== undefined) throw refused;
-    throw new Error(`git push to ${branch} ended with exit code ${outcome.exitCode}: ${limitText(this.http.mask(outcome.stderr).trim(), 512)}`);
+    const { exitCode, stderr, timedOut } = outcome;
+    throw gitFailure(settings, { command: "git push", exitCode, stderr, ...(timedOut === undefined ? {} : { timedOut }) }, (text) => this.http.mask(text));
   }
 
   async findPullRequest(branch: string): Promise<PullRequest | undefined> {

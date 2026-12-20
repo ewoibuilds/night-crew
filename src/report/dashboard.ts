@@ -218,7 +218,9 @@ class Page extends NightPanels {
         `<code>${this.v(change.file)}</code>`,
         ...(withLine ? [change.line === undefined ? this.notRecorded() : String(change.line)] : []),
         change.candidate === undefined ? this.notRecorded() : `${change.candidate.number} of ${this.v(change.candidate.of)}`,
-        change.behaviour === "not run" ? "no check ran" : this.v(change.behaviour),
+        `${change.behaviour === "not run" ? "no check ran" : this.v(change.behaviour)}${
+          change.behaviourNote === undefined ? "" : ` <span class="muted">${this.v(change.behaviourNote)}</span>`
+        }`,
         this.v(this.time(change.mergedAt)),
         change.commitUrl === undefined || change.commit === undefined ? this.notRecorded() : this.linkOr({ label: change.commit, url: change.commitUrl }),
         change.issueUrl === undefined ? this.notRecorded() : this.linkOr({ label: "issue", url: change.issueUrl }, change.issue),
@@ -270,7 +272,7 @@ class Page extends NightPanels {
       ...NIGHT_SECTIONS.map(({ id, label }) => this.group(id, label, parts[id] ?? [])),
       `<footer><p>Run <code>${this.v(runId)}</code>. Newest log hash when this page was written: <code>${hash}</code>.</p><p>Check the log chain with <code>${VERIFY}</code>. The same night in Markdown: <code>runs/${this.v(this.options.markdownFile)}</code>.</p></footer>`,
     ].join("\n");
-    return pageShell(this.title(), body, `${this.header()}${sectionNav(NIGHT_SECTIONS)}`);
+    return pageShell(this.title(), body, `${this.header()}${sectionNav(NIGHT_SECTIONS)}`, NIGHT_SECTIONS);
   }
 }
 

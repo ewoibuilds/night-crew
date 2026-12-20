@@ -1,13 +1,20 @@
+import { CREW_NAME } from "../report/crew-name.js";
 import type { ReportFacts } from "../report/morning-report.js";
 import { EMPTY_CHARTS } from "../report/night-charts.js";
 import type { Mask } from "../runlog/mask.js";
 import type { Clock } from "../util/clock.js";
 import { buildBlocks, type SlackContent } from "./blocks.js";
 import { AUTONOMY } from "../config/autonomy.js";
+import { MAIN_UNREAD_FIX } from "../process/hold-merges.js";
 import {
   criticalContent,
+  criticalGroupContent,
+  GROUP_TITLES,
+  mergesReleasedContent,
   modelReachableContent,
   modelUnavailableContent,
+  serviceBackContent,
+  serviceOutageContent,
   nightStartContent,
   probeContent,
   reportContent,
@@ -97,14 +104,17 @@ const SAMPLE_REPORT: ReportFacts = {
 
 const ABOUT = "CRITICAL python:S5754 in library/core.py";
 
+/** Critical issues over the limits that came due in one pass: the grouped form, with more than fit. */
+const OVER_LIMITS = Array.from({ length: 12 }, (_, index) => `${index % 3 === 0 ? "BLOCKER" : "CRITICAL"} python:S5754 in library/module_${index + 1}.py`);
+
 /** One fixed sample of every kind. The record type makes a new kind need a sample. */
 const SAMPLES: Readonly<Record<MessageKind, SlackContent>> = {
-  critical_over_limits: criticalContent("A CRITICAL issue is over the limits.", ABOUT, [`${ABOUT} is over the limits`, "risk 9 is over the limit of 6"]),
+  critical_over_limits: criticalGroupContent(GROUP_TITLES.critical_over_limits(OVER_LIMITS.length), OVER_LIMITS),
   critical_not_fixed: criticalContent("A CRITICAL issue was not fixed.", ABOUT, [`${ABOUT} was not fixed (PARKED(review_rejected))`, "the Reviewer asked for changes"], [
     "A sample of a prepared fix: re-run the job after the Reviewer's change is made.",
   ]),
   invariant_broken: criticalContent("An invariant is broken.", "a merged job has no pull request", ["a merged job has no pull request"]),
-  crew_stop: { ...criticalContent("The crew stopped: fatal.", "GitHub refused NIGHTCREW_GITHUB_TOKEN", ["GitHub refused NIGHTCREW_GITHUB_TOKEN (401 on POST /git-receive-pack)"]), title: "Night Crew stopped: fatal" },
+  crew_stop: { ...criticalContent("The crew stopped: fatal.", "GitHub refused NIGHTCREW_GITHUB_TOKEN", ["GitHub refused NIGHTCREW_GITHUB_TOKEN (401 on POST /git-receive-pack)"]), title: `${CREW_NAME} stopped: fatal` },
   safe_mode: criticalContent("Night Crew is in safe mode.", "the run log failed its check", ["the run log failed its check"]),
   crew_down: criticalContent("Night Crew is down and needs a person.", "no heartbeat since 02:14 UTC", ["no heartbeat since 02:14 UTC"]),
   main_gate_red: criticalContent("Main's quality gate is red after a merge, so the crew turned merges off.", "pull request 12 merged as 1a2b3c4", [
@@ -112,9 +122,16 @@ const SAMPLES: Readonly<Record<MessageKind, SlackContent>> = {
     "main's gate: ERROR",
     "SonarQube: new_coverage is 61.0 (ERROR, the limit is LT 80)",
   ], ["look at the failing conditions on main, fix them by pull request, then delete state/HOLD_MERGES"]),
+  main_gate_unread: criticalContent("Main's gate could not be read after pull request 12 (no analysis in time), so the crew held merges.", "pull request 12 merged as 1a2b3c4", [
+    "pull request 12 merged as 1a2b3c4",
+    "main's gate could not be read after pull request 12 (no analysis in time)",
+  ], [MAIN_UNREAD_FIX]),
   model_unavailable: modelUnavailableContent("2026-12-19T01:10:00.000Z", 10),
   job_stalled: criticalContent("A job stopped moving.", "python:S1481 in library/module_1.py at review", ["no change for 41 min at review"]),
   model_reachable: modelReachableContent("2026-12-19T01:10:00.000Z", "2026-12-19T01:40:00.000Z", 30),
+  service_outage: serviceOutageContent("SonarQube", "2026-12-19T01:10:00.000Z"),
+  service_back: serviceBackContent("SonarQube", "2026-12-19T01:10:00.000Z", "2026-12-19T01:16:00.000Z", 6, 2),
+  merges_released: mergesReleasedContent("OK at 1a2b3c4, complete, for main's current head"),
   night_start: nightStartContent(false, AUTONOMY, { gate: "OK", sha: "1a2b3c4", heldByCrew: false }, true),
   summary: summaryContent({ round: 3, jobs: { MERGED: 2, PARKED: 1, PLANNED: 4 }, pullRequests: 3, merges: 2, usedUp: [], criticalLines: 0, backlog: 0, heldBack: 0, mergesHeld: 0 }),
   morning_report: reportContent(SAMPLE_REPORT, "window_closed", "2026-12-18/morning-report-preview.md"),

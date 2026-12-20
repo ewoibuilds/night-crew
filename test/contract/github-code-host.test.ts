@@ -346,14 +346,15 @@ test("a comment without its author's login is no answer", async (t) => {
 test("the crew's own login is read once from GET /user with its token, and a failed read is asked again", async (t) => {
   const { fake, host } = await setUp(t);
   const asked = (): number => fake.http.requests.filter(({ url }) => new URL(url, fake.origin).pathname === "/user").length;
-  fake.options.queued.push({ status: 503, body: { message: "Service Unavailable" } });
+  // The first try and its 3 retries all answer 503.
+  for (let index = 0; index < 4; index += 1) fake.options.queued.push({ status: 503, body: { message: "Service Unavailable" } });
   await assert.rejects(host.ownLogin(), /answered 503/u);
   fake.options.queued.push({ status: 200, body: { login: "" } });
   await assert.rejects(host.ownLogin(), /expected shape/u);
   assert.equal(await host.ownLogin(), "crew-bot");
   fake.options.login = "renamed";
   assert.equal(await host.ownLogin(), "crew-bot", "kept for the run");
-  assert.equal(asked(), 3);
+  assert.equal(asked(), 6);
   const { host: refused } = await setUp(t, "a-wrong-token");
   await assert.rejects(refused.ownLogin(), CredentialError);
 });

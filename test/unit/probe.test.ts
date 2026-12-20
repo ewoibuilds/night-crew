@@ -57,7 +57,7 @@ test("the probe only reads, sends one probe message, and prints what it found", 
   const gitRequests = github.http.requests.filter(({ url }) => url.startsWith(`/${REPO}.git/`));
   assert.ok(gitRequests.some(({ url }) => url.endsWith("info/refs?service=git-receive-pack")));
   assert.ok(gitRequests.every(({ method }) => method === "GET"), "the dry run sends no pack");
-  assert.deepEqual(slack.received().map(({ route, body }) => [route, body.text]), [["report", ":white_check_mark: Night Crew probe: All 10 checks passed"]]);
+  assert.deepEqual(slack.received().map(({ route, body }) => [route, body.text]), [["report", ":white_check_mark: Ewoibuilds Night Crew probe: All 10 checks passed"]]);
   const [message] = slack.received();
   assert.equal(message?.body.attachments?.[0]?.color, "#2EB67D");
   const checks = sectionOf(message ?? NOTHING).split("\n");
@@ -95,7 +95,7 @@ for (const [name, change, check, text] of [
     assert.match(line(lines, check), text);
     assert.match(lines.at(-1) ?? "", new RegExp(`^FAILED: 1 of 10 checks: ${check}\\.$`, "u"));
     const [message] = slack.received();
-    assert.equal(message?.body.text, ":rotating_light: Night Crew probe: 1 of 10 checks failed", "a credential or permission check failed");
+    assert.equal(message?.body.text, ":rotating_light: Ewoibuilds Night Crew probe: 1 of 10 checks failed", "a credential or permission check failed");
     assert.equal(message?.body.attachments?.[0]?.color, "#E01E5A");
     assert.match(sectionOf(message ?? NOTHING), new RegExp(`^:x: \\*${check}\\* {2}`, "mu"));
     assert.ok(JSON.stringify(message?.body).includes(`1 of 10 checks failed: ${check}`));

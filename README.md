@@ -155,8 +155,13 @@ leftover processes, asks the outside services what really happened, and goes on 
 ## A night in rounds
 
 A night is a series of rounds of scout, plan and jobs. When the jobs of a round have ended, the next round starts. The
-night ends when its window closes, when the operator stops it, when three jobs in a row get no answer from an outside
-service, when Tirion denies a permission in three jobs in a row, or on an error that cannot be explained. Running out of work or of a limit does not end it.
+night ends when its window closes, when the operator stops it, on a refused credential, when Tirion denies a permission
+in three jobs in a row, on the crew's own crash-loop guard, or on an error that cannot be explained (a broken
+invariant). Running out of work or of a limit does not end it, and neither does an outage of SonarQube or GitHub.
+Counting never ends it either: when an outside service that answers still gives three jobs in a row no usable answer
+(for example three gate readings whose analysis did not arrive in time because a CI queue is slow), the crew writes
+`circuit.cooldown` (reason, minutes), starts no job for `circuitCooldownMs` (20 minutes, never past the window), starts
+the count again and carries on. The Morning Report counts that time apart from working time.
 
 - **One job per file in each round.** After a merge the file has changed, so the other issues in that file are planned
   in a later round, against the new file.
@@ -173,7 +178,11 @@ service, when Tirion denies a permission in three jobs in a row, or on an error 
   crew writes `scout.wait` with the error and the next try, and tries the same round again after 1, 2, 4 and 8 minutes,
   then every 15 minutes (`scoutRetryMs`), while the window is open. This never ends the night.
 - **The model cannot be reached.** A Fixer or Reviewer run that ends without success before the model answered any
-  request (no model step, no token count, a `failed` event) is `model_unavailable`: the attempt is discarded as not
+  request (no model step, no token count, a `failed` event) is `model_unavailable`. So is a failed run, even after
+  model steps, whose `failed` event carries Tirion's words for a Claude plan whose usage limit is reached ("quota
+  exhausted; resets in", "the stated reset ... has passed", "out of quota") or whose sign-in lapsed ("Claude Code isn't
+  signed in", "not a Claude plan"); the reason names the limit or the sign-in in the crew's own words. In each case
+  the attempt is discarded as not
   started, the job goes back to PLANNED and no Fixer run is counted. Such a return never counts toward the circuit and
   is never a failure of the rule in the outcomes memory, so an outage cannot push a rule toward a skip. The crew
   starts no job and probes the model every `modelProbeMs` (one model request with the Fixer's model, in a throwaway
@@ -182,6 +191,31 @@ service, when Tirion denies a permission in three jobs in a row, or on an error 
   outage as a critical item. A job returned twice in a row while the one probe between reached the model is parked as
   `model_refused` (not critical, no new outage), and the night goes on with the next job; its report line says the
   model answered the probe but not that job.
+- **SonarQube or GitHub does not answer.** A GET or HEAD that fails at the network level or with 502, 503 or 504 is
+  tried up to 3 more times with backoff and full jitter (about 2, 8 and 20 s caps), never past its deadline or a stop;
+  a POST, PUT, PATCH or DELETE is never sent twice. When a job still gets no answer, it keeps its state and its last
+  checkpoint (a pushed branch or an open pull request stays) and an outage of that service starts: `outage.started`,
+  one plain Slack message, no new job and no merge. The crew probes the service with one cheap GET after about 1, 2, 5,
+  10, then every 15 minutes, with jitter and never past the window. The first answer writes `outage.ended` (service,
+  start, end, minutes, probes) and the job goes on from where it stopped. A refusal (4xx) or an answer that was read and
+  was bad parks the job as before. An outage never counts toward the circuit's cool-down; a job that gets no answer again right
+  after the service answered the probes is parked and does count. An outage that lasts to the window's end ends the
+  night with `window_closed`. If main's gate could not be read after a merge (no answer or no analysis in time), the
+  crew holds merges with its own text in `state/HOLD_MERGES`; after an outage it reads main's gate again and lifts only
+  that hold, with `merges.released_by_crew`, when the reading is complete and OK for main's current head. A red hold,
+  the start-of-night hold and a file a person wrote stay.
+- **A rate limit.** Each wait for a rate limit (403 or 429 with `Retry-After` or `x-ratelimit-reset`, or GitHub's
+  minute for a secondary limit) is one `http.limited` line: service, method, path without its query, status, wait in
+  seconds and the header that set it. A service still limited after 3 waits, or asking for a wait over 300 s, is an
+  outage of that service as above, except that the first probe waits for the reset time the headers named. The job
+  keeps its state and is never parked for a limit, however often it comes back, and a limit never counts toward
+  the circuit's cool-down.
+- **A merge with no clear answer.** When a merge (or the opening of a pull request) got no clear answer and the job was
+  parked with that intent still open, the crew asks GitHub again at the start of each round, and only asks: the call is
+  never sent again. A pull request merged at the tested head makes the job MERGED with GitHub's merge commit, after the
+  same check of main's gate as any merge. A pull request that exists is recorded on the job, which stays parked.
+  Anything else leaves the job parked and resolves the intent. No answer leaves both for the next round. Each check is
+  one `intent.reconciled` line.
 - **Limits.** Once a limit is used up, no new job starts and the crew watches until the window closes. The stop note
   names every used-up limit and when it was reached. The counts come from the database, so a restart resets nothing.
   The window also counts from the start of the run in the database.
@@ -194,7 +228,7 @@ in `src/config/limits.ts`.
 The Sentinel also watches the active job's last change. When it has not moved for `stepTimeoutMs` plus 10 minutes, it
 writes one critical `job.stalled` line (one Slack message per job and step). At twice that age, the crew stops with
 `stalled`, exit 5, and systemd restarts it from the last checkpoint. The crew's own waits (pacing, an idle round, the
-scout's retry, a model outage) never count: none while one lasts, and the age counts from its end.
+scout's retry, a model outage, an outage of SonarQube or GitHub) never count: none while one lasts, and the age counts from its end.
 
 The limits:
 
@@ -456,7 +490,7 @@ decision.
 |---|---|
 | 0 | `window_closed`, `operator_stop` |
 | 2 | `preflight_failed`, or another crew is already running |
-| 3 | `circuit_open`, `crash_loop` |
+| 3 | `crash_loop`, or `circuit_open` of a night an older crew closed (the crew now cools down instead) |
 | 4 | `fatal` |
 | 5 | `stalled` |
 
@@ -525,7 +559,7 @@ ends as `fatal`, with a critical Slack message.
 
 | Route | Messages |
 |---|---|
-| `critical` | A BLOCKER or CRITICAL issue over the limits or not fixed, a job of any severity parked for a critical reason (`conflict`, `orphan_alive`, `permission_denied`, `review_changed_files`, `unexplained`, `worktree_tampered`) or quarantined, led by the reason, a broken invariant, a job that stopped moving (`job.stalled`, once per job and step), a stop for `crash_loop`, `circuit_open`, `fatal` or `preflight_failed` (with its problems, masked), safe mode (not built yet), crew down |
+| `critical` | A BLOCKER or CRITICAL issue over the limits or not fixed, a job of any severity parked for a critical reason (`conflict`, `git_failed`, `orphan_alive`, `permission_denied`, `review_changed_files`, `unexplained`, `worktree_tampered`) or quarantined, led by the reason, a broken invariant, a job that stopped moving (`job.stalled`, once per job and step), a stop for `crash_loop`, `circuit_open`, `fatal` or `preflight_failed` (with its problems, masked), safe mode (not built yet), crew down |
 | `report` | The hourly summary, the report at every stop (the Morning Report when the window closed, else `Stop report: <reason>`), the probe message, the previews |
 
 When the model cannot be reached, `critical` gets "The model is not reachable" once per outage, with the sign-in fix
@@ -607,8 +641,12 @@ is optional too: a missing voice venv or missing model files are no problem, and
 `voice/SHA256SUMS` give one `voice:` warning, and the night's briefing is read by flite.
 When the probe before the night says the model cannot be reached, the `tirion` check of the probe's provider profile is
 only a warning too: a lost sign-in is an outage, not a broken host. The crew writes `preflight.warning`, begins the
-outage with its one critical message and waits for the model as it does mid-night. Every other problem still stops the
-start, and a failed start sends one critical message with its problems (once per set of problems, so a restart with
+outage with its one critical message and waits for the model as it does mid-night. A start that continues a night
+that is open in the state (after a crash, a kill or a failed start) treats `github`, `clone` and `sonarqube` the same
+way: a failure is a `preflight.warning` line ending in "the continued night starts all the same and waits for the
+service", and the outage path waits with probes, so a restart during an outage does not use up systemd's start limit.
+A refused credential is still a problem there, and a first start of a night keeps all three strict. Every other problem
+still stops the start, and a failed start sends one critical message with its problems (once per set of problems, so a restart with
 the same problems sends nothing new).
 A kill switch present at the start is not a preflight problem: the crew stops as `operator_stop`, as at any other time.
 `preflight.vortex` records whether Tirion's optional SonarQube add-on was ready; the crew does not use it ("off"), and
@@ -736,8 +774,8 @@ shows the journal.
 | Exit 2: `preflight_failed`, or the lock is held | Restarts after 30 s, with a longer pause each time, up to 5 minutes |
 | A crash or a kill (a signal) | Restarts the same way, and the crew resumes the night from SQLite |
 | Exit 5: `stalled` | Restarts the same way, and the crew resumes the job from its last checkpoint. Three in a row without a new checkpoint are a crash loop |
-| Exit 3: `circuit_open`, `crash_loop`. Exit 4: `fatal` | Never restarts. The crew wrote its own report |
-| More than 5 starts in an hour, or no Node | The unit stays failed, and `night-crew-down.service` writes the crew-down record |
+| Exit 3: `crash_loop` (or an older crew's `circuit_open`). Exit 4: `fatal` | Never restarts. The crew wrote its own report |
+| More than 20 starts in an hour, or no Node | The unit stays failed, and `night-crew-down.service` writes the crew-down record |
 
 **Reboot.** `night-crew-boot.service` runs `night-open`. It starts the crew only when the newest night is unfinished and
 its last start crashed, was killed or failed its preflight. After a finished night, `operator_stop`, `circuit_open`,

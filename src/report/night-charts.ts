@@ -168,6 +168,7 @@ const PARK_GROUPS: Readonly<Record<ParkReason, ParkGroup>> = {
   main_moved: "branch",
   review_changed_files: "review",
   review_undecided: "review",
+  git_failed: "safety",
   orphan_alive: "safety",
   permission_denied: "safety",
   unexplained: "safety",
@@ -184,6 +185,7 @@ export const PARK_ADVICE: Readonly<Record<ParkReason, { readonly level: FlagLeve
   fixer_runs_used: { level: "warning", suggestion: "nothing to do: the job waits for tonight's Fixer runs" },
   gate_not_ok: { level: "warning", suggestion: "read the gate's conditions on SonarQube for that commit" },
   gate_unavailable: { level: "warning", suggestion: "check that SonarQube answers before tonight's start" },
+  git_failed: { level: "serious", suggestion: "read git's message in the job's log; remove a stale .lock file in the clone if git names one" },
   head_changed: { level: "serious", suggestion: "check who pushed to the branch, then close or rebuild it" },
   main_moved: { level: "warning", suggestion: "nothing to do: the next night starts from the new main" },
   model_refused: { level: "warning", suggestion: "check the model sign-in and the job's brief" },
@@ -425,12 +427,14 @@ export class ChartFacts {
       const gate = item.lines?.[0];
       const pr = prNumberOf(gate?.data?.["pr"]);
       const url = pullRequestUrl(this.links, pr);
+      const unread = gate?.data?.["when"] === "after_merge" && gate.result === "unavailable";
+      const held = gate === undefined || !unread ? undefined : this.story.mainGateHoldWords(gate, v);
       return [
         {
           level: "critical",
-          title: "Main's SonarQube gate is red",
-          why: `the gate read ${v(gate?.data?.["status"])}${pr === undefined ? "" : ` after pull request ${pr}`}, so merges are held`,
-          suggestion: MAIN_RED_FIX,
+          title: held === undefined ? "Main's SonarQube gate is red" : "Main's SonarQube gate could not be read",
+          why: held === undefined ? `the gate read ${v(gate?.data?.["status"])}${pr === undefined ? "" : ` after pull request ${pr}`}, so merges are held` : `the gate ${held.words}, so merges are held`,
+          suggestion: held?.fix ?? MAIN_RED_FIX,
           ...(url === undefined || pr === undefined ? {} : { link: { label: `pull request ${pr}`, url } }),
         },
       ];

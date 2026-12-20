@@ -43,16 +43,47 @@ function toMessage(row: Record<string, SQLOutputValue>): SlackMessage {
 export class SlackMessageStore {
   constructor(private readonly db: Database) {}
 
-  /** Saves a message unless one with the same key was saved within `dedupeMs`. Returns whether it was saved. */
+  /** Saves a message unless one with the same key, its own or one it covers, was saved within `dedupeMs`. Returns whether it was saved. */
   enqueue(message: NewSlackMessage, at: string, dedupeMs: number): boolean {
     return atomically(this.db, () => {
-      const seen = this.db.prepare("SELECT 1 FROM slack_messages WHERE message_key = ? AND created_at >= ? LIMIT 1").get(message.key, before(at, dedupeMs));
-      if (seen !== undefined) return false;
-      this.db
-        .prepare("INSERT INTO slack_messages (run_id, kind, route, message_key, body, created_at, next_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
-        .run(message.runId, message.kind, message.route, message.key, message.body, at, at);
+      if (this.seen(message.key, before(at, dedupeMs))) return false;
+      this.insert(message, at);
       return true;
     });
+  }
+
+  /**
+   * Saves one message for the keys not saved within `dedupeMs`, its own or covered by another message, and records every
+   * key it covers, so none of them is sent again. `build` gets those keys in order. Returns them; none means nothing was
+   * saved.
+   */
+  enqueueCovering(keys: readonly string[], at: string, dedupeMs: number, build: (fresh: readonly string[]) => NewSlackMessage): readonly string[] {
+    return atomically(this.db, () => {
+      const since = before(at, dedupeMs);
+      const fresh = [...new Set(keys)].filter((key) => !this.seen(key, since));
+      if (fresh.length === 0) return [];
+      const id = this.insert(build(fresh), at);
+      const cover = this.db.prepare("INSERT OR IGNORE INTO slack_message_keys (message_id, message_key, created_at) VALUES (?, ?, ?)");
+      for (const key of fresh) cover.run(id, key, at);
+      return fresh;
+    });
+  }
+
+  /** The keys a message covers, in the order they were saved. */
+  keysOf(id: number): string[] {
+    return this.db.prepare("SELECT message_key FROM slack_message_keys WHERE message_id = ? ORDER BY rowid").all(id).map((row) => String(row["message_key"]));
+  }
+
+  private seen(key: string, since: string): boolean {
+    const own = this.db.prepare("SELECT 1 FROM slack_messages WHERE message_key = ? AND created_at >= ? LIMIT 1").get(key, since);
+    return own !== undefined || this.db.prepare("SELECT 1 FROM slack_message_keys WHERE message_key = ? AND created_at >= ? LIMIT 1").get(key, since) !== undefined;
+  }
+
+  private insert(message: NewSlackMessage, at: string): number {
+    const { lastInsertRowid } = this.db
+      .prepare("INSERT INTO slack_messages (run_id, kind, route, message_key, body, created_at, next_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
+      .run(message.runId, message.kind, message.route, message.key, message.body, at, at);
+    return Number(lastInsertRowid);
   }
 
   /** Claims the oldest due message, critical ones first. A claim older than `claimMs` counts as released. */

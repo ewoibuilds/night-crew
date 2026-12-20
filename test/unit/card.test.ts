@@ -54,6 +54,17 @@ test("the pull request has a readable title and a plain summary, and none of Son
   assert.deepEqual(lines.slice(-3, -1), ["**Crew details**", ""]);
 });
 
+test("the behaviour row shows the Breaker's notes from the run log, after the verdict", async (t) => {
+  const night = TestNight.with(t, { 1: {} });
+  const notes = "no library code changed: the change touches only tests";
+  night.adapters = { ...night.adapters, behaviour: { compare: async () => ({ verdict: "not_covered", notes, noLibraryChange: true }) } };
+  assert.equal(await night.run(), "window_closed");
+  const body = night.world.state.pullRequests[0]?.body ?? "";
+  assert.match(body, /\n\| Behaviour proof \| not covered \| no library code changed: the change touches only tests; only broken stops a merge; \d+\.\d s \|\n/);
+  const [step] = night.events("step.done").filter(({ data }) => data?.["step"] === "break");
+  assert.equal(step?.data?.["behaviour_notes"], notes);
+});
+
 test("a pr-only job's card has the held closing line", async (t) => {
   const night = TestNight.with(t, { 1: { file: "library/settings_1.txt" } });
   assert.equal(await night.run(), "window_closed");

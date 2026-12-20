@@ -22,19 +22,41 @@ export interface CriticalJob {
 }
 
 /**
+ * How a SKIPPED job ended: `policy_skip` when the autonomy table or a rule row of src/config/autonomy.ts (the Python 3.10
+ * rules among them) gave it the mode `skip`, a decision the team already made; else `over_limits` (the risk limit, a
+ * denied path or another limit). Undefined for a job that was not skipped. The job's mode is the one its `job.state`
+ * line records; an older line without it counts as over the limits.
+ */
+export type SkipOutcome = "policy_skip" | "over_limits";
+
+export function skipOutcome(state: unknown, mode: unknown): SkipOutcome | undefined {
+  if (state !== "SKIPPED") return undefined;
+  return mode === "skip" ? "policy_skip" : "over_limits";
+}
+
+/** The severity as read, or "" when it was not recorded or does not fit. */
+export const severityOf = (severity: unknown): string => (typeof severity === "string" && SEVERITY.test(severity) ? severity : "");
+
+/** A BLOCKER or CRITICAL issue the team's own table skipped: never a critical item, never a Slack alert. */
+export const isPolicySkippedCritical = (state: unknown, mode: unknown, severity: unknown): boolean =>
+  skipOutcome(state, mode) === "policy_skip" && CRITICAL_SEVERITIES.has(severityOf(severity));
+
+/**
  * The one rule for a critical job, shared by the notifier (which sends the critical message) and the reports (which
  * lead with it): a quarantined job or a park for a critical reason, whatever the severity; or a BLOCKER or CRITICAL issue
- * that was parked, quarantined or skipped as over the limits.
+ * that was parked, quarantined or skipped as over the limits. A skip by policy (`skipOutcome`) is never critical.
  */
-export function criticalJob(state: unknown, park: unknown, severity: unknown): CriticalJob | undefined {
-  const level = typeof severity === "string" && SEVERITY.test(severity) ? severity : "";
+export function criticalJob(state: unknown, park: unknown, severity: unknown, mode?: unknown): CriticalJob | undefined {
+  const level = severityOf(severity);
   const criticalPark = (state === "PARKED" && isParkReason(park) && isCriticalPark(park)) || state === "QUARANTINED";
   if (criticalPark && !CRITICAL_SEVERITIES.has(level)) {
     const why = state === "QUARANTINED" ? "quarantined" : String(park);
     return { kind: "stopped", severity: level, why, lead: `A job was stopped: ${why}` };
   }
   if (!CRITICAL_SEVERITIES.has(level)) return undefined;
-  if (state === "SKIPPED") return { kind: "over_limits", severity: level, lead: `A ${level} issue is over the limits` };
+  const skipped = skipOutcome(state, mode);
+  if (skipped === "policy_skip") return undefined;
+  if (skipped === "over_limits") return { kind: "over_limits", severity: level, lead: `A ${level} issue is over the limits` };
   if (state === "PARKED" || state === "QUARANTINED") return { kind: "not_fixed", severity: level, lead: `A ${level} issue was not fixed` };
   return undefined;
 }
