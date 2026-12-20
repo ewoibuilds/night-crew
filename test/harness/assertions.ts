@@ -21,7 +21,8 @@ export function assertOneOfEverything(night: TestNight): void {
 }
 
 export function assertNothingRepeated(night: TestNight): void {
-  const rounds = new Set(night.events("round.start").map(({ data }) => data?.["round"])).size;
+  // Rounds are numbered per night, and a stop that finishes the night makes the next start a new night with round 1.
+  const rounds = new Set(night.events("round.start").map(({ run_id, data }) => `${run_id} ${String(data?.["round"])}`)).size;
   assert.equal(night.world.calls("scout").length, rounds, "the issues were read once per round");
   for (const name of ONCE_PER_ATTEMPT) {
     const subjects = night.world.calls(name).map(({ subject }) => subject);
@@ -58,6 +59,14 @@ export function assertRestarts(night: TestNight, expected: number): void {
   const cutShort = lines.filter((line) => /^- (crashed|stopped) at .+, started again at .+, but stopped again before it could continue$/.test(line));
   assert.equal(resumed.length, night.events("crew.resumed").length, "resumes in the Morning Report");
   assert.equal(resumed.length + cutShort.length, expected, "continued starts in the Morning Report");
+}
+
+/** A kill or a hang-up never finishes the night: every start continued the same run, with the same window end. */
+export function assertOneNight(night: TestNight): void {
+  const starts = night.events("crew.start");
+  assert.equal(new Set(starts.map(({ run_id }) => run_id)).size, 1, "every start belongs to the same night");
+  assert.equal(new Set(starts.map(({ data }) => data?.["window_end"])).size, 1, "every start has the same window end");
+  assert.deepEqual(night.events("night.closed"), [], "no night was closed at a start");
 }
 
 export function assertResumedAt(night: TestNight, step: string): void {

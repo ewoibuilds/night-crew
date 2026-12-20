@@ -13,6 +13,7 @@ import { machineProblems } from "./doctor/machine.js";
 import { FatalError, STOP_EXIT_CODES, type StopReason } from "./domain/stop-reasons.js";
 import { CrewMailbox } from "./omega/mailbox.js";
 import { runNight } from "./omega/night-run.js";
+import { nightWindowText } from "./omega/night-window.js";
 import { nowMs, windowEnd, windowNote } from "./omega/rounds.js";
 import { NO_HOOKS, type CrewFolders, type CrewHooks, type CrewServices } from "./omega/services.js";
 import { Heartbeat } from "./process/heartbeat.js";
@@ -40,7 +41,7 @@ import type { ModelProbeAnswer } from "./adapters/types.js";
 import { createMask, type Mask } from "./runlog/mask.js";
 import { LogDamagedError, RunLog } from "./runlog/writer.js";
 import { DatabaseDamagedError, SchemaVersionError } from "./store/database.js";
-import { wasCrash, type Start } from "./store/runs.js";
+import { wasCrash, windowEndOf, type ClosedNight, type Start } from "./store/runs.js";
 import { CrewStore } from "./store/store.js";
 import { safePath } from "./util/safe-path.js";
 import { linkSettingsOf, type LinkSettings } from "./domain/links.js";
@@ -105,6 +106,8 @@ interface OpenedCrew {
   readonly log: RunLog;
   readonly start: Start;
   readonly last: LastStop | undefined;
+  /** The previous start crashed, whether or not this start continues its night. */
+  readonly previousCrashed: boolean;
   readonly inCrashLoop: boolean;
   readonly notifier: Notifier | undefined;
   /** The probe of the model before the night opened, or undefined when no probe is set up. */
@@ -124,6 +127,12 @@ function lastStop(store: CrewStore, log: RunLog, runId: string | undefined): Las
   const line = readEvents(log.root, runId).at(-1);
   if (runId === undefined || previous === undefined || line === undefined) return undefined;
   return { at: line.time, crashed: wasCrash(previous) };
+}
+
+/** Why this start did not continue the open night it found. */
+function closedNightText({ runId, reason, windowEnd }: ClosedNight): string {
+  if (reason === "window_closed") return `night ${runId} was closed late, at the next start: its window ended at ${windowEnd}`;
+  return `night ${runId} was closed at the next start: it stopped with ${reason}, which finishes the night`;
 }
 
 /** The words of the start line for main's gate as read before the night opened. */
@@ -146,7 +155,7 @@ function openCrew(
   const store = CrewStore.open(files.database);
   try {
     const log = new RunLog(folders.runs, mask, clock);
-    const unfinished = store.runs.unfinished();
+    const { continued: unfinished, closed } = store.runs.chooseNight(clock.now(), limits.nightWindowMs);
     const runId = unfinished ?? newRunId(clock.now());
     const journal = new Journal(store.outbox, log, clock, runId);
     // Listens before the catch-up, so a line a crash left out still becomes its message.
@@ -167,9 +176,15 @@ function openCrew(
     const last = lastStop(store, log, unfinished);
     const recent = store.runs.recent(CRASH_LOOP);
     const inCrashLoop = recent.length === CRASH_LOOP && recent.every((start) => wasCrash(start) && start.checkpoints === 0);
+    const previousCrashed = recent[0] !== undefined && wasCrash(recent[0]);
 
-    const start = store.runs.begin(runId, self.pid, clock.now().toISOString());
+    const startedNow = clock.now().toISOString();
+    const start = store.runs.begin(runId, self.pid, startedNow);
     const { perNight, nightWindowMs, idleRescanMs, value } = limits;
+    const startedAt = store.runs.startedAt(runId);
+    const windowEnd = new Date(windowEndOf(startedAt, nightWindowMs)).toISOString();
+    const night = nightWindowText({ continued: unfinished !== undefined, startedAt, windowEnd, now: startedNow });
+    say(night);
     const autonomy = options.autonomy ?? AUTONOMY;
     const main = mainGateFacts(mainAtStart);
     // Main's newest analysis is red: the night starts with merges held, by the same switch the owner uses.
@@ -186,6 +201,10 @@ function openCrew(
         max_pull_requests: perNight.pullRequests,
         max_merges: perNight.merges,
         window_ms: nightWindowMs,
+        // The night this start belongs to, in UTC, and the same in words for a person.
+        night_started_at: startedAt,
+        window_end: windowEnd,
+        night,
         idle_rescan_ms: idleRescanMs,
         max_wasted_share: value.maxWastedShare,
         // The switch as read at the start, in the words of the decision card. It is read again at every merge.
@@ -201,6 +220,11 @@ function openCrew(
         ...(last === undefined ? {} : { stopped_at: last.at, crashed: last.crashed }),
       },
     });
+    if (closed !== undefined) {
+      const result = closedNightText(closed);
+      say(result);
+      journal.write({ agent: "supervisor", event: "night.closed", result, data: { run_id: closed.runId, reason: closed.reason, window_end: closed.windowEnd } });
+    }
     journal.write({
       agent: "supervisor",
       event: "gate.main",
@@ -223,7 +247,7 @@ function openCrew(
       ...(options.githubRepo === undefined ? {} : { githubRepo: options.githubRepo }),
     };
     const services = { runId, startId: start.id, folders, store, journal, mailbox, adapters, limits, mask, stop, processes, hooks, dryRun, autonomy, ...project };
-    return { services, log, start, last, inCrashLoop, notifier, modelAtStart, continuedNight: unfinished !== undefined };
+    return { services, log, start, last, previousCrashed, inCrashLoop, notifier, modelAtStart, continuedNight: unfinished !== undefined };
   } catch (error) {
     store.close();
     throw error;
@@ -240,7 +264,7 @@ async function recordVortex({ adapters, journal }: CrewServices): Promise<void> 
 }
 
 async function work(opened: OpenedCrew, preflight: NonNullable<CrewOptions["preflight"]>): Promise<StopRequest> {
-  const { services, last, inCrashLoop, modelAtStart, continuedNight } = opened;
+  const { services, last, previousCrashed, inCrashLoop, modelAtStart, continuedNight } = opened;
   if (inCrashLoop) return { reason: "crash_loop", note: `${CRASH_LOOP} crashes in a row without a new checkpoint` };
   const answer = await preflight({ modelReachable: modelAtStart?.reachable, continuedNight });
   const { problems, warnings } = isProblemList(answer) ? { problems: answer, warnings: [] } : answer;
@@ -248,7 +272,7 @@ async function work(opened: OpenedCrew, preflight: NonNullable<CrewOptions["pref
   for (const warning of warnings) services.journal.write({ agent: "supervisor", event: "preflight.warning", result: warning });
   if (problems.length > 0) return { reason: "preflight_failed", note: problems.join("; "), problems };
   await recordVortex(services);
-  await resumeCrew(services, last);
+  await resumeCrew(services, last, previousCrashed);
   // Before the first scout: a model that cannot be reached starts the night waiting, not spending its first jobs.
   settleModelAtStart(services, modelAtStart);
   await runNight(services);
@@ -261,10 +285,10 @@ function startWatches({ services, start, notifier }: OpenedCrew, self: HostProce
   const { stop, limits, folders, adapters, journal, store } = services;
   notifier?.start((facts) => journal.write(facts));
   const files = stateFiles(folders.state);
-  const operatorStop = (note: string, graceMs?: number): void => {
+  const operatorStop = (note: string, graceMs?: number, reason: "operator_stop" | "hangup" = "operator_stop"): void => {
     noteSwitches(journal, folders.state, "changed");
     journal.write({ agent: "supervisor", event: "stop.asked", result: note });
-    stop.ask({ reason: "operator_stop", note }, graceMs);
+    stop.ask({ reason, note }, graceMs);
   };
   const heartbeat = new Heartbeat(files.heartbeat, self, adapters.clock);
   heartbeat.start(limits.heartbeatMs);
@@ -278,7 +302,8 @@ function startWatches({ services, start, notifier }: OpenedCrew, self: HostProce
     () => clearTimeout(window),
     () => stop.dispose(),
     startSentinel(services),
-    handleSignals((signal) => operatorStop(signal, limits.signalGraceMs)),
+    // A hang-up is a lost terminal, not a person ending the night, so the next start continues it (see `endsNight`).
+    handleSignals((signal) => operatorStop(signal, limits.signalGraceMs, signal === "SIGHUP" ? "hangup" : "operator_stop")),
     watchKillSwitch(files.killSwitch, () => operatorStop("kill switch"), limits.killSwitchPollMs),
     installLastResort(lastResortFor(services, () => store.runs.recent(1)[0]?.id === start.id)),
   ];
@@ -383,7 +408,8 @@ async function finish(
  * After an operator stop is asked (a signal or the kill switch), the processes the crew started may die of the same
  * signal and fail their step. Such an error belongs to the stop. A `FatalError` is still fatal.
  */
-const isPartOfStop = (asked: StopRequest, error: unknown): boolean => asked.reason === "operator_stop" && !(error instanceof FatalError);
+const isPartOfStop = (asked: StopRequest, error: unknown): boolean =>
+  (asked.reason === "operator_stop" || asked.reason === "hangup") && !(error instanceof FatalError);
 
 async function runOpened(options: CrewOptions, opened: OpenedCrew, self: HostProcess): Promise<StopReason> {
   const { services } = opened;

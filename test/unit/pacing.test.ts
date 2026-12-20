@@ -3,6 +3,7 @@ import { test } from "node:test";
 import type { CrewLimits } from "../../src/config/limits.js";
 import type { NightLimit } from "../../src/store/night-counts.js";
 import type { Clock } from "../../src/util/clock.js";
+import { asIfKilled } from "../support/crash.js";
 import { FAST_LIMITS, TestNight } from "../support/night.js";
 
 const WINDOW = FAST_LIMITS.nightWindowMs;
@@ -24,11 +25,12 @@ function crashingClock(base: Clock): Clock {
   };
 }
 
-/** Runs the night until it crashes in its first long wait, then lets it go on with the usual clock. */
+/** Runs the night until it is killed in its first long wait, then lets it go on with the usual clock. */
 async function crashInAWait(night: TestNight, limits: CrewLimits): Promise<void> {
   const clock = night.adapters.clock;
   night.adapters = { ...night.adapters, clock: crashingClock(clock) };
   assert.equal(await night.run({ limits }), "fatal");
+  asIfKilled(night);
   night.adapters = { ...night.adapters, clock };
 }
 

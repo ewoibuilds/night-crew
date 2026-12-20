@@ -498,7 +498,7 @@ decision.
 
 | Exit code | Stop reasons |
 |---|---|
-| 0 | `window_closed`, `operator_stop` |
+| 0 | `window_closed`, `operator_stop`, `hangup` (SIGHUP: the terminal went away) |
 | 2 | `preflight_failed`, or another crew is already running |
 | 3 | `crash_loop`, or `circuit_open` of a night an older crew closed (the crew now cools down instead) |
 | 4 | `fatal` |
@@ -780,17 +780,24 @@ shows the journal.
 
 | How the crew ended | What systemd does |
 |---|---|
-| Exit 0: `window_closed`, `operator_stop` | Nothing. A person starts the next night |
+| Exit 0: `window_closed`, `operator_stop`, `hangup` | Nothing. A person starts the next night |
 | Exit 2: `preflight_failed`, or the lock is held | Restarts after 30 s, with a longer pause each time, up to 5 minutes |
 | A crash or a kill (a signal) | Restarts the same way, and the crew resumes the night from SQLite |
 | Exit 5: `stalled` | Restarts the same way, and the crew resumes the job from its last checkpoint. Three in a row without a new checkpoint are a crash loop |
 | Exit 3: `crash_loop` (or an older crew's `circuit_open`). Exit 4: `fatal` | Never restarts. The crew wrote its own report |
 | More than 20 starts in an hour, or no Node | The unit stays failed, and `night-crew-down.service` writes the crew-down record |
 
-**Reboot.** `night-crew-boot.service` runs `night-open`. It starts the crew only when the newest night is unfinished and
-its last start crashed, was killed or failed its preflight. After a finished night, `operator_stop`, `circuit_open`,
-`crash_loop` or `fatal`, a reboot starts nothing. A night whose window passed during the reboot starts, stops at once
-with `window_closed` and writes its report.
+**New night or continued night.** A stop that needs a person finishes the night: `window_closed`, `operator_stop` (the
+kill switch, `systemctl stop`, Ctrl+C, a shutdown), `crash_loop`, `fatal` and an older crew's `circuit_open`. The next
+start then opens a new night with a full window. A start continues the open night, with the window it already had,
+only when the last start ended without a clean stop (a kill, a power loss, an OOM kill), or with `hangup`, `stalled` or
+`preflight_failed`. An open night whose window has passed is never continued: the next start closes it as
+`window_closed`, writes a `night.closed` line, and opens a new night. The first log line (`crew.start`), the service
+journal and the start message in Slack say which it is and when the window ends, in UTC and in the report's time zone.
+
+**Reboot.** `night-crew-boot.service` runs `night-open`. It follows the same rule: it starts the crew only when the newest
+night is unfinished, its window has not passed, and its last start crashed, was killed, hung up, stalled or failed its
+preflight. After a finished night, or a stop that needs a person, a reboot starts nothing.
 
 **Watchdog.** When the heartbeat is stale, the Watchdog kills the crew process once, but only when it can prove it is the
 process that wrote the heartbeat (pid, start time and boot). `Restart=` brings the crew back. A beat after that ends the
@@ -856,7 +863,8 @@ scripts/pull-the-plug.sh
 ```
 
 It starts the crew against fake services, kills it with `kill -9` at a random step, starts it again, and prints where it
-went on and how every job ended. You can choose the point and the signal:
+went on, that it continued the same night with the same window end, and how every job ended. You can choose the point
+and the signal:
 
 ```sh
 scripts/pull-the-plug.sh state:VERIFYING

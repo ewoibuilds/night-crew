@@ -6,6 +6,7 @@ import type { TirionResult } from "../../src/adapters/tirion-result.js";
 import type { Builder } from "../../src/adapters/types.js";
 import { STOP_EXIT_CODES } from "../../src/domain/stop-reasons.js";
 import { StopControl } from "../../src/process/stop-control.js";
+import { NEW_RUN } from "../../src/report/morning-report.js";
 import { FakeSlack } from "../fakes/slack-server.js";
 import { GOOD } from "../fakes/world.js";
 import { crash } from "../support/crash.js";
@@ -39,6 +40,7 @@ test("every stop reason has the exit code of the design", () => {
   assert.deepEqual(STOP_EXIT_CODES, {
     window_closed: 0,
     operator_stop: 0,
+    hangup: 0,
     preflight_failed: 2,
     circuit_open: 3,
     crash_loop: 3,
@@ -64,7 +66,7 @@ test("a second supervisor stops at once and leaves the log alone", async (t) => 
   assert.ok(linesBefore > 0);
 });
 
-test("the kill switch finishes the current step, and the night goes on when it is removed", async (t) => {
+test("the kill switch finishes the current step and the night; once it is removed, a start opens a new night and the job goes on", async (t) => {
   const night = TestNight.with(t, { 1: {} });
   const file = join(night.folders.state, "STOP");
   const stop = new StopControl();
@@ -80,8 +82,13 @@ test("the kill switch finishes the current step, and the night goes on when it i
   assert.match(reportOf(night), /Last stop: operator\\_stop/);
   rmSync(file);
   assert.equal(await night.run(), "window_closed");
-  assert.equal(night.jobs()[0]?.state, "MERGED");
-  assert.match(reportOf(night), /stopped at \d\d:\d\d \S+, picked up at \d\d:\d\d \S+ from step 5 of 17 \(fingerprint\)/);
+  const starts = night.events("crew.start");
+  assert.deepEqual(starts.map(({ result }) => result), [NEW_RUN, NEW_RUN]);
+  assert.notEqual(starts[0]?.run_id, starts[1]?.run_id);
+  assert.equal(starts[1]?.data?.["window_end"], new Date(Date.parse(String(starts[1]?.data?.["night_started_at"])) + FAST_LIMITS.nightWindowMs).toISOString());
+  // The candidate is carried into the new night from its checkpoint: the Fixer is not asked again.
+  assert.deepEqual(night.jobs(), [{ issue: "AZ-1", state: "MERGED", park: null, attempts: 1 }]);
+  assert.equal(night.world.calls("fixer").length, 1);
 });
 
 test("the preflight learns whether this start continues an open night: a first start is not, a restart after a failed preflight is", async (t) => {

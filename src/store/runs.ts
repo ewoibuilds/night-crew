@@ -24,6 +24,22 @@ function toStart(row: Record<string, SQLOutputValue>): Start {
   };
 }
 
+/** An open run that a start finished instead of continuing it. */
+export interface ClosedNight {
+  readonly runId: string;
+  /** The last stop, which finishes the night, or `window_closed` when the window passed while the crew was down. */
+  readonly reason: StopReason;
+  readonly windowEnd: string;
+}
+
+/** The run a start continues, if any, and the open run it closed instead. */
+export interface NightChoice {
+  readonly continued: string | undefined;
+  readonly closed: ClosedNight | undefined;
+}
+
+export const windowEndOf = (startedAt: string, windowMs: number): number => Date.parse(startedAt) + windowMs;
+
 /** A run is one night. It has one start for every time the process came up. */
 export class RunStore {
   constructor(private readonly db: Database) {}
@@ -31,6 +47,36 @@ export class RunStore {
   unfinished(): string | undefined {
     const row = this.db.prepare("SELECT run_id FROM runs WHERE finished_at IS NULL ORDER BY started_at DESC LIMIT 1").get();
     return row === undefined ? undefined : String(row["run_id"]);
+  }
+
+  /**
+   * The open run, if this start may continue it. A run whose last stop finishes the night (see `endsNight`), left open by
+   * an older crew, is finished at that stop. A run whose window has passed is finished now, as `window_closed`. Either
+   * way the start opens a new run.
+   */
+  chooseNight(now: Date, windowMs: number): NightChoice {
+    const runId = this.unfinished();
+    if (runId === undefined) return { continued: undefined, closed: undefined };
+    const windowEnd = windowEndOf(this.startedAt(runId), windowMs);
+    const last = this.lastStart(runId);
+    const endedAt = last?.endedAt ?? null;
+    const stop = endedAt === null ? null : (last?.stopReason ?? null);
+    if (endedAt !== null && stop !== null && endsNight(stop)) {
+      this.finish(runId, endedAt);
+      return { continued: undefined, closed: { runId, reason: stop, windowEnd: new Date(windowEnd).toISOString() } };
+    }
+    if (windowEnd > now.getTime()) return { continued: runId, closed: undefined };
+    this.finish(runId, now.toISOString());
+    return { continued: undefined, closed: { runId, reason: "window_closed", windowEnd: new Date(windowEnd).toISOString() } };
+  }
+
+  lastStart(runId: string): Start | undefined {
+    const row = this.db.prepare("SELECT * FROM starts WHERE run_id = ? ORDER BY start_id DESC LIMIT 1").get(runId);
+    return row === undefined ? undefined : toStart(row);
+  }
+
+  private finish(runId: string, at: string): void {
+    this.db.prepare("UPDATE runs SET finished_at = ? WHERE run_id = ? AND finished_at IS NULL").run(at, runId);
   }
 
   startedAt(runId: string): string {
@@ -59,7 +105,7 @@ export class RunStore {
   end(start: Pick<Start, "id" | "runId">, reason: StopReason, at: string): void {
     inTransaction(this.db, () => {
       this.db.prepare("UPDATE starts SET ended_at = ?, stop_reason = ? WHERE start_id = ?").run(at, reason, start.id);
-      if (endsNight(reason)) this.db.prepare("UPDATE runs SET finished_at = ? WHERE run_id = ?").run(at, start.runId);
+      if (endsNight(reason)) this.finish(start.runId, at);
     });
   }
 }

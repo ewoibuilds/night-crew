@@ -4,7 +4,7 @@ import type { CrewLimits } from "../config/limits.js";
 import { criticalJob } from "../domain/critical-jobs.js";
 import { COVERED_NOTE } from "../domain/job-key.js";
 import { CREW_NAME } from "../report/crew-name.js";
-import { NEW_RUN } from "../report/morning-report.js";
+import { CONTINUED_RUN, NEW_RUN } from "../report/morning-report.js";
 import type { EventFacts } from "../runlog/journal.js";
 import type { Mask } from "../runlog/mask.js";
 import { NIGHT_LIMITS } from "../store/night-counts.js";
@@ -300,13 +300,16 @@ export class Notifier {
       const content = criticalContent(`The crew stopped: ${line.result}.`, note?.split("\n", 1)[0] ?? line.result, notes);
       return { kind: "crew_stop", key: `crew_stop:${runId}:${line.result}`, content: { ...content, title: `${CREW_NAME} stopped: ${line.result}` } };
     }
-    if (line.event === "crew.start" && line.result === NEW_RUN) {
+    if (line.event === "crew.start" && (line.result === NEW_RUN || line.result === CONTINUED_RUN)) {
       const gate = line.data?.["main_gate"];
       const main = typeof gate === "string" ? { gate, sha: text(line.data?.["main_gate_sha"]) || null, heldByCrew: line.data?.["held_by_crew"] === true } : undefined;
       const reachable = line.data?.["model_reachable"];
       const model = typeof reachable === "boolean" ? reachable : undefined;
-      const content = nightStartContent(line.data?.["hold_merges"] === true, this.options.autonomy ?? AUTONOMY, main, model);
-      return { kind: "night_start", key: `night_start:${runId}`, content };
+      // The crew's own sentence: a new or a continued night, and when its window ends, in UTC and the report's zone.
+      const night = text(line.data?.["night"]) || undefined;
+      const content = nightStartContent(line.data?.["hold_merges"] === true, this.options.autonomy ?? AUTONOMY, main, model, night);
+      // A continued night is told once, so restarts within the night send nothing more: its window does not change.
+      return { kind: "night_start", key: line.result === NEW_RUN ? `night_start:${runId}` : `night_start:${runId}:continued`, content };
     }
     // Both are built from the crew's own times and counts only; Tirion's message in the line is never read here.
     if (line.event === "model.unavailable") {

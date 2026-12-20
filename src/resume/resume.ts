@@ -65,12 +65,16 @@ async function repairMailbox(services: CrewServices): Promise<void> {
   if (again > 0) journal.write({ agent: "supervisor", event: "mailbox.recovered", result: `${again} delivered again`, data: { again } });
 }
 
-/** Brings the crew back to a state it can explain. The order matters: nothing may run beside a leftover process. */
-export async function resumeCrew(services: CrewServices, last: LastStop | undefined): Promise<void> {
+/**
+ * Brings the crew back to a state it can explain. The order matters: nothing may run beside a leftover process. `last` is
+ * set only when this start continues its night. `crashed` says whether the previous start crashed, also when that
+ * finished its night (a `fatal` stop), so a job the crew keeps crashing on is still counted.
+ */
+export async function resumeCrew(services: CrewServices, last: LastStop | undefined, crashed: boolean = last?.crashed === true): Promise<void> {
   await stopLeftovers(services);
   await reconcileIntents(services);
   await repairMailbox(services);
-  await resumeJobs(services, last?.crashed === true);
+  await resumeJobs(services, crashed);
   await tidyWorktrees(services);
   if (last === undefined) return;
   const { jobId, step, number, of, round } = resumePoint(services);

@@ -162,10 +162,17 @@ export interface MainGateAtStartFacts {
 }
 
 /**
- * Sent once when a new run starts: the merge switch as read at the start, main's gate, and the autonomy table the night
- * runs with. The switch is read again at every merge, so it can change during the night.
+ * Sent once when a new run starts, and once when a start first continues a run: whether the night is new or continued
+ * and when its window ends, the merge switch as read at the start, main's gate, and the autonomy table the night runs
+ * with. The switch is read again at every merge, so it can change during the night.
  */
-export function nightStartContent(holdMerges: boolean, autonomy: AutonomyTable, main?: MainGateAtStartFacts, modelReachable?: boolean): SlackContent {
+export function nightStartContent(
+  holdMerges: boolean,
+  autonomy: AutonomyTable,
+  main?: MainGateAtStartFacts,
+  modelReachable?: boolean,
+  night?: string,
+): SlackContent {
   const switchWords = mergeSwitchWords(holdMerges);
   const mainGate = main === undefined ? [] : [{ label: "Main's gate", value: main.sha === null ? main.gate : `${main.gate} at ${main.sha}` }];
   const model =
@@ -175,6 +182,7 @@ export function nightStartContent(holdMerges: boolean, autonomy: AutonomyTable, 
     severity: heldByCrew || modelReachable === false ? "warning" : "info",
     fact: switchWords,
     parts: [
+      ...(night === undefined ? [] : [{ type: "lines" as const, lines: [night] }]),
       { type: "fields", fields: [{ label: "Merge switch", value: `${switchWords} (state/HOLD_MERGES ${holdMerges ? "present" : "absent"})` }, ...mainGate, ...model] },
       ...(heldByCrew
         ? [

@@ -91,4 +91,5 @@ export async function pullThePlug(t: TestContext, point: KillPoint, signal: Plug
   check.assertLogIsWhole(night);
   check.assertRestarts(night, quarantine ? 3 : 1);
   check.assertResumedAt(night, point.resumesAt[signal]);
+  check.assertOneNight(night);
 }
