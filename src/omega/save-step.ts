@@ -1,4 +1,5 @@
 import { autonomyOfJob } from "../config/autonomy.js";
+import { handoffReason } from "../domain/agent-handoffs.js";
 import { isCriticalPark, isTerminal, type JobState, type ParkReason } from "../domain/states.js";
 import { parked, type StepResult } from "../domain/step-result.js";
 import { JOB_STEPS, STATE_AFTER, stepNumber, type CrewRole, type JobStep } from "../domain/steps.js";
@@ -6,6 +7,7 @@ import { UnknownTransitionError } from "../domain/transitions.js";
 import type { Job } from "../store/jobs.js";
 import { sumOf, type TokenSpend } from "../store/tokens.js";
 import { limitText, MAX_EVIDENCE_BYTES, MAX_FINDING_BYTES } from "../util/limit-text.js";
+import { saveHandoff } from "./agent-handoff.js";
 import { beginOutage } from "./model-outage.js";
 import { timeOf, type CrewServices } from "./services.js";
 
@@ -129,7 +131,11 @@ function saveInTransaction(services: CrewServices, update: JobUpdate, to: JobSta
     const { step, nextStep, workflowHash, body } = checkpoint;
     store.checkpoints.save({ jobKey: job.key, step, nextStep, workflowHash, body });
     store.deliveries.finish(job.key, at);
-    store.deliveries.ensure(job.key, nextStep, actor, at);
+    const attemptNumber = saved.attemptId === null ? undefined : store.attempts.get(saved.attemptId)?.number;
+    const reason = handoffReason(step, result.result, attemptNumber);
+    store.deliveries.ensure(job.key, nextStep, actor, at, (delivery) =>
+      saveHandoff(journal, delivery, reason, { key: job.key, attemptId: saved.attemptId }),
+    );
   }
   return saved;
 }

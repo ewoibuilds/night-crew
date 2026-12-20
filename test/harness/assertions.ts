@@ -27,6 +27,8 @@ export function assertNothingRepeated(night: TestNight): void {
     const subjects = night.world.calls(name).map(({ subject }) => subject);
     assert.deepEqual(subjects, [...new Set(subjects)], `${name} ran twice for one attempt`);
   }
+  const handoffs = night.events("agent.handoff").map(({ data }) => data?.["delivery"]);
+  assert.deepEqual(handoffs, [...new Set(handoffs)], "one agent.handoff line per delivery");
 }
 
 export function assertFirstAttempt(night: TestNight, issueKey: string, status: "killed" | "running"): void {

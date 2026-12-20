@@ -3,6 +3,7 @@ import { scout, type ScoutReport } from "../agents/scout.js";
 import { jobKey } from "../domain/job-key.js";
 import { passed } from "../domain/step-result.js";
 import { NIGHT_STEPS, STEP_ROLES, type CrewRole, type NightStep } from "../domain/steps.js";
+import { saveHandoff } from "./agent-handoff.js";
 import { runRole } from "./runtime.js";
 import { saveUpdate } from "./save-step.js";
 import { nightThread, timeOf, type CrewServices } from "./services.js";
@@ -19,7 +20,11 @@ async function nightStep(
   const { store, journal, mailbox, limits, runId } = services;
   const thread = nightThread(runId, round);
   if (store.deliveries.isDone(thread, step)) return false;
-  const delivery = store.transaction(() => store.deliveries.ensure(thread, step, sender, timeOf(services)));
+  const reason = step === "scout" ? "round_started" : "issues_found";
+  const delivery = store.transaction(() =>
+    store.deliveries.ensure(thread, step, sender, timeOf(services), (created) => saveHandoff(journal, created, reason, undefined, { round })),
+  );
+  journal.publish();
   await mailbox.send(delivery);
   await mailbox.claim(delivery, limits.stepTimeoutMs + limits.leaseMarginMs);
   const saveWork = await runRole(STEP_ROLES[step], () => work(delivery.createdAt));

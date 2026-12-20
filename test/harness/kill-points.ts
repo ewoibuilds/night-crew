@@ -63,6 +63,12 @@ export const KILL_POINTS: readonly KillPoint[] = [
     resumesAt: { SIGKILL: "plan", SIGHUP: "lease" },
   },
   {
+    // The Fixer's candidate is saved and handed to the Verifier, in the same transaction as the CANDIDATE state.
+    name: "handoff:candidate_ready",
+    matches: ({ event, result }: LogLine) => event === "agent.handoff" && result === "candidate_ready",
+    resumesAt: same("fingerprint"),
+  },
+  {
     name: "round:scouted:2",
     matches: ({ event, data }: LogLine) => event === "step.done" && data?.["step"] === "scout" && data["round"] === 2,
     resumesAt: same("plan"),
