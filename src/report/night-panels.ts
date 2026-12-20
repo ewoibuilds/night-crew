@@ -162,13 +162,14 @@ export class NightPanels extends PageParts {
 
   /** One stacked bar of how the jobs ended, each segment named with its count below it. */
   ended(): string {
-    const { merged, held, parked, skipped, superseded, open } = this.facts.charts.outcomes;
+    const { merged, held, parked, skipped, superseded, alreadyHadPr, open } = this.facts.charts.outcomes;
     const title = "How the jobs ended";
     const segments = [
       { word: "merged", count: merged, fill: OUTCOME_FILL.merged },
       { word: "held for a person", count: held, fill: OUTCOME_FILL.held },
       { word: "parked", count: parked, fill: OUTCOME_FILL.parked },
       { word: "skipped", count: skipped, fill: OUTCOME_FILL.skipped },
+      { word: "already had a pull request", count: alreadyHadPr, fill: OUTCOME_FILL.skipped },
       { word: "other (superseded or still open)", count: superseded + open, fill: OUTCOME_FILL.other },
     ];
     const total = segments.reduce((sum, { count }) => sum + count, 0);

@@ -3,6 +3,8 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { createAttemptId } from "../../src/domain/attempt-id.js";
+import { jobKey } from "../../src/domain/job-key.js";
+import { sha256 } from "../../src/util/hash.js";
 import { openDatabase, SchemaVersionError } from "../../src/store/database.js";
 import { StaleGenerationError } from "../../src/store/jobs.js";
 import { MIGRATIONS, SCHEMA, SCHEMA_VERSION } from "../../src/store/schema.js";
@@ -22,6 +24,18 @@ test("finding the same issue twice keeps one job", (t) => {
   const store = storeWithJob(t);
   assert.equal(store.transaction(() => store.jobs.insert(JOB_KEY, FACTS, "scout", AT)), false);
   assert.equal(store.jobs.all().length, 1);
+});
+
+test("the jobs of one issue are found whatever their file's hash, and no other issue's", (t) => {
+  const store = storeWithJob(t);
+  const changed = { ...FACTS, fileHash: sha256("changed") };
+  const other = { ...FACTS, issueKey: "AZ-2" };
+  store.transaction(() => {
+    store.jobs.insert(jobKey(changed), changed, "scout", "2026-12-18T00:00:00.000Z");
+    store.jobs.insert(jobKey(other), other, "scout", AT);
+  });
+  assert.deepEqual(store.jobs.ofIssue("AZ-1").map(({ key }) => key), [JOB_KEY, jobKey(changed)]);
+  assert.deepEqual(store.jobs.ofIssue("AZ-3"), []);
 });
 
 test("a write with an old generation is refused", (t) => {

@@ -1,10 +1,20 @@
 import { isText, NoAnswerError } from "../adapters/ask.js";
 import type { AnalysedIssues, FoundIssue } from "../adapters/types.js";
+import { jobKey } from "../domain/job-key.js";
+import { coveringJob, type Cover } from "../omega/issue-cover.js";
 import { askAdapter, pause, type CrewServices } from "../omega/services.js";
 import type { IssueFacts } from "../store/jobs.js";
 
+/** An issue found again whose earlier job's pull request still covers it: no new job is made. */
+export interface KnownIssue {
+  readonly facts: IssueFacts;
+  readonly cover: Cover;
+}
+
 export interface ScoutReport {
   readonly issues: readonly IssueFacts[];
+  /** Issues that already have a pull request. They get a `scout.known` line and no job. */
+  readonly known: readonly KnownIssue[];
   /** Undefined when SonarQube gave no number. The report then says so. */
   readonly openIssues: number | undefined;
 }
@@ -78,6 +88,22 @@ async function unchangedSince(services: CrewServices, { commit, issues }: Analys
 }
 
 /**
+ * Sets apart the issues that would make a new job while another job of the same issue has an open pull request, or one
+ * merged in the last day. A job key the store already has makes no new job, so it is not looked at.
+ */
+async function setApartKnown(services: CrewServices, facts: readonly IssueFacts[]): Promise<Pick<ScoutReport, "issues" | "known">> {
+  const issues: IssueFacts[] = [];
+  const known: KnownIssue[] = [];
+  for (const issue of facts) {
+    const key = jobKey(issue);
+    const cover = services.store.jobs.get(key) === undefined ? await coveringJob(services, issue.issueKey, key) : undefined;
+    if (cover === undefined) issues.push(issue);
+    else known.push({ facts: issue, cover });
+  }
+  return { issues, known };
+}
+
+/**
  * Reads the open issues of the analysis of main's head. While SonarQube still answers for an older commit, the scout
  * waits for the new analysis until the gate deadline, counted from `startedAt`. After the deadline it keeps only the
  * issues of files that did not change since the analysed commit. Returns undefined when a stop cut the wait short.
@@ -95,7 +121,7 @@ export async function scout(services: CrewServices, startedAt: string): Promise<
     else if (adapters.clock.now().getTime() >= deadline) facts = await unchangedSince(services, found, head, await adapters.worktrees.fetchMain());
     if (facts !== undefined) {
       recordSkipped(services, found);
-      return { issues: facts, openIssues: await countOpenIssues(services) };
+      return { ...(await setApartKnown(services, facts)), openIssues: await countOpenIssues(services) };
     }
     if (!waiting) {
       const data = { analysed: found.commit, head, until: new Date(deadline).toISOString() };

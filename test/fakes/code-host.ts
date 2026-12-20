@@ -69,6 +69,11 @@ export class FakeCodeHost implements CodeHost {
     return publicPart(this.find(number));
   }
 
+  async deleteBranch(branch: string): Promise<void> {
+    this.world.count("delete_branch", branch);
+    this.world.change(({ branches }) => ({ branches: Object.fromEntries(Object.entries(branches).filter(([name]) => name !== branch)) }));
+  }
+
   /** A head that already holds main moves main to it. Otherwise GitHub makes a merge commit of main and the head. */
   async merge({ number, expectedHeadSha }: { readonly number: number; readonly expectedHeadSha: string }): Promise<void> {
     this.world.count("merge", `${number} ${expectedHeadSha}`);

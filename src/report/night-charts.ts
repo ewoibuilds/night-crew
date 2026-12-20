@@ -55,7 +55,13 @@ export interface Outcomes {
   readonly held: number;
   readonly parked: number;
   readonly skipped: number;
+  /** Superseded for any reason but the one below. */
   readonly superseded: number;
+  /**
+   * Issues found again while an earlier pull request still covered them: no new job, or a job superseded before its
+   * push or pull request. Neither parked nor failed.
+   */
+  readonly alreadyHadPr: number;
   readonly open: number;
   /** Parked and quarantined jobs by reason, most first. */
   readonly parkedBy: readonly { readonly reason: string; readonly words: string; readonly group: ParkGroup; readonly count: number }[];
@@ -356,10 +362,12 @@ export class ChartFacts {
     const held = stateCount(HELD);
     const parked = stateCount("PARKED", "QUARANTINED");
     const skipped = stateCount("SKIPPED");
-    const superseded = stateCount("SUPERSEDED");
+    const already = this.story.alreadyHadPullRequest();
+    const superseded = stateCount("SUPERSEDED") - already.jobs;
     // Only jobs that were worked on count as open; a job only found and planned is not an outcome yet.
     const worked = ends.filter(({ data }) => !["DISCOVERED", "PLANNED"].includes(String(data?.["state"]))).length;
-    return { merged, held, parked, skipped, superseded, open: worked - merged - held - parked - skipped - superseded, parkedBy };
+    const open = worked - merged - held - parked - skipped - superseded - already.jobs;
+    return { merged, held, parked, skipped, superseded, alreadyHadPr: already.issues.length, open, parkedBy };
   }
 
   ruleScores(): RuleScore[] {
@@ -544,7 +552,7 @@ export const EMPTY_CHARTS: NightCharts = {
   lanes: [],
   handoffs: [],
   handoffPairs: [],
-  outcomes: { merged: 0, held: 0, parked: 0, skipped: 0, superseded: 0, open: 0, parkedBy: [] },
+  outcomes: { merged: 0, held: 0, parked: 0, skipped: 0, superseded: 0, alreadyHadPr: 0, open: 0, parkedBy: [] },
   ruleScores: [],
   suggestions: [],
   flags: [],

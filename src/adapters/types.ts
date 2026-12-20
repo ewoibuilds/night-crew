@@ -155,6 +155,8 @@ export interface CodeHost {
   findPullRequest(branch: string): Promise<PullRequest | undefined>;
   openPullRequest(request: { readonly branch: string; readonly title: string; readonly body: string }): Promise<PullRequest>;
   pullRequest(number: number): Promise<PullRequest>;
+  /** Deletes one of the crew's own branches from the fork. A branch that is already gone is no error. */
+  deleteBranch(branch: string): Promise<void>;
   merge(request: { readonly number: number; readonly expectedHeadSha: string }): Promise<void>;
   /** The merge commit of a merged pull request, or undefined while it is not merged. */
   mergeCommit(number: number): Promise<string | undefined>;

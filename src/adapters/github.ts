@@ -344,6 +344,12 @@ export class GitHub implements CodeHost {
     return toPullRequest(found);
   }
 
+  /** Only a crew branch is ever deleted. 404 and 422 mean the reference is already gone. */
+  async deleteBranch(branch: string): Promise<void> {
+    if (!branch.startsWith("nightcrew/")) throw new Error("The crew deletes only its own branches.");
+    await this.http.request({ method: "DELETE", path: `${this.repoPath}/git/refs/heads/${refPath(branch)}`, accept: [404, 422] });
+  }
+
   /** Merges only when the head is still the expected commit. Main is read afterwards, never assumed. */
   async merge({ number, expectedHeadSha }: { readonly number: number; readonly expectedHeadSha: string }): Promise<void> {
     const answer = await this.http.request({

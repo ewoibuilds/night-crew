@@ -77,7 +77,7 @@ test("lanes go on after a restart line, and no span crosses it", () => {
 
 test("outcomes count how each job ended, and parks by reason, most first", () => {
   const { outcomes } = charts(roughNight());
-  assert.deepEqual({ ...outcomes, parkedBy: undefined }, { merged: 1, held: 1, parked: 3, skipped: 0, superseded: 0, open: 0, parkedBy: undefined });
+  assert.deepEqual({ ...outcomes, parkedBy: undefined }, { merged: 1, held: 1, parked: 3, skipped: 0, superseded: 0, alreadyHadPr: 0, open: 0, parkedBy: undefined });
   assert.deepEqual(outcomes.parkedBy.map(({ reason, count, group }) => [reason, count, group]), [
     ["attempts_exhausted", 2, "model"],
     ["review_undecided", 1, "review"],

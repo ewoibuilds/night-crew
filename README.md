@@ -169,6 +169,16 @@ the count again and carries on. The Morning Report counts that time apart from w
   Only a denied path or a risk over the limit skips a job.
 - **The right analysis.** After a merge, the Scout waits for SonarQube to analyse the head of main, up to the gate
   deadline. After the deadline it plans only files that are the same in the analysed commit and on main.
+- **One pull request per issue.** A job key holds the file's hash, so an issue whose file changed is a new job. Before
+  the Scout makes one, it looks at every job of the same issue key. When one is PR_OPEN, held for a person with its pull
+  request still open, or merged less than 24 hours ago (SonarQube may list a fixed issue until its next analysis), no
+  job is made: the Scout writes `scout.known` with the issue, the earlier job and its pull request, and the round counts
+  it under `already_has_pr`. GitHub is asked only about a held job's pull request; no answer counts as open. A pull
+  request closed without a merge lets a new job start. The same check runs before a job's push and before it opens its
+  pull request: a job whose issue is already covered ends SUPERSEDED ("another pull request already covers this
+  issue"), nothing is pushed or opened, and a branch it already pushed is deleted. The Morning Report, the dashboards
+  and the hourly Slack summary count these as "already had a pull request", never as parked or failed; Slack names the
+  count only when it is above zero.
 - **Pacing.** The night's limits are spread over its window. For each limit, the share allowed so far is
   `ceil(limit * elapsed / window)`, at least 1. A new job starts only when every count is below its share. Otherwise the
   crew writes `round.wait` and waits for the next share. With the starting limits, a new job can start about every 13

@@ -9,7 +9,7 @@ import { nightThread } from "../../src/omega/services.js";
 import { StopControl } from "../../src/process/stop-control.js";
 import { sha256 } from "../../src/util/hash.js";
 import { commitId, type FakeWorld } from "../fakes/world.js";
-import { FAST_LIMITS, TestNight } from "../support/night.js";
+import { FAST_LIMITS, issue, TestNight } from "../support/night.js";
 import { waitUntil } from "../support/wait.js";
 
 const MINUTE = 60_000;
@@ -183,6 +183,97 @@ test("after the gate deadline the stale path also fetches main once per scout", 
   assert.deepEqual([stale?.data?.["kept"], stale?.data?.["dropped"]], [1, 1]);
   assert.equal(perScout[0], 1, "one fetch for two issues");
   assert.deepEqual(perScout, perScout.map(() => 1));
+});
+
+/** A file whose changes are pr-only, so its job opens a pull request and ends held for a person. */
+const PR_ONLY_FILE = "library/settings_1.txt";
+
+/** Another merge changes the file the issue is in, and the issue stays open: the scout finds it with a new file hash. */
+function changeFileOnMain(night: TestNight, file: string, line: string): void {
+  night.world.commitOnMain((files) => ({ ...files, [file]: `${files[file] ?? ""}${line}\n` }));
+}
+
+/** The lines of the latest night only. */
+const lastNight = (night: TestNight, name: string) => {
+  const runs = night.events("crew.start").map(({ run_id }) => run_id);
+  const last = runs.at(-1);
+  return night.events(name).filter(({ run_id }) => run_id === last);
+};
+
+const jobStates = (night: TestNight): string[] => night.withStore((store) => store.jobs.ofIssue("AZ-1").map(({ state }) => state));
+
+test("a held job's issue found again with a changed file gets no new job and one scout.known line per scout", async (t) => {
+  const night = TestNight.with(t, { 1: { file: PR_ONLY_FILE } });
+  assert.equal(await night.run(), "window_closed");
+  assert.deepEqual(jobStates(night), ["HELD_FOR_PERSON"]);
+  const held = night.withStore((store) => store.jobs.all()[0]);
+  changeFileOnMain(night, PR_ONLY_FILE, "# another merge");
+
+  assert.equal(await night.run(), "window_closed");
+  assert.deepEqual(jobStates(night), ["HELD_FOR_PERSON"], "no second job, so no second pull request");
+  assert.equal(night.world.state.pullRequests.length, 1);
+  const known = lastNight(night, "scout.known");
+  const scouts = lastNight(night, "step.done").filter(({ data }) => data?.["step"] === "scout");
+  assert.equal(known.length, scouts.length, "one line for each scout of the night");
+  assert.deepEqual(known.filter(({ data }) => data?.["round"] === 1).length, 1);
+  const [first] = known;
+  assert.deepEqual(
+    [first?.data?.["issue"], first?.data?.["job"], first?.data?.["pr"], first?.data?.["state"], first?.data?.["github"]],
+    ["AZ-1", held?.key, 1, "HELD_FOR_PERSON", "open"],
+  );
+  assert.match(String(first?.result), /^issue AZ-1 already has pull request 1 \(job AZ-1\.[^ ]+, HELD_FOR_PERSON\), no new job$/);
+  assert.ok(scouts.every(({ data }) => data?.["already_has_pr"] === 1), "each round counts it");
+});
+
+test("a held job whose pull request was closed without a merge lets a new job start for the issue", async (t) => {
+  const night = TestNight.with(t, { 1: { file: PR_ONLY_FILE } });
+  assert.equal(await night.run(), "window_closed");
+  night.world.change(({ pullRequests }) => ({ pullRequests: pullRequests.map((item) => ({ ...item, status: "closed" })) }));
+  changeFileOnMain(night, PR_ONLY_FILE, "# another merge");
+
+  assert.equal(await night.run(), "window_closed");
+  assert.deepEqual(jobStates(night).sort((a, b) => (a < b ? -1 : Number(a > b))), ["HELD_FOR_PERSON", "HELD_FOR_PERSON"], "the new job opened pull request 2");
+  assert.deepEqual(night.world.state.pullRequests.map(({ number, status }) => [number, status]), [[1, "closed"], [2, "open"]]);
+  assert.deepEqual(lastNight(night, "scout.known").filter(({ data }) => data?.["round"] === 1), []);
+});
+
+test("an issue still listed after its job merged less than a day ago gets no new job", async (t) => {
+  const night = TestNight.with(t, { 1: {} });
+  assert.equal(await night.run(), "window_closed");
+  assert.deepEqual(jobStates(night), ["MERGED"]);
+  // SonarQube still lists the fixed issue until its next analysis, and another merge changed its file.
+  night.world.change(({ issues }) => ({ issues: [...issues, { ...issue(1) }] }));
+  changeFileOnMain(night, "library/module_1.py", "# another merge");
+  const { codeHost } = night.adapters;
+  let asked = 0;
+  const pullRequest: typeof codeHost.pullRequest = async (number) => {
+    asked += 1;
+    return codeHost.pullRequest(number);
+  };
+  night.adapters = { ...night.adapters, codeHost: Object.assign(Object.create(codeHost) as typeof codeHost, { pullRequest }) };
+
+  assert.equal(await night.run(), "window_closed");
+  assert.deepEqual(jobStates(night), ["MERGED"]);
+  const [first] = lastNight(night, "scout.known");
+  assert.deepEqual([first?.data?.["state"], first?.data?.["pr"], first?.data?.["github"]], ["MERGED", 1, undefined], "the store decides, GitHub is not asked");
+  assert.equal(asked, 0);
+});
+
+test("when GitHub gives no answer about a held job's pull request, no duplicate job is made", async (t) => {
+  const night = TestNight.with(t, { 1: { file: PR_ONLY_FILE } });
+  assert.equal(await night.run(), "window_closed");
+  changeFileOnMain(night, PR_ONLY_FILE, "# another merge");
+  const { codeHost } = night.adapters;
+  const pullRequest: typeof codeHost.pullRequest = async () => {
+    throw new Error("502 Bad Gateway");
+  };
+  night.adapters = { ...night.adapters, codeHost: Object.assign(Object.create(codeHost) as typeof codeHost, { pullRequest }) };
+
+  assert.equal(await night.run(), "window_closed");
+  assert.deepEqual(jobStates(night), ["HELD_FOR_PERSON"]);
+  assert.equal(night.world.state.pullRequests.length, 1);
+  const [first] = lastNight(night, "scout.known");
+  assert.deepEqual([first?.data?.["pr"], first?.data?.["github"]], [1, "no_answer"]);
 });
 
 test("issues without a line are left out, and the log says how many", async (t) => {

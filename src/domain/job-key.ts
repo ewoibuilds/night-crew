@@ -17,6 +17,29 @@ export function jobKey({ issueKey, rule, fileHash }: JobKeyParts): string {
   return `${encode(issueKey)}.${encode(rule)}.${fileHash}`;
 }
 
+/** SonarQube may still list a fixed issue until its next analysis, so a merge this recent still covers its issue. */
+export const MERGED_COVER_MS = 24 * 60 * 60_000;
+
+/** The reason a job ends SUPERSEDED when another job's pull request already covers its issue. */
+export const COVERED_NOTE = "another pull request already covers this issue";
+
+/**
+ * Whether a job's pull request covers its issue, by the crew's own records. `covered`: a pull request is open (PR_OPEN,
+ * or held without a recorded number) or merged less than `MERGED_COVER_MS` ago. `ask`: a held job's pull request may
+ * have been closed or merged by a person since, which only GitHub can tell. `none`: no pull request covers the issue.
+ */
+export function coverByState(
+  { state, prNumber }: { readonly state: string; readonly prNumber: number | null },
+  updatedAt: string | undefined,
+  now: Date,
+): "covered" | "ask" | "none" {
+  if (state === "PR_OPEN") return "covered";
+  if (state === "HELD_FOR_PERSON") return prNumber === null ? "covered" : "ask";
+  if (state !== "MERGED") return "none";
+  const mergedAt = updatedAt === undefined ? Number.NaN : Date.parse(updatedAt);
+  return now.getTime() - mergedAt < MERGED_COVER_MS ? "covered" : "none";
+}
+
 /** One branch per attempt, so a branch name never takes another commit. The fork's workflow analyses `nightcrew/**`. */
 export function branchName(key: string, attemptNumber: number): string {
   if (!Number.isInteger(attemptNumber) || attemptNumber < 1) throw new Error("An attempt number starts at 1.");

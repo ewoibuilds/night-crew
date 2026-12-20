@@ -384,3 +384,23 @@ test("held jobs are one line per reason with their pull requests, then the merge
   assert.match(sectionOf(report), /merged 1000 \(1 job\), held 2000 \(1 job\), parked 0 \(0 jobs\)/);
   assert.match(sectionOf(report), /- Tokens on jobs that did not merge: 0%, not counting jobs held for a person\n/);
 });
+
+/** Rehearsal 4's issue found again in two rounds, and a job superseded before its push, all while pull requests are open. */
+const ALREADY_COVERED_NIGHT: readonly LogLine[] = [
+  line("00:00", "crew.start", "new run", LIMITS),
+  line("00:01", "scout.known", "issue AZ-1 already has pull request 25", { issue: "AZ-1", job: "AZ-1.old", state: "HELD_FOR_PERSON", pr: 25, round: 1 }),
+  line("00:31", "scout.known", "issue AZ-1 already has pull request 25", { issue: "AZ-1", job: "AZ-1.old", state: "HELD_FOR_PERSON", pr: 25, round: 2 }),
+  jobLine("AZ-2.new", "00:40", "step.done", "push: superseded", { step: "push", covered_by: "AZ-2.old", pr: 26 }),
+  jobLine("AZ-2.new", "00:40", "job.state", "SUPERSEDED", { ...WHERE, issue: "AZ-2", state: "SUPERSEDED", from: "ANALYSING", note: "another pull request already covers this issue" }),
+  line("01:00", "crew.stop", "window_closed"),
+];
+
+test("issues that already had a pull request are counted once each, as neither parked nor failed nor superseded", () => {
+  const facts = reportFacts(ALREADY_COVERED_NIGHT, "UTC");
+  const { alreadyHadPr, superseded, parked, open } = facts.charts.outcomes;
+  assert.deepEqual({ alreadyHadPr, superseded, parked, open }, { alreadyHadPr: 2, superseded: 0, parked: 0, open: 0 });
+  const report = buildReport(ALREADY_COVERED_NIGHT, "UTC");
+  assert.match(report, /Already had a pull request: 2 issues \(AZ-1, AZ-2\) found again while an earlier pull request still covers it, pull requests 25, 26; no second one was opened\./u);
+  assert.doesNotMatch(report, /superseded by newer work/u);
+  assert.doesNotMatch(report, /## 2\. What went wrong\n\n[^\n]*AZ-2/u);
+});

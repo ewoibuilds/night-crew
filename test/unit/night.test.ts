@@ -2,7 +2,10 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
+import { COVERED_NOTE, jobKey } from "../../src/domain/job-key.js";
+import type { CrewHooks } from "../../src/omega/services.js";
 import { verifyLog } from "../../src/runlog/verify.js";
+import { sha256 } from "../../src/util/hash.js";
 import { readLines } from "../support/files.js";
 import { TestNight } from "../support/night.js";
 
@@ -107,6 +110,69 @@ test("every Fixer and Reviewer run is saved with its own token count, and a miss
   assert.deepEqual(usd("fix"), [[20, 1], [50, 0]]);
   assert.deepEqual(usd("review"), [[0, 1]]);
   assert.deepEqual([end?.data?.["usd_micros"], end?.data?.["runs_without_usd"]], [70, 2]);
+});
+
+/** A file whose changes are pr-only, so its job opens a pull request and ends held for a person. */
+const PR_ONLY_FILE = "library/settings_1.txt";
+
+/** A night that holds AZ-1's pull request for a person, after which another merge changes the issue's file. */
+async function heldThenFileChanged(night: TestNight): Promise<string> {
+  assert.equal(await night.run(), "window_closed");
+  const sha = night.world.commitOnMain((files) => ({ ...files, [PR_ONLY_FILE]: `${files[PR_ONLY_FILE] ?? ""}# another merge\n` }));
+  return night.world.files(sha)[PR_ONLY_FILE] ?? "";
+}
+
+const jobsOfIssue = (night: TestNight) =>
+  night.withStore((store) => store.jobs.ofIssue("AZ-1").map(({ key, state, planNote, prNumber }) => ({ key, state, planNote, prNumber })));
+
+const supersededLine = (night: TestNight, key: string) =>
+  night.events("job.state").find(({ job_id, data }) => job_id === key && data?.["state"] === "SUPERSEDED");
+
+test("of two planned jobs for one issue, the later one is superseded before any push while the first one's pull request is open", async (t) => {
+  const night = TestNight.with(t, { 1: { file: PR_ONLY_FILE } });
+  const content = await heldThenFileChanged(night);
+  // A second job for the issue, found before the scout knew to set it apart, as rehearsal 4's was.
+  const [held] = jobsOfIssue(night);
+  const facts = night.withStore((store) => store.jobs.require(held?.key ?? ""));
+  const later = { ...facts, fileHash: sha256(content) };
+  const key = jobKey(later);
+  night.withStore((store) => store.transaction(() => store.jobs.insert(key, later, "scout", new Date().toISOString())));
+
+  assert.equal(await night.run(), "window_closed");
+  const states = Object.fromEntries(jobsOfIssue(night).map((job) => [job.key, job.state]));
+  assert.deepEqual(states, { [held?.key ?? ""]: "HELD_FOR_PERSON", [key]: "SUPERSEDED" });
+  const line = supersededLine(night, key);
+  assert.deepEqual([line?.data?.["from"], line?.data?.["note"]], ["ANALYSING", COVERED_NOTE]);
+  const branches = Object.keys(night.world.state.branches);
+  assert.ok(!branches.some((branch) => branch.includes(key)), "nothing of the later job was pushed");
+  assert.equal(night.world.state.pullRequests.length, 1, "and no pull request was opened");
+  assert.deepEqual(night.world.calls("delete_branch"), [], "no branch was on the fork to delete");
+  const step = night.events("step.done").find(({ job_id, data }) => job_id === key && data?.["step"] === "push");
+  assert.deepEqual([step?.result, step?.data?.["note"]], ["push: superseded", COVERED_NOTE]);
+  assert.deepEqual(night.events("invariant.broken"), []);
+});
+
+test("a job whose issue gets an open pull request after its push is superseded before its own opens, and its branch is deleted", async (t) => {
+  const night = TestNight.with(t, { 1: { file: PR_ONLY_FILE } });
+  await heldThenFileChanged(night);
+  // Closed without a merge, so a new job starts; the pull request opens again before the new job opens its own.
+  const setStatus = (status: "open" | "closed"): void =>
+    night.world.change(({ pullRequests }) => ({ pullRequests: pullRequests.map((item) => (item.number === 1 ? { ...item, status } : item)) }));
+  setStatus("closed");
+  const hooks: CrewHooks = {
+    reached: async (point) => {
+      if (point === "state:GATE_OK") setStatus("open");
+    },
+  };
+
+  assert.equal(await night.run({ hooks }), "window_closed");
+  const later = jobsOfIssue(night).find(({ state }) => state !== "HELD_FOR_PERSON");
+  assert.equal(later?.state, "SUPERSEDED");
+  assert.equal(supersededLine(night, later?.key ?? "")?.data?.["from"], "GATE_OK");
+  const deleted = night.world.calls("delete_branch").map(({ subject }) => subject);
+  assert.deepEqual(deleted, [`nightcrew/${later?.key ?? ""}/attempt-1`]);
+  assert.deepEqual(Object.keys(night.world.state.branches).filter((branch) => branch.includes(later?.key ?? "")), []);
+  assert.deepEqual(night.world.state.pullRequests.map(({ number }) => number), [1]);
 });
 
 test("a job whose two candidates fail is parked, and the next job still runs", async (t) => {

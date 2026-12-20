@@ -132,6 +132,11 @@ export class JobStore {
     return this.db.prepare("SELECT * FROM jobs ORDER BY rank, job_key").all().map(toJob);
   }
 
+  /** Every job of one SonarQube issue, whatever its file's hash, oldest change first. */
+  ofIssue(issueKey: string): Job[] {
+    return this.db.prepare("SELECT * FROM jobs WHERE issue_key = ? ORDER BY updated_at, job_key").all(issueKey).map(toJob);
+  }
+
   insert(key: string, facts: IssueFacts, actor: CrewRole, at: string): boolean {
     if (this.get(key) !== undefined) return false;
     this.db

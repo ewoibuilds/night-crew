@@ -62,6 +62,8 @@ export interface SummaryFacts {
   readonly heldBack: number;
   /** Jobs of this run the merge switch held for a person, from the store. */
   readonly mergesHeld: number;
+  /** Issues found again this run while an earlier pull request still covered them. Shown only when more than zero. */
+  readonly alreadyHadPr?: number;
 }
 
 /**
@@ -232,6 +234,7 @@ export function summaryContent(facts: SummaryFacts): SlackContent {
           { label: "Pull requests", value: String(facts.pullRequests) },
           { label: "Merges", value: String(facts.merges) },
           ...(facts.mergesHeld > 0 ? [{ label: "Merges held", value: `${facts.mergesHeld} (switch on)` }] : []),
+          ...((facts.alreadyHadPr ?? 0) > 0 ? [{ label: "Already had a pull request", value: String(facts.alreadyHadPr) }] : []),
           { label: "Limits used up", value: facts.usedUp.length === 0 ? "none" : facts.usedUp.join(", ") },
           { label: "Critical lines this hour", value: String(facts.criticalLines) },
           { label: "Slack backlog", value: `${facts.backlog}, repeats held back: ${facts.heldBack}` },
