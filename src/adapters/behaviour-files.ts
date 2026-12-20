@@ -20,10 +20,86 @@ function unescapeXml(text: string): string {
   });
 }
 
+const SPACE = /\s/u;
+const OPEN_TAG = "<testcase";
+const CLOSE_TAG = "</testcase>";
+
+const isNameStart = (code: number): boolean => (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || code === 95;
+const isWordChar = (code: number): boolean => isNameStart(code) || (code >= 48 && code <= 57);
+const isNameChar = (code: number): boolean => isWordChar(code) || code === 46 || code === 45;
+
+/** Strings in UTF-16 code unit order, the order `sort()` gives without a compare function. */
+const byCodeUnit = (a: string, b: string): number => (a < b ? -1 : Number(a > b));
+
+function skipSpaces(text: string, from: number): number {
+  let at = from;
+  while (at < text.length && SPACE.test(text.charAt(at))) at += 1;
+  return at;
+}
+
+/**
+ * The `name="value"` pairs of a tag, spaces allowed around `=`, values unescaped. One pass over the text: a name that
+ * is not followed by `=` and a quoted value is passed over, and the scan goes on after it.
+ */
 function attributes(text: string): Map<string, string> {
   const found = new Map<string, string>();
-  for (const match of text.matchAll(/([A-Za-z_][\w.-]*)\s*=\s*"([^"]*)"/gu)) found.set(match[1] ?? "", unescapeXml(match[2] ?? ""));
+  let at = 0;
+  while (at < text.length) {
+    if (!isNameStart(text.charCodeAt(at))) {
+      at += 1;
+      continue;
+    }
+    const nameStart = at;
+    at += 1;
+    while (at < text.length && isNameChar(text.charCodeAt(at))) at += 1;
+    let cursor = skipSpaces(text, at);
+    if (text.charAt(cursor) !== "=") continue;
+    cursor = skipSpaces(text, cursor + 1);
+    if (text.charAt(cursor) !== '"') continue;
+    const close = text.indexOf('"', cursor + 1);
+    if (close === -1) break;
+    found.set(text.slice(nameStart, at), unescapeXml(text.slice(cursor + 1, close)));
+    at = close + 1;
+  }
   return found;
+}
+
+/** The next index of `needle` at or after a position that never goes back, each part of the text searched once. */
+function forwardFinder(text: string, needle: string): (from: number) => number {
+  let found = -2;
+  return (from) => {
+    if (found === -1 || found >= from) return found;
+    found = text.indexOf(needle, from);
+    return found;
+  };
+}
+
+/**
+ * Each `testcase` element of a report: its attribute text and, unless it closes itself, its body up to the first
+ * `</testcase>`. An open tag without a closing tag is passed over. One pass over the report.
+ */
+function* testcases(xml: string): Generator<{ readonly attrs: string; readonly body: string }> {
+  const nextTagEnd = forwardFinder(xml, ">");
+  const nextClose = forwardFinder(xml, CLOSE_TAG);
+  let from = 0;
+  for (;;) {
+    const start = xml.indexOf(OPEN_TAG, from);
+    if (start === -1) return;
+    from = start + 1;
+    const attrsStart = start + OPEN_TAG.length;
+    if (attrsStart < xml.length && isWordChar(xml.charCodeAt(attrsStart))) continue;
+    const tagEnd = nextTagEnd(attrsStart);
+    if (tagEnd === -1) return;
+    if (tagEnd > attrsStart && xml.charAt(tagEnd - 1) === "/") {
+      yield { attrs: xml.slice(attrsStart, tagEnd - 1), body: "" };
+      from = tagEnd + 1;
+      continue;
+    }
+    const close = nextClose(tagEnd + 1);
+    if (close === -1) continue;
+    yield { attrs: xml.slice(attrsStart, tagEnd), body: xml.slice(tagEnd + 1, close) };
+    from = close + CLOSE_TAG.length;
+  }
 }
 
 /**
@@ -36,13 +112,13 @@ export function readJunit(xml: string): JunitReport | undefined {
   const passed = new Set<string>();
   const failed = new Set<string>();
   const skipped = new Set<string>();
-  for (const match of xml.matchAll(/<testcase\b([^>]*?)(?:\/>|>([\s\S]*?)<\/testcase>)/gu)) {
-    const attrs = attributes(match[1] ?? "");
+  for (const testcase of testcases(xml)) {
+    const attrs = attributes(testcase.attrs);
     const name = attrs.get("name");
     if (name === undefined || name === "") return undefined;
     const className = attrs.get("classname") ?? "";
     const id = className === "" ? name : `${className}::${name}`;
-    const body = match[2] ?? "";
+    const body = testcase.body;
     if (/<(failure|error)\b/u.test(body)) failed.add(id);
     else if (/<skipped\b/u.test(body)) skipped.add(id);
     else passed.add(id);
@@ -52,7 +128,7 @@ export function readJunit(xml: string): JunitReport | undefined {
     skipped.delete(id);
   }
   for (const id of passed) skipped.delete(id);
-  return { passed: [...passed].sort(), failed: [...failed].sort(), skipped: [...skipped].sort() };
+  return { passed: [...passed].sort(byCodeUnit), failed: [...failed].sort(byCodeUnit), skipped: [...skipped].sort(byCodeUnit) };
 }
 
 /**

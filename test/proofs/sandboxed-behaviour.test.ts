@@ -18,6 +18,7 @@ const VERIFY = fileURLToPath(new URL("../../../scripts/verify/", import.meta.url
 const BASE_SHA = "e".repeat(40);
 const FILE = "minilib/__init__.py";
 const BASE_CODE = "def value():\n    return 1\n\n\ndef other():\n    return 'x'\n";
+const byCodeUnit = (a: string, b: string): number => (a < b ? -1 : Number(a > b));
 const BASE_TESTS = "from minilib import other, value\n\n\ndef test_value():\n    assert value() == 1\n\n\ndef test_other():\n    assert other() == 'x'\n";
 
 /** The real py310 venv, as on the run host. Without it, or without pytest and coverage in it, the test is skipped. */
@@ -69,12 +70,12 @@ function fixture(t: TestContext, candidateLine: string): { behaviour: SandboxedB
 test("both pytest runs in the real sandbox: a candidate that changes a return value breaks a base test", async (t) => {
   if (!venvWorks(t) || !bwrapWorks(t)) return;
   const { behaviour, context } = fixture(t, "    return 2");
-  const before = readdirSync(context.worktree, { recursive: true }).sort();
+  const before = readdirSync(context.worktree, { recursive: true, encoding: "utf8" }).sort(byCodeUnit);
   const outcome = await behaviour.compare(context, { baseSha: BASE_SHA, candidateSha: "f".repeat(40) });
   assert.equal(outcome.verdict, "broken", outcome.notes);
   assert.equal(outcome.failedTests?.length, 1);
   assert.match(outcome.failedTests?.[0] ?? "", /test_value$/u);
-  assert.deepEqual(readdirSync(context.worktree, { recursive: true }).sort(), before, "no cache, bytecode or coverage file in the worktree");
+  assert.deepEqual(readdirSync(context.worktree, { recursive: true, encoding: "utf8" }).sort(byCodeUnit), before, "no cache, bytecode or coverage file in the worktree");
 });
 
 test("both pytest runs in the real sandbox: a candidate that keeps the value holds, and its changed line ran", async (t) => {
