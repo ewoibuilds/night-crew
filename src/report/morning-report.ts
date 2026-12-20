@@ -242,7 +242,7 @@ class Report {
       glance: [
         { label: "SonarQube open before", value: open("before") },
         { label: "SonarQube open after", value: open("after") },
-        { label: "Issues fixed", value: String(fixed) },
+        { label: "Fixes merged", value: String(fixed) },
         { label: "Pull requests merged", value: String(prs) },
         { label: "Held for a person", value: String(held) },
         { label: "Jobs parked", value: String(parked) },
@@ -431,6 +431,7 @@ export interface NightMoments {
 export interface ReportFacts {
   readonly runId: string;
   readonly stop?: { readonly reason: string; readonly time: string };
+  /** Jobs merged. Words say "fixed" only when SonarQube's before and after reads agree (`sonarAgrees`). */
   readonly fixed: number;
   /** Jobs held for a person, by policy or by the merge switch. Info, never a warning. */
   readonly held: number;

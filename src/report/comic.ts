@@ -8,6 +8,7 @@ import { escapeHtml } from "./html.js";
 import { localTime } from "./local-time.js";
 import type { ReportFacts } from "./morning-report.js";
 import { closingLine } from "./night-charts.js";
+import { sonarAgrees } from "./night-story.js";
 
 export type ComicAgent = "scout" | "planner" | "fixer" | "verifier" | "gate" | "reviewer" | "watchdog";
 
@@ -187,7 +188,9 @@ export function comicPanels(facts: ReportFacts, options: ComicOptions = {}): Com
   const merged = new Set(facts.changes.map(({ prText }) => prText)).size;
   // The same flags as the headline: a flag title can hold a value from the log, so it is masked like one.
   const needs = v(closingLine(facts));
-  const totals = { fixed: facts.fixed, merged, parked: facts.parked };
+  // "Fixed" only when SonarQube's before and after reads agree, as in the headline.
+  const tally = sonarAgrees(facts.fixed, facts.openBefore, facts.openAfter) ? `${facts.fixed} fixed, ${merged} merged` : `${plural(facts.fixed, "fix", "fixes")} merged`;
+  const parkedWords = `${facts.parked} parked`;
   placed.push({
     at: Number.POSITIVE_INFINITY,
     panel: {
@@ -197,9 +200,9 @@ export function comicPanels(facts: ReportFacts, options: ComicOptions = {}): Com
       speaker: "watchdog",
       words: say(
         [
-          (t: string) => `${t}. Fixed ${totals.fixed}, merged ${totals.merged}, parked ${totals.parked}. ${needs}`,
-          (t: string) => `${t}. That is the night: ${totals.fixed} fixed, ${totals.merged} merged, ${totals.parked} parked. ${needs}`,
-          (t: string) => `${t}. Done: ${totals.fixed} fixed, ${totals.merged} merged, ${totals.parked} parked. ${needs}`,
+          (t: string) => `${t}. Tally: ${tally}, ${parkedWords}. ${needs}`,
+          (t: string) => `${t}. That is the night: ${tally}, ${parkedWords}. ${needs}`,
+          (t: string) => `${t}. Done: ${tally}, ${parkedWords}. ${needs}`,
         ],
         "end",
         clock(endIso, "At the end"),

@@ -1042,7 +1042,7 @@ export class NightStory {
     const check = toCheck.length === 1 ? `one thing to check: ${(toCheck[0] ?? "").toLowerCase()}` : `${toCheck.length} things to check`;
     const calm = toCheck.length === 0 ? "nothing needs you urgently" : check;
     const needs = urgent === 0 ? calm : `${plural(urgent, "thing")} ${urgent === 1 ? "needs" : "need"} you`;
-    const work = `fixed ${plural(fixed, "SonarQube issue")} and merged ${plural(prs, "pull request")}`;
+    const work = workWords(fixed, prs, this.openCount("before"), this.openCount("after"));
     const parkedWords = `${plural(parked, "job")} ${parked === 1 ? "was" : "were"} parked`;
     const tone = this.tone();
     if (tone === "critical") {
@@ -1091,6 +1091,31 @@ const WAIT_WORDS: Readonly<Record<"pacing" | "scout" | "model", string>> = {
   scout: "waiting for SonarQube or GitHub",
   model: "waiting for the model",
 };
+
+/**
+ * True when SonarQube backs the word "fixed": the before and the after counts were read, and they show at least as many
+ * fewer open issues as fixes were merged.
+ */
+export const sonarAgrees = (merged: number, before: number | undefined, after: number | undefined): boolean =>
+  before !== undefined && after !== undefined && before - after >= merged;
+
+/** What the before and after reads show, as "SonarQube shows 4 fewer open issues", or which count was not read. */
+export function sonarShows(before: number | undefined, after: number | undefined): string {
+  if (after === undefined) return "the after count was not read";
+  if (before === undefined) return "the before count was not read";
+  const fewer = before - after;
+  if (fewer === 0) return "SonarQube shows no fewer open issues";
+  return fewer > 0 ? `SonarQube shows ${fewer} fewer open ${fewer === 1 ? "issue" : "issues"}` : `SonarQube shows ${-fewer} more open ${fewer === -1 ? "issue" : "issues"}`;
+}
+
+/**
+ * What the crew did, from the merge count and the SonarQube reads: "fixed 2 SonarQube issues and merged 2 pull requests"
+ * only when SonarQube agrees, else "merged 5 fixes; SonarQube shows 4 fewer open issues".
+ */
+export function workWords(merged: number, prs: number, before: number | undefined, after: number | undefined): string {
+  if (sonarAgrees(merged, before, after)) return `fixed ${plural(merged, "SonarQube issue")} and merged ${plural(prs, "pull request")}`;
+  return `merged ${plural(merged, "fix", "fixes")}; ${sonarShows(before, after)}`;
+}
 
 /** How a `step.done` line ended, from its result `<step>: <result>`, such as `failed` or `skipped`. */
 export const stepResultOf = ({ result }: LogLine): string | undefined => /^[a-z_]{1,30}: ([a-z]+)\b/u.exec(result)?.[1];

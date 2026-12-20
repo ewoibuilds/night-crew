@@ -46,7 +46,7 @@ const SAMPLE_REPORT: ReportFacts = {
   glance: [
     { label: "SonarQube open before", value: "42" },
     { label: "SonarQube open after", value: "39" },
-    { label: "Issues fixed", value: "3" },
+    { label: "Fixes merged", value: "3" },
     { label: "Pull requests merged", value: "3" },
     { label: "Held for a person", value: "1" },
     { label: "Jobs parked", value: "1" },

@@ -4,6 +4,7 @@ import { criticalJob } from "../../src/domain/critical-jobs.js";
 import { isAllowedLink, pullRequestUrl } from "../../src/domain/links.js";
 import { buildBlocks, slackLink } from "../../src/notify/blocks.js";
 import { reportContent } from "../../src/notify/messages.js";
+import { comicPanels } from "../../src/report/comic.js";
 import { buildDashboard, DASHBOARD_CSP, escapeHtml } from "../../src/report/dashboard.js";
 import { buildReport, CONTINUED_RUN, reportFacts, type ReportFacts } from "../../src/report/morning-report.js";
 import { ruleWords } from "../../src/report/rule-words.js";
@@ -325,6 +326,29 @@ test("the night page: a dated title, short tiles, an HTML legend, a scrolling st
   const shown = [...crowded.matchAll(/<text [^>]*aria-hidden="true">PR (\d+)<\/text>/gu)].length;
   assert.ok(shown >= 1 && shown < 6, `close labels are skipped (${shown} shown)`);
   assert.equal([...crowded.matchAll(/<title>[^<]*merged: PR \d+<\/title>/gu)].length, 6, "every merge keeps its title");
+});
+
+test("the headline says fixed only when SonarQube agrees, else merged with what SonarQube shows", () => {
+  const night = (before: number | undefined, after: number | undefined, count: number): LogLine[] => [
+    line("00:00", "crew.start", "new run"),
+    ...(before === undefined ? [] : [line("00:01", "sonar.count", "open", { when: "before", open: before, round: 1 })]),
+    ...Array.from({ length: count }, (_, index) => merged(`M${index}`, `00:1${index}`, 30 + index)).flat(),
+    ...(after === undefined ? [] : [line("00:50", "sonar.count", "open", { when: "after", open: after })]),
+    line("01:00", "crew.stop", "window_closed"),
+  ];
+  // The real night: five merges, 164 open before and 160 after.
+  const real = reportFacts(night(164, 160, 5), "UTC");
+  assert.ok(real.headline.includes("the crew merged 5 fixes; SonarQube shows 4 fewer open issues;"), real.headline);
+  assert.ok(!real.headline.includes("fixed 5"), real.headline);
+  assert.ok(!buildReport(night(164, 160, 5), "UTC").includes("fixed 5"));
+  const end = comicPanels(real, { timeZone: "UTC" }).at(-1);
+  assert.ok((end?.words ?? "").includes("5 fixes merged, 0 parked"), end?.words);
+  const agreed = reportFacts(night(164, 159, 5), "UTC");
+  assert.ok(agreed.headline.includes("the crew fixed 5 SonarQube issues and merged 5 pull requests"), agreed.headline);
+  assert.ok((comicPanels(agreed, { timeZone: "UTC" }).at(-1)?.words ?? "").includes("5 fixed, 5 merged, 0 parked"));
+  const unread = reportFacts(night(164, undefined, 2), "UTC");
+  assert.ok(unread.headline.includes("the crew merged 2 fixes; the after count was not read;"), unread.headline);
+  assert.equal(unread.glance.find(({ label }) => label === "Fixes merged")?.value, "2");
 });
 
 test("sign-offs count only steps that ran: a skipped step is never work done, in the report, the page and the voice note", () => {

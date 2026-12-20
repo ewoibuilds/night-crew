@@ -79,9 +79,11 @@ test("the script has 5 to 8 lines and at most 900 characters, however long the s
   assert.equal(voiceScript(none).length, 5, "short nights are filled to five lines");
 });
 
-/** The exit-code streak night, ended in time, with a critical line when `critical` is set. */
+/** The exit-code streak night, ended in time, with a critical line when `critical` is set. SonarQube agrees with its 3 merges. */
 function streakNight(critical = false): ReportFacts {
   const night = signInNight();
+  night.add(1, "scout", "sonar.count", "30 open", { when: "before", open: 30, round: 1 });
+  night.add(230, "scout", "sonar.count", "27 open", { when: "after", open: 27 });
   if (critical) night.add(100, "supervisor", "crew.incident", "unexpected error", { note: "boom" }, null, true);
   night.add(240, "supervisor", "crew.stop", "window_closed");
   return reportFacts(night.lines, "UTC");

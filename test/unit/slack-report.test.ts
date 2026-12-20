@@ -98,7 +98,7 @@ test("the At a glance fields come first, with figures from the log", () => {
     [
       "*SonarQube open before*\n40",
       "*SonarQube open after*\nnot read",
-      "*Issues fixed*\n0",
+      "*Fixes merged*\n0",
       "*Pull requests merged*\n0",
       "*Held for a person*\n0",
       "*Jobs parked*\n1",
@@ -130,7 +130,7 @@ test("only a window_closed stop is the Morning Report; any other is a stop repor
   assert.equal(message(calm, "window_closed").blocks[0]?.text?.text, ":white_check_mark: Morning Report");
   assert.equal(
     message(calm, "window_closed").text,
-    ":white_check_mark: Morning Report: Cut short: the log ends at 20:00 EAT with no recorded stop; before that the crew fixed 0 SonarQube issues and merged 0 pull requests, 0 jobs were parked, and nothing needs you urgently.",
+    ":white_check_mark: Morning Report: Cut short: the log ends at 20:00 EAT with no recorded stop; before that the crew merged 0 fixes; the after count was not read, 0 jobs were parked, and nothing needs you urgently.",
     "the headline is the fact line",
   );
   assert.equal(message(calm, "window_closed").attachments?.[0]?.color, "#2EB67D");
