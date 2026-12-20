@@ -69,6 +69,11 @@ writes or reviews code.
   [failed](https://github.com/ewoibuilds/night-crew/runs/155476021771) with a critical reliability bug
   (`typescript:S2871`, a sort with no compare function). Tirion fixed it (commit caf03cf), and the gate passed before
   the merge.
+- [Pull request 21](https://github.com/ewoibuilds/night-crew/pull/21) (the Morning Report, second version): the
+  SonarCloud Code Analysis check [failed](https://github.com/ewoibuilds/night-crew/runs/156009631820) on d42a9e4 with
+  two sorts with no compare function (`typescript:S2871`, a reliability bug) and five regular expressions that could
+  backtrack (`typescript:S8786`). Tirion fixed them (commit a49e4c2): each sort has an explicit compare, and the voice
+  note finds file names, semicolons and trailing marks in code instead.
 - On the fork, a candidate whose gate fails never merges: its findings go to Tirion for a second candidate, or the job
   is parked and the Morning Report says why.
 
