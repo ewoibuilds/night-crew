@@ -153,6 +153,34 @@ test("the reports are read: JUnit outcomes by id, changed lines from the diff, e
   assert.equal(executedLines("{}", "/w"), undefined);
 });
 
+test("JUnit attributes take spaces around =, unescaped values and stray text; ids come back in code unit order", () => {
+  const xml =
+    '<testsuite><testcase  classname = "a"  name="x &amp; y" doc="= = \'" /><testcase\tstray name\n=\t"t2" classname="a"></testcase>' +
+    '<testcases name="not a case"/><testcase name="open" classname="a"><skipped/></testcase></testsuite>';
+  assert.deepEqual(readJunit(xml), { passed: ["a::t2", "a::x & y"], failed: [], skipped: ["a::open"] });
+  const names = ["b", "B", "a_1", "a.1", "A", "_z", "Z9", "a10", "a9"];
+  const report = readJunit(junit(names.map((name) => [`tests::${name}`, "pass"] as const)));
+  assert.deepEqual(report?.passed, ["A", "B", "Z9", "_z", "a.1", "a10", "a9", "a_1", "b"].map((name) => `tests::${name}`));
+  assert.deepEqual(readJunit(`<testsuite><testcase name="t"${" ".repeat(10_000)}`), { passed: [], failed: [], skipped: [] }, "no case without a closing >");
+});
+
+test("a large JUnit report with spaces and = in its attributes is read in one pass, under a second", () => {
+  const noise = ` doc="${"= ".repeat(40)}" x${" ".repeat(60)}y ${"=".repeat(30)} z  =  "${" ".repeat(40)}"`;
+  const cases = Array.from({ length: 20_000 }, (_, index) => {
+    const attrs = `classname = "tests.test_big"${noise} name  =  "test_${index}"`;
+    return index % 3 === 0 ? `<testcase ${attrs}><failure message="a = b">x</failure></testcase>` : `<testcase ${attrs}/>`;
+  });
+  const xml = `<testsuites><testsuite name="pytest">${cases.join("")}<testcase name="open"${" =".repeat(5_000)}></testsuite></testsuites>`;
+  const started = performance.now();
+  const report = readJunit(xml);
+  const took = performance.now() - started;
+  assert.ok(took < 1000, `read in ${took.toFixed(0)} ms`);
+  assert.equal(report?.failed.length, 6_667);
+  assert.equal(report?.passed.length, 13_333);
+  assert.deepEqual(report?.failed.slice(0, 3), ["tests.test_big::test_0", "tests.test_big::test_10002", "tests.test_big::test_10005"]);
+  assert.deepEqual(report?.passed.slice(0, 3), ["tests.test_big::test_1", "tests.test_big::test_10", "tests.test_big::test_100"]);
+});
+
 test("held: no base test breaks and a changed line ran; every run goes through the sandbox, and nothing is left behind", async (t) => {
   const run = setup(t, { junitB: GREEN_A, coverage: coverage([1, 2]) });
   const before = readdirSync(run.context.worktree, { recursive: true });

@@ -188,8 +188,9 @@ test("At a glance holds only the figures the hero band does not show", () => {
     const html = nightPage(lines);
     const hero = labelsOf(bandOf(html), /<dt>([^<]+)<\/dt>/gu);
     const tiles = labelsOf(partOf(html, "At a glance"), /<div class="label">([^<]+)<\/div>/gu);
-    assert.deepEqual(tiles, ["Held for a person", "Critical", "Time on jobs", "Cost"]);
+    assert.deepEqual(tiles, ["Held for a person", "Critical", "Time on jobs", "Cost", "Behaviour check"]);
     for (const label of tiles) assert.ok(!hero.includes(label), `${label} is not in the hero`);
+    assert.ok(!/behaviour/iu.test(bandOf(html)), "the behaviour check is shown once, in At a glance");
     for (const gone of ["Merged", "Parked", "Cost per merged fix", "SonarQube open before", "SonarQube open after"]) assert.ok(!tiles.includes(gone), `${gone} is shown once, in the hero`);
     assert.ok(!html.includes("<h3>SonarQube before and after"), "before and after are in the hero only");
     assert.ok(!html.includes("<h3>Needs you"), "one attention panel");
