@@ -31,13 +31,18 @@ import { nightToResume } from "./process/night-open.js";
 import { linuxProcTable } from "./process/proc-table.js";
 import { createMask } from "./runlog/mask.js";
 import { verifyLog } from "./runlog/verify.js";
+import { readEvents } from "./runlog/log-files.js";
+import { dashboardOf, reportFiles, writeMorningReport } from "./report/morning-report.js";
+import { DEFAULT_FFMPEG, makeVoiceNote, runProgram, type VoiceDeps } from "./report/voice.js";
+import { DRY_RUN_FOLDER, writeCrewDashboard } from "./report/crew-dashboard.js";
+import { linkSettingsOf, type LinkSettings } from "./domain/links.js";
 import { systemClock } from "./util/clock.js";
 import { safePath } from "./util/safe-path.js";
 
 const STATE_FOLDER = resolve("state");
 const RUNS_FOLDER = resolve("runs");
 const WORKTREES_FOLDER = resolve("worktrees");
-const DRY_RUN = "dry-run";
+const DRY_RUN = DRY_RUN_FOLDER;
 const PROBLEM_FOUND = 1;
 /** The crew's own scripts, beside `dist`: `sandbox.sh` and `verify/`. */
 const SCRIPTS = fileURLToPath(new URL("../../scripts/", import.meta.url));
@@ -136,6 +141,8 @@ async function run(): Promise<number> {
     dryRun,
     lock: stateFiles(STATE_FOLDER).lock,
     sonarProject: setting("NIGHTCREW_SONAR_PROJECT"),
+    githubRepo: repo,
+    voice: voiceDeps(),
     // A dry run sends nothing to Slack, so the team never reads one as a night.
     ...(dryRun ? {} : { slack: { webhooks } }),
   });
@@ -166,6 +173,7 @@ async function watchdog(): Promise<number> {
       self: ownProcess(),
       kill: (pid) => process.kill(pid, "SIGKILL"),
       mask: createMask(checkConfig(process.env).secrets),
+      links: reportLinks(),
       heartbeatMs: DEFAULT_LIMITS.heartbeatMs,
       journal: (line) => process.stderr.write(`${line}\n`),
       slack: { webhooks: slackWebhooks(process.env) },
@@ -212,6 +220,57 @@ async function slackPreviewCommand(): Promise<number> {
   return exitCode;
 }
 
+/** The fork and the SonarQube project from the settings, for links in a report. A setting that is not set gives no link. */
+function reportLinks(): LinkSettings {
+  const { config } = checkConfig(process.env);
+  return linkSettingsOf({ githubRepo: config["NIGHTCREW_GITHUB_REPO"], sonarProject: config["NIGHTCREW_SONAR_PROJECT"] });
+}
+
+const RUN_ID = /^[A-Za-z0-9._-]{1,100}$/u;
+
+/** The voice note's ffmpeg: NIGHTCREW_FFMPEG, or /usr/bin/ffmpeg, run with no shell. */
+function voiceDeps(): VoiceDeps {
+  const set = checkConfig(process.env).config["NIGHTCREW_FFMPEG"] ?? "";
+  return { run: runProgram, ffmpeg: set === "" ? DEFAULT_FFMPEG : set };
+}
+
+/**
+ * `report --run <id>` writes the Morning Report, the comic strip and the dashboard of one run again, from the run log
+ * only, then the voice note, best effort.
+ */
+async function reportCommand(): Promise<number> {
+  const options = process.argv.slice(3);
+  const runId = options.length === 2 && options[0] === "--run" ? (options[1] ?? "") : "";
+  if (!RUN_ID.test(runId) || runId === "." || runId === "..") {
+    print(["Usage: night-crew report --run <run id>. Nothing written."]);
+    return PROBLEM_FOUND;
+  }
+  if (readEvents(RUNS_FOLDER, runId).length === 0) {
+    print([`The run log has no line of run ${runId}. Nothing written.`]);
+    return PROBLEM_FOUND;
+  }
+  const mask = createMask(checkConfig(process.env).secrets);
+  const links = reportLinks();
+  const file = writeMorningReport({ runsFolder: RUNS_FOLDER, runId, mask, links });
+  const { comic } = reportFiles(readEvents(RUNS_FOLDER, runId), runId);
+  print([`Written: runs/${file}`, `Written: runs/${comic}`, `Written: runs/${dashboardOf(file)}`]);
+  await makeVoiceNote({ runsFolder: RUNS_FOLDER, runId, mask, links }, voiceDeps(), (outcome) =>
+    print([outcome.result === "written" ? `Written: runs/${outcome.wav} and runs/${outcome.transcript}` : `Voice note skipped: ${outcome.reason}.`]),
+  );
+  return 0;
+}
+
+/** `dashboard` writes `runs/index.html` from every run log under `runs/`, dry runs included. */
+function dashboardCommand(): number {
+  if (process.argv.length > 3) {
+    print(["Usage: night-crew dashboard. Nothing written."]);
+    return PROBLEM_FOUND;
+  }
+  const { file, runs } = writeCrewDashboard({ runsFolder: RUNS_FOLDER, mask: createMask(checkConfig(process.env).secrets), links: reportLinks() });
+  print([`Written: runs/${file} (${runs} ${runs === 1 ? "run" : "runs"})`]);
+  return 0;
+}
+
 /** Exits 0 only when a reboot should start the crew again. */
 function nightOpen(): number {
   const { resume, why } = nightToResume(stateFiles(STATE_FOLDER).database);
@@ -227,6 +286,8 @@ const COMMANDS: Readonly<Record<string, () => number | Promise<number>>> = {
   "night-open": nightOpen,
   probe,
   "slack-preview": slackPreviewCommand,
+  report: reportCommand,
+  dashboard: dashboardCommand,
 };
 
 disableTelemetry();

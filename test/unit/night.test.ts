@@ -16,7 +16,7 @@ test("a night without trouble merges the safe job and reports it", async (t) => 
   assert.deepEqual(pullRequests.map(({ status, merges }) => [status, merges]), [["merged", 1]]);
   assert.deepEqual(Object.values(branches).map(({ pushes }) => pushes), [1]);
   const [first] = night.events();
-  const report = readFileSync(join(night.folders.runs, first?.time.slice(0, 10) ?? "", "morning-report.md"), "utf8");
+  const report = readFileSync(join(night.folders.runs, first?.time.slice(0, 10) ?? "", `morning-report-${first?.run_id ?? ""}.md`), "utf8");
   assert.match(report, /merged in pull request 1/);
   assert.match(report, /Before: 1 open issues\n- After: 0 open issues/);
 });

@@ -13,10 +13,7 @@ import { tempFolder } from "../support/files.js";
 import { FAST_LIMITS, issue, TestNight } from "../support/night.js";
 import { waitUntil } from "../support/wait.js";
 
-function reportOf(night: TestNight): string {
-  const date = night.events()[0]?.time.slice(0, 10) ?? "";
-  return readFileSync(join(night.folders.runs, date, "morning-report.md"), "utf8");
-}
+const reportOf = (night: TestNight): string => night.report();
 
 function endBuilderWith(
   night: TestNight,
@@ -196,7 +193,7 @@ test("a Tirion permission failure parks the job as critical with Tirion's counts
   const fixStep = night.events("step.done").find(({ data }) => data?.["step"] === "fix" && data["classification"] === "permission_fail");
   assert.deepEqual([fixStep?.data?.["denied"], fixStep?.data?.["tool_calls"], fixStep?.data?.["tool_successes"]], [2, 1, 1]);
   const report = reportOf(night);
-  const critical = report.slice(report.indexOf("Critical items"), report.indexOf("\n## ", report.indexOf("Critical items")));
+  const critical = report.slice(report.indexOf("Needs you"), report.indexOf("\n## ", report.indexOf("Needs you")));
   assert.match(critical, /permission\\?_denied/);
 });
 

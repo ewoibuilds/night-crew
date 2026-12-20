@@ -17,6 +17,7 @@ import { NO_HOOKS, type CrewFolders, type CrewHooks, type CrewServices } from ".
 import { Heartbeat } from "./process/heartbeat.js";
 import { ownProcess, type HostProcess } from "./process/identity.js";
 import { killSwitchIsOn, watchKillSwitch } from "./process/kill-switch.js";
+import { noteSwitches } from "./process/switches.js";
 import { handleIncident, installLastResort, type LastResortOptions } from "./process/last-resort.js";
 import { InstanceLock, LockHeldError } from "./process/lock.js";
 import { linuxProcTable } from "./process/proc-table.js";
@@ -24,6 +25,7 @@ import { handleSignals } from "./process/signals.js";
 import { StopControl, type StopRequest } from "./process/stop-control.js";
 import { linuxProcessLayer, type ProcessLayer } from "./process/stop-processes.js";
 import { CONTINUED_RUN, NEW_RUN, reportFacts, writeMorningReport } from "./report/morning-report.js";
+import { makeVoiceNote, type VoiceDeps } from "./report/voice.js";
 import { resumeCrew, type LastStop } from "./resume/resume.js";
 import { Journal } from "./runlog/journal.js";
 import { readEvents } from "./runlog/log-files.js";
@@ -38,6 +40,7 @@ import { DatabaseDamagedError, SchemaVersionError } from "./store/database.js";
 import { wasCrash, type Start } from "./store/runs.js";
 import { CrewStore } from "./store/store.js";
 import { safePath } from "./util/safe-path.js";
+import { linkSettingsOf, type LinkSettings } from "./domain/links.js";
 
 const CRASH_LOOP = 3;
 
@@ -73,6 +76,10 @@ export interface CrewOptions {
   readonly autonomy?: AutonomyTable;
   /** The SonarQube project key, NIGHTCREW_SONAR_PROJECT. The decision card links the issue only when it is given. */
   readonly sonarProject?: string;
+  /** NIGHTCREW_GITHUB_REPO, `owner/name` of the fork. The Morning Report links pull requests only when it is given. */
+  readonly githubRepo?: string;
+  /** How the voice note is made after the report, best effort. Without it, no voice note is made. */
+  readonly voice?: VoiceDeps;
 }
 
 export const stateFiles = (folder: string) => ({
@@ -178,6 +185,7 @@ function openCrew(
       result: "notRead" in mainAtStart ? "not_read" : mainIsRed(mainAtStart) ? "not_ok" : mainAtStart.reading.complete ? "ok" : "unavailable",
       data: { when: "night_start", sha: main.sha, status: main.gate, problems: main.problems, held_by_crew: heldByCrew },
     });
+    noteSwitches(journal, folders.state, unfinished === undefined ? "night_start" : "restart");
     if (log.repair !== undefined) {
       const { file, bytesCut } = log.repair;
       journal.write({ agent: "supervisor", event: "log.repaired", result: `${bytesCut} bytes of a torn line cut`, data: { file } });
@@ -188,7 +196,10 @@ function openCrew(
       journal.write({ agent: "supervisor", event: "mailbox.locked", result: `waited ${waitedMs} ms` }),
     );
     const dryRun = options.dryRun === true;
-    const project = options.sonarProject === undefined ? {} : { sonarProject: options.sonarProject };
+    const project = {
+      ...(options.sonarProject === undefined ? {} : { sonarProject: options.sonarProject }),
+      ...(options.githubRepo === undefined ? {} : { githubRepo: options.githubRepo }),
+    };
     const services = { runId, startId: start.id, folders, store, journal, mailbox, adapters, limits, mask, stop, processes, hooks, dryRun, autonomy, ...project };
     return { services, log, start, last, inCrashLoop, notifier, modelAtStart };
   } catch (error) {
@@ -229,6 +240,7 @@ function startWatches({ services, start, notifier }: OpenedCrew, self: HostProce
   notifier?.start((facts) => journal.write(facts));
   const files = stateFiles(folders.state);
   const operatorStop = (note: string, graceMs?: number): void => {
+    noteSwitches(journal, folders.state, "changed");
     journal.write({ agent: "supervisor", event: "stop.asked", result: note });
     stop.ask({ reason: "operator_stop", note }, graceMs);
   };
@@ -253,7 +265,8 @@ function startWatches({ services, start, notifier }: OpenedCrew, self: HostProce
   };
 }
 
-function lastResortFor({ journal, folders, mask, adapters, runId }: CrewServices, isCurrent: () => boolean): LastResortOptions {
+function lastResortFor(services: CrewServices, isCurrent: () => boolean): LastResortOptions {
+  const { journal, folders, mask, adapters, runId } = services;
   return {
     runsFolder: folders.runs,
     mask,
@@ -265,15 +278,15 @@ function lastResortFor({ journal, folders, mask, adapters, runId }: CrewServices
       journal.flush();
     },
     writeReport: () => {
-      writeMorningReport({ runsFolder: folders.runs, runId, mask });
+      writeMorningReport({ runsFolder: folders.runs, runId, mask, links: linkSettingsOf(services) });
     },
   };
 }
 
 /** The report's message, built from the log's facts and never from the Markdown file. */
-function reportMessage(runsFolder: string, runId: string, reason: StopReason, file: string): SlackContent | undefined {
+function reportMessage(runsFolder: string, runId: string, reason: StopReason, file: string, links: LinkSettings, voiceNote?: string): SlackContent | undefined {
   try {
-    return reportContent(reportFacts(readEvents(runsFolder, runId)), reason, file);
+    return reportContent(reportFacts(readEvents(runsFolder, runId), undefined, { links, runId }), reason, file, voiceNote);
   } catch {
     return undefined;
   }
@@ -281,7 +294,7 @@ function reportMessage(runsFolder: string, runId: string, reason: StopReason, fi
 
 const CRITICAL_STOPS: ReadonlySet<StopReason> = new Set<StopReason>(["fatal", "crash_loop", "circuit_open", "preflight_failed"]);
 
-async function finish({ services, log, start, notifier }: OpenedCrew, { reason, note, problems }: StopRequest): Promise<void> {
+async function finish({ services, log, start, notifier }: OpenedCrew, { reason, note, problems }: StopRequest, voice?: VoiceDeps): Promise<void> {
   const { journal, store, folders, mask, runId, adapters } = services;
   // Recorded first, so nothing beside the loop writes after the stop's own lines.
   services.stop.ask({ reason, note });
@@ -296,8 +309,22 @@ async function finish({ services, log, start, notifier }: OpenedCrew, { reason, 
     data: { note, exit: STOP_EXIT_CODES[reason], ...(problems === undefined ? {} : { problems: problems.join("\n") }) },
   });
   journal.flush();
-  const reportFile = await report({ runsFolder: folders.runs, runId, mask });
-  if (notifier !== undefined) await notifier.finish(reportMessage(folders.runs, runId, reason, reportFile));
+  const links = linkSettingsOf(services);
+  const warn = (note: string): void => journal.write({ agent: "reporter", event: "report.warning", result: note });
+  const reportFile = await report({ runsFolder: folders.runs, runId, mask, links, warn });
+  // Best effort and never critical: a skipped voice note is one log line, and the stop goes on.
+  const spoken =
+    voice === undefined
+      ? undefined
+      : await makeVoiceNote({ runsFolder: folders.runs, runId, mask, links }, voice, (outcome) =>
+          journal.write(
+            outcome.result === "written"
+              ? { agent: "reporter", event: "report.voice", result: "written", data: { file: outcome.wav } }
+              : { agent: "reporter", event: "report.voice", result: "skipped", data: { reason: outcome.reason } },
+          ),
+        );
+  const voiceNote = spoken?.result === "written" ? spoken.wav : undefined;
+  if (notifier !== undefined) await notifier.finish(reportMessage(folders.runs, runId, reason, reportFile, links, voiceNote));
   store.runs.end(start, reason, adapters.clock.now().toISOString());
   log.close();
   store.close();
@@ -333,7 +360,7 @@ async function runOpened(options: CrewOptions, opened: OpenedCrew, self: HostPro
         request = { reason: "fatal", note: error instanceof Error ? error.message : String(error) };
       }
     }
-    await finish(opened, request);
+    await finish(opened, request, options.voice);
     return request.reason;
   } finally {
     endWatches();
@@ -341,7 +368,8 @@ async function runOpened(options: CrewOptions, opened: OpenedCrew, self: HostPro
 }
 
 /** State that cannot be trusted is never repaired by guessing: the crew says so and stops. */
-function refuseToOpen(error: unknown, { folders, adapters }: CrewOptions, mask: Mask): StopReason {
+function refuseToOpen(error: unknown, options: CrewOptions, mask: Mask): StopReason {
+  const { folders, adapters } = options;
   if (error instanceof SchemaVersionError) {
     say(error.message);
     return "preflight_failed";
@@ -354,7 +382,7 @@ function refuseToOpen(error: unknown, { folders, adapters }: CrewOptions, mask: 
     logIncident: () => undefined,
     writeReport: () => {
       const runId = readEvents(folders.runs).at(-1)?.run_id;
-      if (runId !== undefined) writeMorningReport({ runsFolder: folders.runs, runId, mask });
+      if (runId !== undefined) writeMorningReport({ runsFolder: folders.runs, runId, mask, links: linkSettingsOf(options) });
     },
   });
   say(error.message);

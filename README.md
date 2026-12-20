@@ -11,11 +11,111 @@ and tested against local fakes, and `night-crew probe` checks the services again
 host in a preflight and starts the night; `run --dry-run` does the same and stops before the first push. The Breaker
 is not built yet: it reports that it did not run, and never claims a proof.
 
+## See it working
+
+Omega agents hand every code change to Tirion, and nothing merges until SonarQube passes it. The agents find the
+SonarQube issues, plan the jobs, run the checks and decide; Tirion writes each fix and reviews it; the SonarQube
+quality gate on the exact commit decides whether it may merge.
+
+```mermaid
+flowchart TD
+  sonar[("SonarQube Cloud<br/>open issues")]
+  scout["Scout<br/>(Omega agent)"]
+  planner["Planner<br/>(Omega agent)"]
+  fixer["Fixer<br/>(Tirion, headless, own worktree)"]
+  verify["Verifier: guards and tests in a sandbox<br/>(Omega agent)"]
+  push["Push the candidate<br/>(Omega agent: Supervisor)"]
+  analyse["Fork workflow analyses the exact commit<br/>(SonarQube Cloud)"]
+  gate["Verifier reads the gate<br/>(Omega agent)"]
+  reviewer["Reviewer<br/>(Tirion, read-only, veto)"]
+  merge["Supervisor merges only that commit<br/>(Omega agent)"]
+  reporter["Reporter: Morning Report<br/>(Omega agent)"]
+  sentinel["Sentinel<br/>(Omega agent)"]
+  watchdog["Watchdog<br/>(separate process)"]
+
+  sonar --> scout --> planner --> fixer --> verify --> push --> analyse --> gate --> reviewer --> merge --> reporter
+  verify -. "a check fails: candidate 2 with the findings" .-> fixer
+  gate -. "the gate fails" .-> fixer
+  reviewer -. "veto" .-> fixer
+  sentinel -. "watches" .-> merge
+  watchdog -. "watches" .-> merge
+
+  classDef omega fill:#e8f0fe,stroke:#3b6fd8,color:#000
+  classDef tirion fill:#fdeee0,stroke:#d9822b,color:#000
+  classDef sonarqube fill:#e6f4ea,stroke:#2e8b57,color:#000
+  class scout,planner,verify,push,gate,merge,reporter,sentinel,watchdog omega
+  class fixer,reviewer tirion
+  class sonar,analyse sonarqube
+```
+
+The Omega agents decide by fixed rules, so every decision can be checked against the log; Tirion is the only step that
+writes or reviews code.
+
+- [Target fork and the crew's merged pull requests](https://github.com/ewoibuilds/arrow/pulls?q=is%3Apr+is%3Amerged+author%3Aewoibuilds-nightcrew)
+- [SonarQube Cloud, the crew](https://sonarcloud.io/summary/overall?id=ewoibuilds_night-crew)
+- [SonarQube Cloud, the fork](https://sonarcloud.io/summary/overall?id=ewoibuilds_arrow)
+- [Issues the crew fixed on the fork](https://sonarcloud.io/project/issues?id=ewoibuilds_arrow&resolved=true&resolutions=FIXED)
+- Run logs and Morning Reports: `runs/` in this repository. Each night's folder holds the run log, the Markdown
+  Morning Report and the one-page dashboard. Check that a log is whole and unchanged with
+  `node dist/src/main.js verify-log`.
+
+### SonarQube checks our own code too
+
+- [Pull request 4](https://github.com/ewoibuilds/night-crew/pull/4) (connecting the real services): the quality gate
+  [failed](https://github.com/ewoibuilds/night-crew/runs/155063226528) with a B security rating on new code (git run by
+  name from the PATH). Tirion changed every git run to one absolute path checked at start (commit a1bc57d), and the
+  gate passed before the merge.
+- [Pull request 13](https://github.com/ewoibuilds/night-crew/pull/13) (a second candidate per job): the quality gate
+  [failed](https://github.com/ewoibuilds/night-crew/runs/155476021771) with a critical reliability bug
+  (`typescript:S2871`, a sort with no compare function). Tirion fixed it (commit caf03cf), and the gate passed before
+  the merge.
+- [Pull request 21](https://github.com/ewoibuilds/night-crew/pull/21) (the Morning Report, second version): the
+  SonarCloud Code Analysis check [failed](https://github.com/ewoibuilds/night-crew/runs/156009631820) on d42a9e4 with
+  two sorts with no compare function (`typescript:S2871`, a reliability bug) and five regular expressions that could
+  backtrack (`typescript:S8786`). Tirion fixed them (commit a49e4c2): each sort has an explicit compare, and the voice
+  note finds file names, semicolons and trailing marks in code instead.
+- On the fork, a candidate whose gate fails never merges: its findings go to Tirion for a second candidate, or the job
+  is parked and the Morning Report says why.
+
+### How one fix travels
+
+1. The **Scout** reads the issue from SonarQube (`src/agents/scout.ts`, `src/adapters/sonarqube.ts`).
+2. The **Planner** picks it (`src/agents/planner.ts`).
+3. The **Fixer**, Tirion headless, writes the fix in its own worktree (`src/agents/fixer.ts`,
+   `src/adapters/tirion-builder.ts`, `src/adapters/git-worktrees.ts`).
+4. The **Verifier** runs the guards and the tests (`src/agents/verifier.ts`, `src/adapters/sandboxed-checks.ts`).
+5. The candidate is pushed, and the fork's workflow analyses that exact commit (`src/omega/side-effects.ts`).
+6. The **Verifier** reads the quality gate for that commit (`src/agents/verifier.ts`, `src/omega/read-gate.ts`).
+7. The **Reviewer**, Tirion read-only, can veto (`src/agents/reviewer.ts`, `src/adapters/tirion-reviewer.ts`).
+8. The crew merges only the tested commit (`src/omega/side-effects.ts`, `src/domain/merge-check.ts`).
+9. The **Reporter** writes the Morning Report (`src/agents/reporter.ts`, `src/report/morning-report.ts`).
+
+### Omega in this crew
+
+| Omega primitive | Used in |
+|---|---|
+| Workflow graph: `defineWorkflow`, `agentStep`, `inputStep`, `outputStep`, `workflowEdge`, loop edges with `workflowLoopEdge`, run by `AgentWorkflowRunner` | `src/omega/job-workflow.ts` |
+| Workflow stream events for checkpoints (`AgentWorkflowStreamEvent`) | `src/omega/checkpoint-handler.ts` |
+| Agent runner: `OmegaRuntime`, `agent`, `tool`, `ToolRegistry`, `ProviderRegistry` | `src/omega/runtime.ts` |
+| Model provider interface (`ModelProvider`), filled by the crew's fixed rules | `src/omega/rule-provider.ts` |
+| Durable runs: `DurableRunController`, `DurableRunWorker`, `SqliteDurableRunStore` | `src/omega/night-run.ts` |
+| Mailbox: `FileAgentMailboxStore` | `src/omega/mailbox.ts` |
+| Worker recovery: `recoverOmegaWorkerSessionsFromArtifacts`, `FileOmegaWorkerRecoverySessionStore`, `createOmegaInteractiveWorkerSessionFromMailboxSnapshot` | `src/omega/recovery.ts` |
+| Command subagent runner: `CommandSubagentRunner`, `createShellSubagentProfile`, `LocalSandbox` | `src/omega/command-runner.ts` |
+| Memory: `FileMemoryStore` (`@future-agi/omega-memory`) | `src/omega/outcomes-memory.ts` |
+
+The agents decide by fixed rules, so every decision is repeatable and can be checked against the log, and the one
+model call is Tirion: the only step that writes code is the one the event asks Tirion to do.
+
+On a machine without the crew's settings, `node dist/src/main.js doctor` reports the missing settings as problems. That
+is expected.
+
 ## What it does
 
 1. The **Scout** reads the open issues, and the **Planner** ranks them by safety and picks this round's jobs.
 2. For each job, the **Fixer** gets its own worktree and a narrow brief.
-3. The **Verifier** runs the guards and the tests, and the **Breaker** compares behaviour. The candidate is then pushed
+3. The **Verifier** runs the guards and the tests. The **Breaker** records that no behaviour proof was run and never
+   claims one; comparing the old and the new code on the same inputs is a planned check. The candidate is then pushed
    to a branch of its own, the fork's workflow analyses it, the Verifier reads the quality gate for that exact commit,
    and the **Reviewer** can veto.
 4. When candidate 1 fails a check or the Reviewer refuses it, and the night's Fixer runs allow one more, candidate 2
@@ -87,12 +187,106 @@ The limits:
 | `aliveMs` | 5 minutes |
 | `maxWastedShare` | 0.5 |
 
+### The Morning Report
+
+The Reporter writes the Morning Report from the run log alone, never from the store or a service, at every stop. Each
+run has its own two files, `runs/<date>/morning-report-<run id>.md` and `runs/<date>/morning-report-<run id>.html`,
+the date being the UTC date the run started, so two runs on one date no longer overwrite each other.
+`node dist/src/main.js report --run <run id>` writes both again from the log.
+
+Each night also gets a comic strip and a short voice note. The strip, `runs/<date>/comic-<run id>.svg`, has 4 to 6
+panels in time order (the start, the first merge, the worst moment if there was one, a long pacing wait, the end with
+the totals), chosen by fixed rules from the report's facts. Every time, number and name comes from the log and every
+other word is a fixed phrase, picked by the run id, so one night is always drawn the same. It is plain shapes and
+escaped text, with no script and no link, shown inline under the headline of the night page and of `runs/index.html`,
+with a text version below it. The voice note, `runs/<date>/morning-report-<run id>.wav` with its transcript
+`morning-report-<run id>-voice.txt`, is 5 to 8 short lines read by the agents in different flite voices: the
+headline, the sign-offs and the needs-you line, at most 900 characters, reduced to letters, digits and plain
+punctuation. ffmpeg (`/usr/bin/ffmpeg`, or `NIGHTCREW_FFMPEG`) is run without a shell, through `nice`, with a
+60-second limit per call and only `PATH` and `LANG` set. The note is best effort: when ffmpeg or its flite filter is
+missing, or a call fails, the log gets one `report.voice` line with the result `skipped` and the reason, and the report
+and the stop go on. The night page plays the note and links to it; the Slack report names it.
+
+The report opens with one plain sentence about the night: how many fixes merged, how many jobs were parked and
+whether anything needs you. It says "fixed <n> SonarQube issues" only when SonarQube's after count was read and shows at
+least <n> fewer open issues than the before count; otherwise it says "merged <n> fixes; SonarQube shows <k> fewer open
+issues", or that the after count was not read. When Decide this morning holds a serious flag, the sentence never says nothing needs you: it
+names the flag as one thing to check, or counts them. A night with nothing merged says so first and gives the main reason; a night with a
+critical item leads with it; a night cut short leads with why it stopped. Then, in this order:
+
+- **Needs you**: critical items, pull requests held for a person (with links), parked jobs whose reason needs a
+  person, model outages that did not end and a red main gate, most urgent first. "Nothing needs you" when empty.
+- **What went wrong**, before the wins on purpose: parked jobs by reason in plain words, candidates that failed and
+  why, model outages and their length, restarts ("03:12 the process stopped. 03:13 picked up again from step 4 of
+  6."), log repairs and limits that ended work early. When nothing went wrong it says so, with the closest call.
+- **Done**: each merged fix with the rule in plain words and links to the pull request, the commit and the SonarQube
+  issue.
+- **What went well**, **Sign-offs** (one fixed line per role from the steps that ran; a skipped step is never counted as work), **Night health**,
+  **Tokens and value**, **SonarQube before and after** and **Follow-ups** (fixed rules, for example an issue parked
+  twice, or a long model outage).
+
+Links are built only from values that pass a pattern check and from `NIGHTCREW_GITHUB_REPO` and
+`NIGHTCREW_SONAR_PROJECT`. A value that fails its check gets no link and is never printed raw. The Slack message
+carries the same opening sentence and puts Needs you first; that part is never cut to fit, and the message names the
+dashboard file.
+
+The dashboard is one self-contained HTML page of the same night: the opening sentence, key figures, Needs you, a
+timeline of merges, parks, critical items, waits, outages and restarts, every change in a table, the sign-offs, tokens
+and value, follow-ups, and the run id with the last log hash and the `verify-log` command. It has no script and makes
+no request: inline CSS, inline SVG and a Content Security Policy that blocks everything else. Every value is
+HTML-escaped, links go only to the fork on GitHub, SonarQube Cloud and the rules site, each status has a word as well
+as a colour, and a figure the log does not hold reads "not recorded". It works in light and dark mode and on a phone.
+Like the Markdown report, it is not pinned in `runs/manifest.json`, which pins the log files.
+
+The night page also answers "what do I decide this morning?". Right under the opening sentence, **Decide this
+morning** holds one card per flag, most urgent first: a critical line, a red gate on main or an early stop (critical),
+a held pull request or a long model outage (serious), a group of parked jobs (serious or warning, by reason), a rule
+suggestion (warning). Each card has a level chip with an icon and a word, what happened, what to do and a link where
+there is one. A night with nothing to decide shows one card: "Nothing needs you. Go get coffee." Below it come the
+charts, each with a "Show the numbers" table and a tooltip on every mark: **Agent lanes** (one row per role, each job a
+span, a thin line where one role hands a job to the next, restarts and outages across all rows), **How the jobs ended**
+(one stacked bar), **Why jobs were parked** (bars by reason), the **Rule scorecard** (jobs tried, jobs skipped, merges,
+parks, Reviewer refusals, gate fails, a success bar and the rule's mode now) and **SonarQube before and after**. **Switches** shows the crew
+(running, stopped, or `state/STOP` present), the merge switch (`state/HOLD_MERGES`, and whether the crew turned it on
+after a red gate on main), the schedule (read on the host with `systemctl --user is-enabled night-crew.timer`, so the
+page does not say) and the mode of each kind of change, each with the command a person runs. The page runs none of them: it has no
+form and no button. The crew writes a `switches.read` line at every start and whenever it finds `state/STOP` or
+`state/HOLD_MERGES` came or went, so the page reads the switches from the log.
+
+Rule suggestions use fixed thresholds and are never applied; the table in `src/config/autonomy.ts` decides. Two or
+more parked jobs of one rule in one file suggest pr-only for that rule there. Two or more Reviewer refusals suggest a
+person reads the next fix of that rule. Three or more jobs of a rule, all merged with no refusal and no gate fail, say
+the rule works well and its mode can stay.
+
+Success counts only jobs that were tried: a job with at least one Fixer attempt. A job skipped by policy or by the
+limits, or superseded before a Fixer run, is in the Skipped column and is not a failure; a rule with no tried job reads
+"skipped by policy" or "not tried" instead of 0%. Three or more failed candidates in a row with the same exit code make
+a serious flag ("check the model sign-in before tonight") and a rough night.
+
+The **crew dashboard**, `runs/index.html`, covers every run under `runs/`: dry runs (the `runs/dry-run` folder and any
+kept copy such as `runs/dry-run.1`) and runs shorter than two hours included, each with a chip that says which. It
+opens with the latest night's sentence and its flags, then totals across nights (nights run, fixes merged, issues
+removed, merge success over tried jobs, cost per merged fix, critical lines), four small trend charts labelled with each
+night's local start (SonarQube open issues at the start, merged, parked, cost per merged fix; dry runs left out), the
+history grouped by the local day each run started, newest first, with a status chip, the short run id and links to
+each night's page and Markdown report, the latest switches (the rule table folded under "Rule modes"), and the rule
+scorecard summed over nights beside the mode the rule table gives
+each rule now, so a person sees where the table and the evidence differ. Each log is checked with the same hash chain
+check as `verify-log`; a night whose log does not verify is listed with a red "log does not verify" chip and no
+figures. The Reporter rewrites the crew dashboard after every Morning Report; if that fails, the crew logs a warning
+and the night's report stands. `node dist/src/main.js dashboard` rebuilds it at any time. It is derived, so neither
+the hash chain nor the manifest holds it, and `verify-log` does not read it.
+
+Open the dashboard: https://ewoibuilds.github.io/night-crew/runs/
+
 The Morning Report shows the number of rounds, the time spent working, waiting for pacing, waiting for SonarQube or
 GitHub to answer the scout or plan, idle and down, and which
 limits were used up. Its section "Tokens and value" gives the tokens of the Fixer and the Reviewer, the tokens per job
 outcome and per merged fix, SonarQube issues removed per 100,000 tokens, and a verdict. The night is "Worth it" when at
-least one fix merged and at most `maxWastedShare` of the tokens went to jobs that did not merge. A run that reports no
-token count is named, and its tokens are never guessed. Next to the tokens, each line gives Tirion's own cost estimate as
+least one fix merged, at most `maxWastedShare` of the tokens went to jobs that did not merge, and every run reported a
+token count. When some runs did not, the share says it rests on the runs with a token count ("2 of 3 runs"), and the
+verdict reads "Looks worth it from 2 of 3 runs with a token count". A run that reports no token count is named, and its
+tokens are never guessed. Next to the tokens, each line gives Tirion's own cost estimate as
 "estimated $0.15 at API prices", or "estimated $0.10 at API prices for 2 of 3 runs" when only some runs reported one.
 A subscription can cover those runs, so the estimate is not money spent.
 
@@ -128,6 +322,8 @@ Secrets come only from environment variables. `.env.example` lists every name wi
 | `node dist/src/main.js watchdog --down` | Writes the crew-down record once the crew unit has failed for good, and sends it to Slack. It never kills |
 | `node dist/src/main.js probe` | Reads the live services and prints one `OK` or `FAILED` line per check (see below). Only the owner runs it |
 | `node dist/src/main.js slack-preview` | Sends one sample of every Slack message kind, from fixed sample data, to the `report` route only, each header marked `PREVIEW`. It reads only `SLACK_WEBHOOK_REPORT`, so the critical route never pages anyone |
+| `node dist/src/main.js report --run <run id>` | Writes the Morning Report and the dashboard of that run again, from the run log only |
+| `node dist/src/main.js dashboard` | Writes the crew dashboard `runs/index.html` from every run log under `runs/`, dry runs included |
 | `node dist/src/main.js night-open` | Exits 0 only when a reboot should continue an interrupted night |
 | `node dist/src/main.js run` | Checks the configuration and the host (see the preflight below), then starts the night with the real services |
 | `node dist/src/main.js run --dry-run` | The same night in folders of its own, stopped before the first push. Nothing reaches the fork or Slack |
@@ -322,6 +518,8 @@ outage with its one critical message and waits for the model as it does mid-nigh
 start, and a failed start sends one critical message with its problems (once per set of problems, so a restart with
 the same problems sends nothing new).
 A kill switch present at the start is not a preflight problem: the crew stops as `operator_stop`, as at any other time.
+`preflight.vortex` records whether Tirion's optional SonarQube add-on was ready; the crew does not use it ("off"), and
+reads the quality gate itself.
 
 **Tirion.** The Fixer is one headless Tirion session in the attempt worktree, with the brief on stdin. Its brief lets
 it read files and run read-only commands inside the worktree and edit only the file of the issue; it runs no git,
@@ -348,7 +546,8 @@ resolved, is the home folder or holds it, holds `~/.config/night-crew`, or lies 
 night as `fatal`.
 
 **The Breaker.** Until it is built, it says that it did not run. A pull request without a behaviour proof shows it as a
-warning row in its decision card.
+warning row in its decision card, and the Morning Report's sign-off says that no behaviour check ran and that the
+report claims none. Comparing the old and the new code on the same inputs is a planned check.
 
 **The decision card.** Each pull request is titled `fix(sonar): <rule> in <file>`, for example
 `fix(sonar): python:S1192 in arrow/locales.py`, in at most 72 characters (a long path is shortened from the left with
@@ -357,7 +556,10 @@ git trailer. The pull request body is a card built only from facts the crew reco
 and file on the first line, then a short summary in plain words. "What SonarQube found" gives the rule, the file and the
 line, a link to the issue on SonarQube Cloud (from `NIGHTCREW_SONAR_PROJECT` and the issue key) and a link to the
 rule's page on rules.sonarsource.com; "What changed" gives the files and the added and removed lines of the tested
-diff, and points to the Files tab; "How it was checked" points to the table. A value that fails its pattern is left out
+diff, and points to the Files tab; "Who did what" names the Fixer (Tirion headless, its model and the candidate
+number), the Reviewer (Tirion read-only, its model and verdict) and the SonarQube gate with its commit, and on a second
+candidate why the first one failed, in the crew's own fixed words; "How it was checked" points to the table. A value
+that fails its pattern is left out
 of the summary, never printed raw. Then one table row per floor in the order the crew checked them (guards, each
 check with its time, the behaviour proof, the SonarQube gate with the commit it was read on, the Reviewer's verdict
 with its model and prompt version, the autonomy policy and the merge switch), a closing line on what the merge still
@@ -453,6 +655,24 @@ restricts for user units on this host. They need a system unit with `User=nightc
 Check the units without installing them, as `nightcrew`: `systemd-analyze --user verify deploy/*.service deploy/*.timer`.
 It names a missing `~/.local/bin/node` or `~/night-crew`.
 
+## Run it every night
+
+`deploy/night-crew.timer` starts `night-crew.service` every day at 19:00 UTC (`OnCalendar=*-*-* 19:00:00 UTC`). It has
+`Persistent=false`, so a start missed while the machine was off is never run late: the crew waits for the next evening.
+No script enables it. To use it, as `nightcrew`, after the install above:
+
+```sh
+systemctl --user link ~/night-crew/deploy/night-crew.timer
+systemctl --user daemon-reload
+systemctl --user enable --now night-crew.timer
+```
+
+See the next start with `systemctl --user list-timers night-crew.timer`. To change the time, `systemctl --user edit
+night-crew.timer` sets another `OnCalendar=`.
+
+The switches still win. A night the timer starts while `state/STOP` is present stops at once, and
+`systemctl --user disable --now night-crew.timer` ends the schedule; the next start is then by hand again.
+
 ## Tests
 
 ```sh
@@ -522,8 +742,12 @@ The target is the fork of the Python library that the crew works on. Set it up l
 
 ## AI tools used
 
-- **Tirion** (builder): wrote the code, and is the Fixer that the crew calls
-- **Claude Code** (review): reviews the changes
+- **Tirion** (Sonar): wrote the project code ([sessions, branches and models](docs/built-with-tirion.md)), and is the
+  Fixer and the Reviewer the crew calls at night.
+- **Claude models through Tirion**: the Fixer runs Claude Opus 5.5 and the Reviewer Claude Sonnet 5.5, through
+  Tirion's Claude plan provider.
+- **Claude Code** (Anthropic): code review, test-suite runs and pull request handling. It wrote none of the project
+  code.
 
 ## Contributing
 

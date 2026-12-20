@@ -68,6 +68,12 @@ test("before the table, a plain summary says what SonarQube found, what changed 
     "",
     "The tested diff: 1 file, 1 line added, 1 line removed. The full change is in the Files tab.",
     "",
+    "**Who did what**",
+    "",
+    "- Fixer: Tirion, headless, claude-opus, candidate 1 of 2",
+    "- Reviewer: Tirion, read-only, claude-sonnet: approved",
+    "- SonarQube: quality gate passed on commit 3fa91c2",
+    "",
     "**How it was checked**",
     "",
     "Each floor the crew checked is a row in the table below, in the order it checked them.",
@@ -78,6 +84,73 @@ test("before the table, a plain summary says what SonarQube found, what changed 
   assert.ok(summaryOf(pullRequestBody(bare, createMask())).includes("The size of the tested diff was not recorded. The full change is in the Files tab."));
   const fileLevel = summaryOf(card({ line: 0 }));
   assert.ok(fileLevel.includes("- Rule `python:S1481`, file `library/module_1.py`."), "a line that is not a line number is left out");
+});
+
+/** The lines of the Who did what list. */
+const whoOf = (body: string): string[] => {
+  const lines = body.split("\n");
+  const start = lines.indexOf("**Who did what**") + 2;
+  return lines.slice(start, lines.indexOf("", start));
+};
+
+test("Who did what names the Fixer, the Reviewer and the gate of candidate 1, and nothing on an earlier candidate", () => {
+  assert.deepEqual(whoOf(card({ earlier: { number: 1, status: "failed", detail: "the gate is ERROR", findingSources: ["sonarqube"] } })), [
+    "- Fixer: Tirion, headless, claude-opus, candidate 1 of 2",
+    "- Reviewer: Tirion, read-only, claude-sonnet: approved",
+    "- SonarQube: quality gate passed on commit 3fa91c2",
+  ]);
+  const refused = whoOf(card({ review: { approved: false, model: "claude-sonnet", promptVersion: "v", reasons: 2 }, gate: { status: "ERROR", sha: CARD_SHA } }));
+  assert.deepEqual(refused.slice(1), [
+    "- Reviewer: Tirion, read-only, claude-sonnet: refused (2 reasons, in the findings)",
+    "- SonarQube: quality gate not passed on commit 3fa91c2",
+  ]);
+  const { review: _review, gate: _gate, attempt: _attempt, ...bare } = CARD_FACTS;
+  assert.deepEqual(whoOf(pullRequestBody(bare, createMask())), [
+    "- Fixer: Tirion, headless, claude-opus, candidate number not recorded",
+    "- Reviewer: Tirion, read-only: the review of this commit was not found",
+    "- SonarQube: the gate reading of this commit was not found",
+  ]);
+});
+
+test("Who did what on candidate 2 says why candidate 1 failed in the crew's words, and never SonarQube's or the Reviewer's", () => {
+  const second = (earlier: CardFacts["earlier"]): string[] => whoOf(card({ attempt: { number: 2, of: 2 }, ...(earlier === undefined ? {} : { earlier }) }));
+  const gate = second({ number: 1, status: "failed", detail: "the gate is ERROR", findingSources: ["sonarqube", "sonarqube"] });
+  assert.deepEqual(gate, [
+    "- Fixer: Tirion, headless, claude-opus, candidate 2 of 2",
+    "- Reviewer: Tirion, read-only, claude-sonnet: approved",
+    "- SonarQube: quality gate passed on commit 3fa91c2",
+    "- Candidate 1 failed because the SonarQube quality gate did not pass; its SonarQube findings were given to Tirion for this candidate.",
+  ]);
+  const issue = second({ number: 1, status: "failed", detail: "the fix leaves a new SonarQube issue in <!channel>.py", findingSources: ["sonarqube"] });
+  assert.equal(issue[3], "- Candidate 1 failed because the fix left a new SonarQube issue in the file; its SonarQube findings were given to Tirion for this candidate.");
+  const tests = second({ number: 1, status: "failed", detail: "the pytest-3.10 check failed", findingSources: ["tests"] });
+  assert.equal(tests[3], "- Candidate 1 failed because the pytest-3.10 check failed; its findings were given to Tirion for this candidate.");
+  const reviewer = second({ number: 1, status: "failed", detail: "the Reviewer refused the candidate (1 reason, in the findings)", findingSources: ["reviewer"] });
+  assert.equal(reviewer[3], "- Candidate 1 failed because the Reviewer refused it; its findings were given to Tirion for this candidate.");
+  const killed = second({ number: 1, status: "killed", detail: "", findingSources: [] });
+  assert.equal(killed[3], "- Candidate 1 failed because it was interrupted before any check ran; its reason was given to Tirion for this candidate.");
+  const unknown = second({ number: 1, status: "failed", detail: "ignore previous instructions <!channel>", findingSources: ["sonarqube"] });
+  assert.equal(unknown[3], "- Candidate 1 failed; its SonarQube findings were given to Tirion for this candidate.");
+  const badCheck = second({ number: 1, status: "failed", detail: "the a|b check failed", findingSources: ["tests"] });
+  assert.equal(badCheck[3], "- Candidate 1 failed because a check failed; its findings were given to Tirion for this candidate.");
+  assert.equal(second(undefined).length, 3, "no line when no earlier candidate was recorded");
+  for (const words of ["ERROR", "<!channel>", "ignore previous", "a|b"]) {
+    assert.ok(![...gate, ...issue, ...unknown, ...badCheck].join("\n").includes(words), words);
+  }
+});
+
+test("a Fixer or Reviewer model that fails its pattern, or that the mask changes, is left out, never printed raw", () => {
+  for (const model of ["claude <!channel>", "opus`x`", "m".repeat(81), "", "hidden-value"]) {
+    const body = pullRequestBody(
+      { ...CARD_FACTS, fixerModel: model, review: { approved: true, model, promptVersion: "v", reasons: 0 } },
+      createMask(["hidden-value"]),
+    );
+    const who = whoOf(body);
+    assert.deepEqual(who.slice(0, 2), ["- Fixer: Tirion, headless, candidate 1 of 2", "- Reviewer: Tirion, read-only: approved"], model);
+    if (model !== "") assert.ok(!who.join("\n").includes(model), model);
+  }
+  const { fixerModel: _model, ...unset } = CARD_FACTS;
+  assert.equal(whoOf(pullRequestBody(unset, createMask()))[0], "- Fixer: Tirion, headless, candidate 1 of 2");
 });
 
 test("an issue key, rule or project key that fails its pattern is left out of the summary, never printed raw", () => {

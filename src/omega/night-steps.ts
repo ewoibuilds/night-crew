@@ -50,7 +50,7 @@ function saveJobList({ store, journal, ...services }: CrewServices, { issues, op
       agent: "scout",
       event: "job.state",
       result: "DISCOVERED",
-      data: { state: "DISCOVERED", from: null, note: "issue found", file: facts.file, rule: facts.rule, issue: facts.issueKey },
+      data: { state: "DISCOVERED", from: null, note: "issue found", file: facts.file, rule: facts.rule, issue: facts.issueKey, severity: facts.severity },
     });
   }
   journal.save({

@@ -183,7 +183,12 @@ test("a critical issue that is not fixed is sent to critical with @here, and the
   assert.equal(critical.length, 1, "the MINOR issue is only in the reports");
   assert.match(sectionOf(critical[0] ?? { route: "", body: { text: "", blocks: [] } }), /^<!here> \*A CRITICAL issue was not fixed\.\*\nCRITICAL python:S1481 in library\/module_1\.py was not fixed/u);
   const reports = received.filter(({ route }) => route === "report").map(({ body }) => body.text);
-  assert.ok(reports.some((text) => text.startsWith(":warning: Morning Report: 0 fixed, 2 parked")), reports.join(" | "));
+  // The report reads the same critical set as the notifier: the CRITICAL issue leads its headline, and it never says
+  // that nothing needs you.
+  const morning = reports.filter((text) => text.includes("Morning Report"));
+  assert.equal(morning.length, 1, reports.join(" | "));
+  assert.match(morning[0] ?? "", /^:rotating_light: Morning Report: Critical first: A CRITICAL issue was not fixed for python:S1481 in library\/module_1\.py at /u);
+  assert.ok(!(morning[0] ?? "").includes("nothing needs you"), morning[0]);
   assert.ok(received.every(({ body }) => !JSON.stringify(body).includes(night.root)), "no local path reaches Slack");
 });
 

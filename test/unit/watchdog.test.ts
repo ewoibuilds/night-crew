@@ -49,12 +49,13 @@ function setUp(t: TestContext) {
   const beat = (process: Omit<Beat, "time" | "monoMs"> = CREW): void =>
     writeFileAtomic(files.heartbeat, `${JSON.stringify({ ...process, time: clock.now().toISOString(), monoMs: clock.monoMs() })}\n`);
   /** A crew that wrote a few lines and then went silent, without closing its log. */
-  const crewLog = (last?: { event: string; result: string }): void => {
+  const crewLog = (last?: { event: string; result: string }, after: readonly { event: string; result: string }[] = []): void => {
     const log = new RunLog(files.runsFolder, createMask([]), clock);
     const line = (event: string, result: string) => ({ time: clock.now().toISOString(), monoMs: clock.monoMs(), runId: "night-1", agent: "supervisor" as const, event, result });
     log.append(line("crew.start", "new run"));
     log.append(line("round.start", "round 1"));
     if (last !== undefined) log.append(line(last.event, last.result));
+    for (const { event, result } of after) log.append(line(event, result));
     log.flush();
   };
   const watch = (mode: WatchdogMode = "timer") => runWatchdog(options, mode);
@@ -102,7 +103,8 @@ test("still stale after the one restart: no second kill, and the crew-down recor
   assert.match(String(facts["log"]), /^written to the run log of night-1/);
   const last = readEvents(files.runsFolder).at(-1);
   assert.deepEqual([last?.event, last?.agent, last?.critical, last?.run_id], ["crew.down", "watchdog", true, "night-1"]);
-  assert.match(readFileSync(join(files.runsFolder, DATE, "morning-report.md"), "utf8"), /crew\.down/);
+  assert.match(readFileSync(join(files.runsFolder, DATE, "morning-report-night-1.md"), "utf8"), /the Watchdog found the crew down/);
+  assert.match(readFileSync(join(files.runsFolder, DATE, "morning-report-night-1.html"), "utf8"), /the Watchdog found the crew down/);
 
   const again = await watch();
   assert.deepEqual([again.action, again.exitCode], ["already_down", 1]);
@@ -153,7 +155,8 @@ test("--down never kills, and writes the journal line, the incident, the crew.do
   assert.match(journal.at(-1) ?? "", /Slack: not saved, there is no crew database\.$/);
   assert.equal(incidents().length, 1);
   assert.equal(readEvents(files.runsFolder).at(-1)?.event, "crew.down");
-  assert.ok(existsSync(join(files.runsFolder, DATE, "morning-report.md")));
+  assert.ok(existsSync(join(files.runsFolder, DATE, "morning-report-night-1.md")));
+  assert.ok(existsSync(join(files.runsFolder, DATE, "morning-report-night-1.html")));
 
   const again = await watch("down");
   assert.equal(again.action, "already_down");
@@ -235,6 +238,20 @@ for (const reason of ["fatal", "crash_loop", "circuit_open"]) {
     assert.equal(readEvents(files.runsFolder).at(-1)?.event, "crew.stop");
   });
 }
+
+test("--down passes over the Reporter's lines after the crew's own stop", async (t) => {
+  const { files, clock, beat, crewLog, watch, incidents, journal } = setUp(t);
+  crewLog({ event: "crew.stop", result: "fatal" }, [
+    { event: "report.warning", result: "the crew dashboard runs/index.html was not written" },
+    { event: "report.voice", result: "skipped" },
+  ]);
+  beat();
+  clock.advance(STALE_MS);
+  const outcome = await watch("down");
+  assert.deepEqual([outcome.action, outcome.exitCode], ["closed_by_crew", 0]);
+  assert.deepEqual([incidents(), journal], [[], []]);
+  assert.equal(readEvents(files.runsFolder).some(({ event }) => event === "crew.down"), false);
+});
 
 test("a reboot continues only a night that a crash, a kill or a failed preflight interrupted", (t) => {
   const file = join(tempFolder(t, "night-open"), "crew.sqlite");

@@ -20,7 +20,7 @@ const line = (time: string, event: string, result: string, data: LogLine["data"]
   ...(critical ? { critical: true } : {}),
 });
 
-const FILE = "2026-12-18/morning-report.md";
+const FILE = "2026-12-18/morning-report-2026-12-18T16-30-19Z.md";
 
 function message(events: readonly LogLine[], reason: string): Received["body"] {
   const content = reportContent(reportFacts(events, "Africa/Nairobi"), reason, FILE);
@@ -60,7 +60,17 @@ test("the report message is built from the log's facts: no Markdown heading and 
   assert.ok(!json.includes("\\\\_") && !json.includes("\\\\["), "no Markdown backslash");
   assert.ok(json.includes("tests/test_util.py") && json.includes("permission_fail"));
   const headings = linesOf(body).filter((text) => /^\*[^*]+\*$/u.test(text));
-  assert.deepEqual(headings, ["*At a glance*", "*Critical items*", "*Done*", "*Held for a person*", "*Parked and why*", "*Night health*", "*Tokens and value*", "*SonarQube before and after*"]);
+  assert.deepEqual(headings, [
+    "*At a glance*",
+    "*Needs you*",
+    "*What went wrong*",
+    "*Done*",
+    "*What went well*",
+    "*Night health*",
+    "*Tokens and value*",
+    "*SonarQube before and after*",
+    "*Follow-ups*",
+  ]);
 });
 
 test("a Done line in Slack names the candidate and the update with retest", () => {
@@ -88,7 +98,7 @@ test("the At a glance fields come first, with figures from the log", () => {
     [
       "*SonarQube open before*\n40",
       "*SonarQube open after*\nnot read",
-      "*Issues fixed*\n0",
+      "*Fixes merged*\n0",
       "*Pull requests merged*\n0",
       "*Held for a person*\n0",
       "*Jobs parked*\n1",
@@ -99,12 +109,15 @@ test("the At a glance fields come first, with figures from the log", () => {
   );
 });
 
-test("14 SKIPPED lines on two workflow files are one line with the count, the files and the rules", () => {
-  const parked = linesOf(message(night18Dec(), "fatal")).filter((text) => text.startsWith("• SKIPPED") || text.startsWith("• PARKED"));
-  assert.deepEqual(parked, [
-    `• SKIPPED: 14 issues in 2 files (${WORKFLOWS.join(", ")}), rules githubactions:S8541, S8544, S7637: must never be changed by a job`,
-    "• PARKED(permission_denied) python:S1481 in tests/test_util.py: the Fixer asked twice",
-  ]);
+test("14 SKIPPED lines on two workflow files are one line with the count, the files and the rules, left alone on purpose and not a failure", () => {
+  const lines = linesOf(message(night18Dec(), "fatal"));
+  const wrong = lines.slice(lines.indexOf("*What went wrong*"), lines.indexOf("*Done*"));
+  assert.ok(wrong.includes("• python:S1481 in tests/test_util.py parked: the Fixer asked twice"), wrong.join("\n"));
+  assert.ok(!wrong.some((text) => /skipped|SKIPPED|PARKED/u.test(text)), wrong.join("\n"));
+  assert.ok(
+    lines.includes(`• Left alone on purpose: 14 jobs skipped by policy or over the limits, in 2 files (${WORKFLOWS.join(", ")}), rules githubactions:S8541, S8544, S7637.`),
+    lines.join("\n"),
+  );
 });
 
 test("only a window_closed stop is the Morning Report; any other is a stop report named by its reason", () => {
@@ -115,24 +128,30 @@ test("only a window_closed stop is the Morning Report; any other is a stop repor
   // Skipped jobs were never tried, so they alone do not make the night a warning.
   const calm = events.filter(({ critical }) => critical !== true);
   assert.equal(message(calm, "window_closed").blocks[0]?.text?.text, ":white_check_mark: Morning Report");
-  assert.equal(message(calm, "window_closed").text, ":white_check_mark: Morning Report: 0 fixed, 0 parked, 0 critical items");
+  assert.equal(
+    message(calm, "window_closed").text,
+    ":white_check_mark: Morning Report: Cut short: the log ends at 20:00 EAT with no recorded stop; before that the crew merged 0 fixes, and the after count was not read, no job was parked, and nothing needs you urgently.",
+    "the headline is the fact line",
+  );
   assert.equal(message(calm, "window_closed").attachments?.[0]?.color, "#2EB67D");
   const parked = line("16:50", "job.state", "PARKED(conflict)", { state: "PARKED", file: "library/a.py", rule: "python:S1", note: "conflict" }, false, "job-30");
   const warning = message([...calm, parked], "window_closed");
-  assert.equal(warning.text, ":warning: Morning Report: 0 fixed, 1 parked, 0 critical items");
+  assert.match(warning.text, /^:warning: Morning Report: Cut short: .*1 job was parked/u);
   assert.equal(warning.attachments?.[0]?.color, "#ECB22E");
 });
 
-test("an incident and the stop it caused are one critical item naming both events", () => {
-  const items = linesOf(message(night18Dec(), "fatal")).filter((text) => text.startsWith("• ") && text.includes(":"));
-  const critical = items.filter((text) => /^• \d\d:\d\d EAT/u.test(text));
-  assert.deepEqual(critical, [
-    "• 19:40 EAT python:S1481 in tests/test_util.py job.state PARKED(permission_denied): the Fixer asked twice",
-    "• 20:20 EAT crew.incident unexpected error, crew.stop fatal: GitHub refused NIGHTCREW_GITHUB_TOKEN (permission_fail in tests/test_util.py)",
+test("an incident and the stop it caused are one critical item naming both events, and Needs you leads with the critical items, oldest first", () => {
+  const lines = linesOf(message(night18Dec(), "fatal"));
+  const from = lines.indexOf("*Needs you*");
+  assert.equal(lines.slice(0, from).filter((text) => /^\*[^*]+\*$/u.test(text)).join(), "*At a glance*", "Needs you is the first part after At a glance");
+  const needs = lines.slice(from + 1, lines.indexOf("*What went wrong*")).filter((text) => text !== "");
+  assert.deepEqual(needs, [
+    "• Critical: A job was stopped: python:S1481 in tests/test_util.py, parked: the Fixer asked twice",
+    "• Critical: The crew hit an unexpected error, then the crew stopped with fatal at 20:20 EAT: GitHub refused NIGHTCREW_GITHUB_TOKEN (permission_fail in tests/test_util.py)",
   ]);
 });
 
-test("held jobs are a Held for a person part between Done and Parked, grouped by reason, in the info colour", () => {
+test("held jobs are in Needs you, grouped by reason, in the info colour", () => {
   const held = (job: string, by: string, kind: string, pr: number): LogLine =>
     line("16:40", "job.state", `HELD_FOR_PERSON(${by})`, { state: "HELD_FOR_PERSON", file: `x/${job}`, rule: "python:S1", held: by, kind, pr }, false, job);
   const events = [
@@ -144,15 +163,14 @@ test("held jobs are a Held for a person part between Done and Parked, grouped by
   ];
   const body = message(events, "window_closed");
   const lines = linesOf(body);
-  const from = lines.indexOf("*Held for a person*");
-  assert.ok(from > lines.indexOf("*Done*") && from < lines.indexOf("*Parked and why*"), lines.join("\n"));
-  assert.deepEqual(lines.slice(from + 1, lines.indexOf("*Parked and why*")).filter((text) => text !== ""), [
-    "• by policy, other changes are pr-only: pull requests 4, 5",
-    "• merges were switched off (state/HOLD_MERGES): pull request 6",
-    "Merges held: 1 (switch on)",
+  const from = lines.indexOf("*Needs you*");
+  assert.deepEqual(lines.slice(from + 1, lines.indexOf("*What went wrong*")).filter((text) => text !== ""), [
+    "• Held for a person, by policy, other changes are pr-only: pull requests 4, 5",
+    "• Held for a person, merges were switched off (state/HOLD_MERGES): pull request 6",
   ]);
+  assert.ok(lines.includes("Merges held: 1 (switch on)"), lines.join("\n"));
   assert.equal(body.attachments?.[0]?.color, PALETTE.info.color);
-  assert.equal(body.text, `${PALETTE.info.emoji} Morning Report: 0 fixed, 3 held for a person, 0 parked, 0 critical items`);
+  assert.match(body.text, /^:information_source: Morning Report: Nothing merged tonight; the main reason: 3 pull requests were held for a person, and 2 things need you\.$/u);
   // A parked job still makes the night a warning.
   const parked = line("16:50", "job.state", "PARKED(conflict)", { state: "PARKED", file: "library/a.py", rule: "python:S1", note: "conflict" }, false, "P");
   assert.equal(message([...events, parked], "window_closed").attachments?.[0]?.color, "#ECB22E");

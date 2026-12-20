@@ -218,7 +218,8 @@ test("an unreachable model returns the job to PLANNED with no Fixer run spent, a
 
   const report = night.report();
   assert.match(report, /Model unreachable: \d+ min, from \d\d:\d\d to \d\d:\d\d \(UTC\)\./u);
-  assert.match(report, /## 1\. Critical items\n\n- .*model\.unavailable/u);
+  assert.match(report, /## 2\. What went wrong\n\n(- .*\n)*- The model was unreachable for \d+ min, from \d\d:\d\d to \d\d:\d\d \(UTC\)\./u);
+  assert.match(report, /the model was unreachable for \d+ min: check the sign-in/u);
 });
 
 test("a Reviewer that cannot reach the model discards its attempt, and the next one pushes a branch of its own", async (t) => {
@@ -279,7 +280,8 @@ test("a job the model left twice in a row while the probe between reached it is 
   assert.deepEqual(attempts, ["discarded", "discarded"]);
   assert.equal(fixerRuns, 1, "only the other job's run counts");
   assert.equal(slack.received().filter(({ route }) => route === "critical").length, 1, "only the outage is critical");
-  assert.match(night.report(), /PARKED\(model\\_refused\) python:S1481 in library\/module\\_1\.py: the Fixer could not reach the model for this job twice in a row/u);
+  const needsYou = /## 1\. Needs you\n\n([^#]*)\n## 2\./u.exec(night.report())?.[1] ?? "";
+  assert.match(needsYou, /Needs a person: python:S1481 in library\/module\\_1\.py parked because the Fixer could not reach the model for this job twice in a row/u);
 
   // The outcomes memory never counts the park as a failure of the rule.
   const memory = new OutcomesMemory(join(night.root, "outcomes-check.json"));

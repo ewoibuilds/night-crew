@@ -5,6 +5,7 @@ import { SlackWebhook, type SlackSettings } from "../notify/slack.js";
 import { CrewStore } from "../store/store.js";
 import { runRole } from "../omega/runtime.js";
 import { writeMorningReport } from "../report/morning-report.js";
+import type { LinkSettings } from "../domain/links.js";
 import { readEvents } from "../runlog/log-files.js";
 import type { Mask } from "../runlog/mask.js";
 import { RunLog } from "../runlog/writer.js";
@@ -69,6 +70,8 @@ export interface WatchdogOptions {
   readonly journal: (line: string) => void;
   /** Without it, or without a critical webhook, crew down is only saved for the next crew start to send. */
   readonly slack?: SlackSettings;
+  /** The fork and the SonarQube project, for links in the rewritten Morning Report. */
+  readonly links?: LinkSettings;
 }
 
 export type WatchdogAction = "none" | "killed" | "waiting" | "crew_down" | "already_down" | "closed_by_crew";
@@ -86,9 +89,12 @@ function readSpell(file: string): SilentSpell | undefined {
 
 const saveSpell = (file: string, spell: SilentSpell): void => writeFileAtomic(file, `${JSON.stringify(spell)}\n`);
 
-/** Says whether the crew closed the night itself with a stop that writes its own report. */
+/**
+ * Says whether the crew closed the night itself with a stop that writes its own report. The Reporter's own lines after
+ * the stop (`report.warning`, `report.voice`) are not the crew's work, so they are passed over.
+ */
 function closedByCrew(runsFolder: string): string | undefined {
-  const last = readEvents(runsFolder).at(-1);
+  const last = readEvents(runsFolder).findLast(({ event }) => !event.startsWith("report."));
   return last?.event === "crew.stop" && CLOSED_BY_CREW.has(last.result) ? last.result : undefined;
 }
 
@@ -117,7 +123,7 @@ function logCrewDown(options: WatchdogOptions, why: string, incident: string): s
       data: { note: why, incident, ...repaired },
     });
     log.close();
-    writeMorningReport({ runsFolder: files.runsFolder, runId, mask });
+    writeMorningReport({ runsFolder: files.runsFolder, runId, mask, ...(options.links === undefined ? {} : { links: options.links }) });
     return `written to the run log of ${runId}, and the Morning Report rewritten`;
   } catch (error) {
     return `not written: ${error instanceof Error ? error.message : String(error)}`;

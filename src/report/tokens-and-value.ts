@@ -48,10 +48,25 @@ const totalOf = (spent: readonly Spent[]): Totals => ({
   runsWithUsd: spent.reduce((sum, { runsWithUsd }) => sum + runsWithUsd, 0),
 });
 
+/** " of the runs with a token count (2 of 3 runs)" when some runs reported no count, else nothing. */
+const countedWords = ({ runs, missing }: Totals): string => (missing > 0 ? ` of the runs with a token count (${Math.max(0, runs - missing)} of ${runs} runs)` : "");
+
 /** A line written before the estimate was logged has none for any of its runs. */
 function runsWithUsdOf(data: NonNullable<LogLine["data"]>, runs: number): number {
   if (typeof data["usd_micros"] !== "number") return 0;
   return Math.max(0, runs - countOf(data["runs_without_usd"]));
+}
+
+export interface SpendFacts {
+  readonly tokens: number;
+  /** Model runs of the Fixer and the Reviewer. */
+  readonly runs: number;
+  readonly runsWithoutTokens: number;
+  /** Tirion's estimate at API prices, over `runsWithUsd` runs only. */
+  readonly usdMicros: number;
+  readonly runsWithUsd: number;
+  /** Jobs whose last state is MERGED. */
+  readonly merged: number;
 }
 
 /** Every number comes from the log, and a run without a count is named, never guessed. */
@@ -96,10 +111,16 @@ export class TokensAndValue {
       `- Tokens per job outcome: ${this.perOutcome()}`,
       `- Tokens per merged fix: ${this.perMergedFix(total)}`,
       `- SonarQube issues removed per 100,000 tokens: ${this.removedPerTokens(total)}`,
-      `- Tokens on jobs that did not merge: ${total.tokens === 0 ? "none were counted" : `${percent(this.wastedTokens() / total.tokens)}${this.heldNote()}`}`,
+      `- Tokens on jobs that did not merge: ${total.tokens === 0 ? "none were counted" : `${percent(this.wastedTokens() / total.tokens)}${countedWords(total)}${this.heldNote()}`}`,
       `- Costliest park reasons: ${this.costliestParks().join("; ") || "none"}`,
       ...this.withoutCount(total),
     ];
+  }
+
+  /** The night's figures as numbers, for tiles and charts. Nothing is guessed: runs without a figure are counted apart. */
+  spend(): SpendFacts {
+    const { tokens, runs, missing, usdMicros, runsWithUsd } = totalOf(this.spent);
+    return { tokens, runs, runsWithoutTokens: missing, usdMicros, runsWithUsd, merged: this.merged() };
   }
 
   /** The night's estimate at API prices, or `not reported` when no run reported one. */
@@ -108,6 +129,16 @@ export class TokensAndValue {
     if (runsWithUsd === 0) return "not reported";
     const part = runsWithUsd < runs ? ` for ${runsWithUsd} of ${runs} runs` : "";
     return `$${(usdMicros / 1_000_000).toFixed(2)} at API prices${part}`;
+  }
+
+  /** The estimate per merged fix, or why there is none. A partial estimate says over how many runs it is. */
+  costPerMergedFix(): string {
+    const { usdMicros, runs, runsWithUsd } = totalOf(this.spent);
+    const merged = this.merged();
+    if (merged === 0) return "no fix merged";
+    if (runsWithUsd === 0) return "not recorded";
+    const part = runsWithUsd < runs ? ` for ${runsWithUsd} of ${runs} runs` : "";
+    return `$${(usdMicros / 1_000_000 / merged).toFixed(2)} at API prices${part}`;
   }
 
   private named(event: string): LogLine[] {
@@ -210,8 +241,12 @@ export class TokensAndValue {
     if (this.jobsStarted() === 0 && this.spent.length === 0) return "Not worth it yet: no job started.";
     if (merged === 0) return "Not worth it yet: no fix merged.";
     if (typeof max !== "number") return "Not worth it yet: the log does not hold the rule for tokens on jobs that did not merge.";
-    const share = `${percent(wasted)} of the tokens went to jobs that did not merge${this.heldNote()}`;
-    if (wasted <= max) return `Worth it: ${plural(merged, "fix", "fixes")} merged, and ${share} (at most ${percent(max)}).`;
+    const counted = total.runs - total.missing;
+    if (total.runs > 0 && counted <= 0) return `Not known: ${plural(merged, "fix", "fixes")} merged, but no run reported a token count.`;
+    const share = `${percent(wasted)} of the tokens${countedWords(total)} went to jobs that did not merge${this.heldNote()}`;
+    // "Worth it" rests on every run's count; with some runs missing one, the verdict says what it rests on.
+    const worth = total.missing > 0 ? `Looks worth it from ${counted} of ${total.runs} runs with a token count` : "Worth it";
+    if (wasted <= max) return `${worth}: ${plural(merged, "fix", "fixes")} merged, and ${share} (at most ${percent(max)}).`;
     const [costliest] = this.costliestParks();
     const cause = costliest === undefined ? "" : `, the costliest park reason was ${costliest}`;
     return `Not worth it yet: ${share} (more than ${percent(max)})${cause}.`;

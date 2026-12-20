@@ -68,6 +68,8 @@ const RULES: readonly Rule[] = [
   token("NIGHTCREW_GITHUB_TOKEN"),
   plainSetting("NIGHTCREW_MAIN_BRANCH", /^[\w][\w./-]*$/),
   { name: "NIGHTCREW_GIT", required: false, minLength: 1, secret: false, fallback: DEFAULT_GIT, check: executableProblem },
+  // ffmpeg for the voice note. Never required: a missing ffmpeg only skips the note, so only the form is checked here.
+  { name: "NIGHTCREW_FFMPEG", required: false, minLength: 1, secret: false, check: (value) => (isAbsolute(value) ? undefined : "must be an absolute path") },
   ...(Object.keys(ROUTES) as RouteName[]).map(webhook),
   ...Object.values(HOST_SETTINGS).map(hostPath),
 ];

@@ -41,6 +41,8 @@ export interface CrewServices {
   readonly autonomy: AutonomyTable;
   /** The SonarQube project key from the settings, for the issue link in the decision card. */
   readonly sonarProject?: string;
+  /** `owner/name` of the fork from the settings, for links in the Morning Report. */
+  readonly githubRepo?: string;
 }
 
 export const timeOf = ({ adapters }: Pick<CrewServices, "adapters">): string => adapters.clock.now().toISOString();

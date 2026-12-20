@@ -1,0 +1,310 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { noteSwitches } from "../../src/process/switches.js";
+import { buildDashboard } from "../../src/report/dashboard.js";
+import { buildReport, reportFacts } from "../../src/report/morning-report.js";
+import { SUGGEST } from "../../src/report/night-charts.js";
+import { SWITCH_COMMANDS } from "../../src/report/switches.js";
+import { createMask } from "../../src/runlog/mask.js";
+import type { EventFacts } from "../../src/runlog/journal.js";
+import type { LogLine } from "../../src/runlog/chain.js";
+import { cleanNight, NightLog, restartNight, roughNight, S1481, signInNight } from "../support/night-logs.js";
+
+const LINKS = { githubRepo: "owner/fork", sonarProject: "owner_fork" };
+const charts = (lines: readonly LogLine[]) => reportFacts(lines, "UTC", { links: LINKS }).charts;
+
+test("lanes: one per role that wrote that night, in pipeline order, with each job's handoffs", () => {
+  const { lanes, handoffs } = charts(cleanNight());
+  assert.deepEqual(lanes.map(({ role }) => role), ["scout", "planner", "fixer", "verifier", "breaker", "reviewer", "supervisor"]);
+  const fixer = lanes.find(({ role }) => role === "fixer");
+  assert.equal(fixer?.spans.length, 3);
+  assert.deepEqual(fixer?.spans[0] && { job: fixer.spans[0].job, rule: fixer.spans[0].rule, result: fixer.spans[0].result }, { job: "A", rule: "python:S1481", result: "fix passed" });
+  const path = handoffs.filter(({ job }) => job === "A").map(({ from, to }) => `${from}>${to}`);
+  assert.deepEqual(path, ["scout>planner", "planner>supervisor", "supervisor>fixer", "fixer>verifier", "verifier>breaker", "breaker>reviewer", "reviewer>supervisor", "supervisor>verifier", "verifier>supervisor"]);
+  for (const { fromMs, toMs } of handoffs) assert.ok(fromMs <= toMs);
+  const supervisor = lanes.find(({ role }) => role === "supervisor");
+  assert.equal(supervisor?.spans.filter(({ job }) => job === "A").at(-1)?.result, "merged");
+});
+
+test("lanes go on after a restart line, and no span crosses it", () => {
+  const lines = restartNight();
+  const restart = Date.parse(lines.find(({ event, result }) => event === "crew.start" && result === "continued run")?.time ?? "");
+  const { lanes, handoffs } = charts(lines);
+  const fixer = lanes.find(({ role }) => role === "fixer")?.spans ?? [];
+  assert.equal(fixer.length, 2, "the fix before the crash and the fix after it");
+  assert.ok(fixer.every(({ from, to }) => to < restart || from > restart));
+  assert.ok(fixer.some(({ from }) => from > restart));
+  assert.ok(!handoffs.some(({ fromMs, toMs }) => fromMs < restart && toMs > restart), "nothing is handed across the restart");
+  assert.ok(lanes.find(({ role }) => role === "reviewer")?.spans.some(({ from }) => from > restart));
+});
+
+test("outcomes count how each job ended, and parks by reason, most first", () => {
+  const { outcomes } = charts(roughNight());
+  assert.deepEqual({ ...outcomes, parkedBy: undefined }, { merged: 1, held: 1, parked: 3, skipped: 0, superseded: 0, open: 0, parkedBy: undefined });
+  assert.deepEqual(outcomes.parkedBy.map(({ reason, count, group }) => [reason, count, group]), [
+    ["attempts_exhausted", 2, "model"],
+    ["review_undecided", 1, "review"],
+  ]);
+  assert.equal(outcomes.parkedBy[0]?.words, "every candidate failed");
+});
+
+test("the rule scorecard counts jobs, attempts, passes, merges, parks, refusals and gate fails per rule", () => {
+  const scores = charts(roughNight()).ruleScores;
+  const byRule = new Map(scores.map((score) => [score.rule, score]));
+  assert.deepEqual(byRule.get("python:S125"), {
+    rule: "python:S125",
+    words: "commented-out code",
+    jobs: 2,
+    skipped: 0,
+    skippedByPolicy: 0,
+    attempts: 2,
+    passed: 0,
+    merged: 0,
+    parked: 2,
+    refusals: 0,
+    gateFails: 0,
+    successRate: 0,
+  });
+  assert.equal(byRule.get("python:S3776")?.refusals, 2);
+  assert.deepEqual(byRule.get("python:S1481") && { jobs: byRule.get("python:S1481")?.jobs, merged: byRule.get("python:S1481")?.merged, rate: byRule.get("python:S1481")?.successRate }, { jobs: 2, merged: 1, rate: 0.5 });
+  assert.equal(charts(cleanNight()).ruleScores[0]?.successRate, 1);
+});
+
+test("rule suggestions fire at their thresholds and not below, and only suggest", () => {
+  const rough = charts(roughNight()).suggestions;
+  assert.deepEqual(rough.map(({ kind, rule, file }) => [kind, rule, file]), [
+    ["pr_only", "python:S125", "arrow/parser.py"],
+    ["person_reads", "python:S3776", undefined],
+  ]);
+  for (const { text } of rough) assert.match(text, /the table in src\/config\/autonomy\.ts decides\)$/u);
+  assert.deepEqual(charts(cleanNight()).suggestions.map(({ kind, rule }) => [kind, rule]), [["keep", "python:S1481"]]);
+
+  const below = new NightLog("run-below", "2026-12-18T21:00:00.000Z");
+  below.add(0, "supervisor", "crew.start", "new run");
+  below.job(10, "P1", { rule: "python:S125", file: "arrow/parser.py" }, { kind: "parked" });
+  below.job(50, "P2", { rule: "python:S125", file: "arrow/other.py" }, { kind: "parked" });
+  below.job(90, "R", { rule: "python:S3776", file: "arrow/arrow.py" }, { kind: "parked", park: "review_undecided", refusals: SUGGEST.refusals - 1 });
+  below.job(130, "A", S1481("arrow/a.py"), { kind: "merged", pr: 1 });
+  below.job(170, "B", S1481("arrow/b.py"), { kind: "merged", pr: 2 });
+  below.add(480, "supervisor", "crew.stop", "window_closed");
+  assert.deepEqual(charts(below.lines).suggestions, [], "one park per file, one refusal and two merges suggest nothing");
+});
+
+test("flags: most urgent first, in fixed words, and one good flag on a night with nothing to decide", () => {
+  const rough = charts(roughNight()).flags;
+  assert.deepEqual(rough.map(({ level }) => level), ["serious", "serious", "warning", "warning", "warning", "warning"]);
+  assert.deepEqual(rough[0], {
+    level: "serious",
+    title: "Pull request 21 waits for you",
+    why: "python:S1481 in arrow/h.py: by policy, library changes are pr-only",
+    suggestion: "review it and merge or close it",
+    link: { label: "pull request 21", url: "https://github.com/owner/fork/pull/21" },
+  });
+  assert.equal(rough[1]?.suggestion, "sign in again before tonight's start");
+  assert.ok(rough.some(({ title, suggestion }) => title === "A rule keeps parking in one file" && suggestion.startsWith("suggest pr-only for python:S125 in arrow/parser.py")));
+  assert.deepEqual(charts(cleanNight()).flags, [
+    { level: "good", title: "Nothing needs you. Go get coffee.", why: "no critical line, no held pull request, no park for a person and no open outage", suggestion: "nothing to do" },
+  ]);
+  const critical = [...cleanNight().slice(0, -1), ...roughNight().slice(5, 6)];
+  critical.push({ ...(cleanNight().at(-1) as LogLine), result: "fatal" });
+  const flags = charts(critical).flags;
+  assert.equal(flags[0]?.level, "critical");
+  assert.ok(flags.some(({ title }) => title === "The crew stopped early"));
+});
+
+const page = (lines: readonly LogLine[]): string =>
+  buildDashboard(reportFacts(lines, "UTC", { links: LINKS }), { timeZone: "UTC", links: LINKS, mask: createMask(), markdownFile: "x/morning-report.md" });
+
+const sectionOf = (html: string, title: string): string => {
+  const start = html.indexOf(`<h2>${title}`);
+  assert.ok(start >= 0, `section ${title}`);
+  const end = html.indexOf("</section>", start);
+  return html.slice(start, end);
+};
+
+test("the night page: Decide this morning under the headline, one card per flag with an icon and the level word", () => {
+  const html = page(roughNight());
+  const decide = html.indexOf("<h2>Decide this morning");
+  assert.ok(html.indexOf('class="headline"') < decide && decide < html.indexOf("<h2>At a glance"));
+  const panel = sectionOf(html, "Decide this morning");
+  assert.equal([...panel.matchAll(/<div class="card flag">/gu)].length, 6);
+  assert.match(panel, /<span class="chip serious"><span class="icon" aria-hidden="true">!<\/span>serious<\/span>/u);
+  assert.match(panel, /Pull request 21 waits for you.*review it and merge or close it.*<a href="https:\/\/github\.com\/owner\/fork\/pull\/21" rel="noopener noreferrer">pull request 21<\/a>/u);
+  assert.match(sectionOf(page(cleanNight()), "Decide this morning"), /<span class="chip good">.*good<\/span>.*Nothing needs you\. Go get coffee\./u);
+});
+
+test("the charts: lanes, outcomes, park reasons, scorecard and SonarQube, each with its numbers and a title on every mark", () => {
+  const html = page(roughNight());
+  const lanes = sectionOf(html, "Agent lanes");
+  assert.match(lanes, /Each row is an Omega agent\. A line between rows is one job handed from one agent to the next\./u);
+  assert.match(lanes, /<rect [^>]*><title>R: [^<]*, review failed, /u, "a span's title names job, rule and result");
+  assert.ok(lanes.includes("model unreachable") && lanes.includes("<summary>Show the numbers</summary>"));
+  for (const mark of lanes.match(/<svg class="wide".*?<\/svg>/su)?.[0].match(/<(rect|path)[^>]*>(?!<title>)/gu) ?? []) assert.fail(`a mark without a title: ${mark}`);
+  const ended = sectionOf(html, "How the jobs ended");
+  assert.match(ended, /<strong>1<\/strong>&nbsp;merged.*<strong>1<\/strong>&nbsp;held for a person.*<strong>3<\/strong>&nbsp;parked/su);
+  assert.ok(ended.includes("<summary>Show the numbers</summary>") && !ended.includes("<circle"), "a stacked bar, not a pie");
+  const parked = sectionOf(html, "Why jobs were parked");
+  assert.ok(parked.indexOf("<title>2 parked") < parked.indexOf("<title>1 parked"), "most first");
+  assert.match(parked, /<title>2 parked: every candidate failed<\/title>/u);
+  const card = sectionOf(html, "Rule scorecard");
+  assert.match(card, /commented-out code.*python:S125.*suggest pr-only for python:S125 in arrow\/parser\.py/su);
+  assert.match(card, /<span class="meter" aria-hidden="true"><span style="width:50%"><\/span><\/span>50%/u);
+  assert.match(sectionOf(html, "SonarQube before and after"), /Open before<\/div><div class="value">27<\/div>.*Open after<\/div><div class="value">26<\/div>.*Change<\/div><div class="value">1 fewer<\/div>/su);
+  assert.ok(sectionOf(page(restartNight()), "Agent lanes").includes('stroke="var(--fg)" stroke-width="2"><title>'), "the restart line crosses the lanes");
+});
+
+test("switches: read from the log, each with the command a person runs, and the page changes nothing", () => {
+  const lines = roughNight();
+  const clean = sectionOf(page(lines), "Switches");
+  assert.match(clean, /Crew<\/div><div><span class="chip off">.*stopped<\/span>.*stop reason: window closed.*<code>systemctl --user start night-crew\.service<\/code>/su);
+  assert.match(clean, /Merges<\/div><div><span class="chip warning">.*not recorded/su, "an old log without a switch line says so");
+  assert.ok(clean.includes("<code>systemctl --user is-enabled night-crew.timer</code>") && clean.includes("this page does not say"));
+  assert.match(clean, /Schedule<\/div><div><span class="chip"><span class="icon" aria-hidden="true">\?<\/span>read on the host/u, "neither on nor off");
+  assert.match(clean, /library: automerge.*other: pr-only/su);
+  assert.ok(!clean.includes("<table"), "the family chips stay; the rule modes are in the scorecard");
+  assert.match(sectionOf(page(lines), "Rule scorecard"), /a function too complex to follow.*?<span class="chip off">.*?pr-only<\/span><\/td><td>suggest a person reads the next python:S3776 fix<\/td>/su);
+
+  const held = [...lines];
+  const read = { ...(lines[0] as LogLine), event: "switches.read", result: "", data: { when: "changed", stop_present: true, hold_present: true } };
+  held.splice(3, 0, { ...(lines[0] as LogLine), event: "merges.held_by_crew", result: "held", data: {} }, read);
+  held.pop();
+  const switched = sectionOf(page(held), "Switches");
+  assert.match(switched, /STOP file present.*<code>rm state\/STOP<\/code>/su);
+  assert.match(switched, /merges off.*turned off by the crew after main&#39;s SonarQube gate read red.*<code>rm state\/HOLD_MERGES<\/code>/su);
+  for (const html of [page(lines), page(held)]) assert.ok(!/<(form|button|input|select|textarea|script)\b/iu.test(html), "read-only");
+  assert.equal(SWITCH_COMMANDS.stopCrew, "touch state/STOP");
+});
+
+/** One merged job of python:S1481, two left before a Fixer attempt; python:S125 only skipped by policy; python:S3776 only superseded. */
+function skippedNight(): LogLine[] {
+  const night = new NightLog("run-skips", "2026-12-18T21:00:00.000Z");
+  night.add(0, "supervisor", "crew.start", "new run");
+  night.job(10, "M", S1481("arrow/m.py"), { kind: "merged", pr: 5 });
+  const untried = (minutes: number, job: string, where: { rule: string; file: string }, state: string): void => {
+    night.state(minutes, "scout", job, where, "DISCOVERED");
+    night.state(minutes + 1, "planner", job, where, "PLANNED");
+    night.state(minutes + 2, "supervisor", job, where, state, { note: "by policy" });
+  };
+  untried(50, "S1", S1481("arrow/s1.py"), "SKIPPED");
+  untried(55, "S2", S1481("arrow/s2.py"), "SUPERSEDED");
+  untried(60, "P1", { rule: "python:S125", file: "arrow/p1.py" }, "SKIPPED");
+  untried(65, "P2", { rule: "python:S125", file: "arrow/p2.py" }, "SKIPPED");
+  untried(70, "C1", { rule: "python:S3776", file: "arrow/c1.py" }, "SUPERSEDED");
+  night.add(480, "supervisor", "crew.stop", "window_closed");
+  return night.lines;
+}
+
+test("success counts only tried jobs: a skip or a supersede before a Fixer attempt is in Skipped, never a failure", () => {
+  const byRule = new Map(charts(skippedNight()).ruleScores.map((score) => [score.rule, score]));
+  const pick = (rule: string) => {
+    const score = byRule.get(rule);
+    return score && { jobs: score.jobs, skipped: score.skipped, skippedByPolicy: score.skippedByPolicy, merged: score.merged, successRate: score.successRate };
+  };
+  assert.deepEqual(pick("python:S1481"), { jobs: 1, skipped: 2, skippedByPolicy: 1, merged: 1, successRate: 1 });
+  assert.deepEqual(pick("python:S125"), { jobs: 0, skipped: 2, skippedByPolicy: 2, merged: 0, successRate: undefined });
+  assert.deepEqual(pick("python:S3776"), { jobs: 0, skipped: 1, skippedByPolicy: 0, merged: 0, successRate: undefined });
+  const card = sectionOf(page(skippedNight()), "Rule scorecard");
+  assert.match(card, /<th scope="col">Rule<\/th><th scope="col" class="num">Jobs<\/th><th scope="col" class="num">Skipped<\/th><th scope="col" class="num">Merged<\/th>.*<th scope="col">Success<\/th><th scope="col">Mode now<\/th>/su);
+  assert.match(card, /an unused local variable.*?<td class="num">1<\/td><td class="num">2<\/td><td class="num">1<\/td>.*?100%/su);
+  assert.match(card, /commented-out code.*?<td class="num">0<\/td><td class="num">2<\/td>.*?<span class="muted">skipped by policy<\/span>/su);
+  assert.match(card, /a function too complex to follow.*?<span class="muted">not tried<\/span>/su);
+  assert.ok(!/>0%</u.test(card), "no rule with no tried job reads 0%");
+});
+
+test("three same-reason failures in a row: a serious flag, a rough tone and a headline that says so", () => {
+  const night = signInNight();
+  night.add(240, "supervisor", "crew.stop", "window_closed");
+  const facts = reportFacts(night.lines, "UTC", { links: LINKS });
+  assert.equal(facts.tone, "rough");
+  assert.equal(
+    facts.headline,
+    "Rough night: the crew merged 3 fixes, and the after count was not read, no job was parked, 3 candidates in a row ended with exit code 1, and one thing to check: candidates failed in a row with the same exit code.",
+  );
+  assert.ok(!facts.headline.includes("nothing needs you"), "the headline agrees with the serious flag");
+  assert.ok(buildReport(night.lines, "UTC", { links: LINKS }).includes(facts.headline), "the Markdown report leads with the same headline");
+  assert.deepEqual(facts.charts.flags, [
+    {
+      level: "serious",
+      title: "Candidates failed in a row with the same exit code",
+      why: "3 candidates in a row ended with exit code 1: 3 candidates in a row ended with exit code 1 between 22:42 and 22:54 UTC",
+      suggestion: "check the model sign-in before tonight",
+    },
+  ]);
+  const decide = sectionOf(page(night.lines), "Decide this morning");
+  assert.match(decide, /<span class="chip serious">.*Candidates failed in a row with the same exit code.*check the model sign-in before tonight/su);
+  assert.ok(!decide.includes("Go get coffee"));
+
+  const two = signInNight(2);
+  two.add(240, "supervisor", "crew.stop", "window_closed");
+  const calm = reportFacts(two.lines, "UTC", { links: LINKS });
+  assert.equal(calm.tone, "clean", "two failures are no streak");
+  assert.match(calm.headline, /^Quiet night, nobody woken: /u);
+  assert.match(calm.headline, /nothing needs you urgently\.$/u, "no serious flag, nothing to check");
+  assert.equal(calm.charts.flags[0]?.level, "good");
+
+  const outage = signInNight();
+  outage.add(100, "supervisor", "model.unavailable", "not reachable", { since: outage.at(100) });
+  outage.add(145, "supervisor", "model.reachable", "reachable", { since: outage.at(100), until: outage.at(145) });
+  outage.add(240, "supervisor", "crew.stop", "window_closed");
+  const twoFlags = reportFacts(outage.lines, "UTC", { links: LINKS });
+  assert.deepEqual(twoFlags.charts.flags.map(({ level }) => level), ["serious", "serious"]);
+  assert.match(twoFlags.headline, /, and 2 things to check\.$/u);
+});
+
+test("one rules table on the night page, and every wide table in a card that scrolls sideways", () => {
+  const html = page(roughNight());
+  const ruleTables = [...html.matchAll(/<table><thead><tr><th scope="col">Rule<\/th>/gu)];
+  assert.equal(ruleTables.length, 1, "the scorecard only");
+  assert.ok(sectionOf(html, "Rule scorecard").includes("Mode now"));
+  assert.equal([...html.matchAll(/<table>/gu)].length, [...html.matchAll(/<div class="scroll tablecard[^"]*"><table>/gu)].length, "every table sits in a card");
+  assert.match(html, /<div class="scroll tablecard w960"><table><thead><tr><th scope="col">Rule<\/th>/u, "the scorecard keeps a minimum width");
+  assert.match(html, /\.tablecard\{overflow-x:auto;/u);
+  assert.match(html, /\.tablecard th:first-child,\.tablecard td:first-child\{position:sticky;left:0;/u, "the first column stays in view");
+  assert.match(html, /th\{[^}]*white-space:nowrap/u, "no column header is cut or wrapped");
+});
+
+test("a crafted rule, file or job key is escaped in every chart, tooltip and table", () => {
+  const night = new NightLog("run-x", "2026-12-18T21:00:00.000Z");
+  night.add(0, "supervisor", "crew.start", "new run");
+  const where = { rule: `python:S1<b>"x"</b>`, file: `a/"><img src=x onerror=alert(1)>.py` };
+  night.job(10, `J<script>`, where, { kind: "parked" });
+  night.job(50, `K'"`, where, { kind: "parked" });
+  night.add(480, "supervisor", "crew.stop", "window_closed");
+  const html = page(night.lines);
+  assert.ok(!/<script|<img|<b>/iu.test(html), "no element from a value");
+  assert.ok(html.includes("J&lt;script&gt;") && html.includes("&lt;img src=x onerror=alert(1)&gt;"));
+});
+
+test("switches.read: written at every start, then only when STOP or HOLD_MERGES came or went", () => {
+  const folder = mkdtempSync(join(tmpdir(), "switches-"));
+  try {
+    const written: EventFacts[] = [];
+    const journal = { write: (facts: EventFacts) => void written.push(facts) };
+    noteSwitches(journal, folder, "changed");
+    assert.equal(written.length, 0, "nothing to compare with before a start");
+    noteSwitches(journal, folder, "night_start");
+    noteSwitches(journal, folder, "changed");
+    assert.deepEqual(written.map(({ data }) => data), [{ when: "night_start", stop_present: false, hold_present: false }]);
+    writeFileSync(join(folder, "HOLD_MERGES"), "person\n");
+    noteSwitches(journal, folder, "changed");
+    noteSwitches(journal, folder, "changed");
+    writeFileSync(join(folder, "STOP"), "");
+    noteSwitches(journal, folder, "changed");
+    noteSwitches(journal, folder, "restart");
+    assert.deepEqual(
+      written.map(({ event, data }) => [event, data?.["when"], data?.["stop_present"], data?.["hold_present"]]),
+      [
+        ["switches.read", "night_start", false, false],
+        ["switches.read", "changed", false, true],
+        ["switches.read", "changed", true, true],
+        ["switches.read", "restart", true, true],
+      ],
+    );
+    noteSwitches(undefined, folder, "changed");
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
+});

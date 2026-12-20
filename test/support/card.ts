@@ -25,6 +25,7 @@ export const CARD_FACTS: CardFacts = {
   behaviour: "held",
   gate: { status: "OK", sha: CARD_SHA },
   review: { approved: true, model: "claude-sonnet", promptVersion: "reviewer-v3", reasons: 0 },
+  fixerModel: "claude-opus",
   kind: "library",
   mode: "automerge",
   holdMerges: false,

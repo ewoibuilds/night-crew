@@ -1,4 +1,5 @@
 import { autonomyOfJob } from "../config/autonomy.js";
+import { FIXER_MODEL } from "../config/models.js";
 import { minimalCard, pullRequestBody, type CardFacts } from "../domain/decision-card.js";
 import { holdMergesIsOn } from "../process/hold-merges.js";
 import { parseLine, type LogLine } from "../runlog/chain.js";
@@ -74,9 +75,27 @@ function storeFacts(run: JobRun): Omit<CardFacts, "guards" | "checks" | "gate"> 
   const { model, promptVersion } = services.adapters.reviewer;
   const verdict = headSha === "" ? undefined : services.store.reviews.find({ sha: headSha, model, promptVersion });
   const reasons = attempt === undefined ? 0 : services.store.findings.ofAttempt(attempt.id).filter(({ source }) => source === "reviewer").length;
+  // The last candidate before this one that failed or was interrupted: its findings went into this candidate's brief.
+  const before =
+    attempt === undefined
+      ? undefined
+      : services.store.attempts
+          .ofJob(job.key)
+          .findLast(({ number, status }) => number < attempt.number && (status === "failed" || status === "killed"));
+  const earlier =
+    before === undefined
+      ? undefined
+      : {
+          number: before.number,
+          status: before.status,
+          detail: before.detail,
+          findingSources: services.store.findings.ofAttempt(before.id).map(({ source }) => source),
+        };
   return {
     ...base,
+    fixerModel: FIXER_MODEL.model,
     ...(attempt === undefined ? {} : { attempt: { number: attempt.number, of: MAX_ATTEMPTS } }),
+    ...(earlier === undefined ? {} : { earlier }),
     ...(verdict === undefined ? {} : { review: { approved: verdict.approved, model, promptVersion, reasons } }),
   };
 }

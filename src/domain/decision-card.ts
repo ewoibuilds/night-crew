@@ -5,6 +5,7 @@ import { mergeSwitchWords } from "../process/hold-merges.js";
 import { plain } from "../report/plain.js";
 import type { Mask } from "../runlog/mask.js";
 import { limitText } from "../util/limit-text.js";
+import { ISSUE, issueUrl, PROJECT, RULE, rulePageUrl, SHA } from "./links.js";
 
 /** The decision card is the pull request body. GitHub shows it whole; it stays well under its limit. */
 export const MAX_CARD_CHARS = 3_000;
@@ -14,18 +15,10 @@ const MAX_CHECK_ROWS = 12;
 
 export const NOT_RECORDED = "not recorded";
 
-const RULE = /^[A-Za-z0-9:_-]{1,40}$/;
-const ISSUE = /^[A-Za-z0-9_:-]{1,60}$/;
 const FILE = /^[A-Za-z0-9._/-]{1,200}$/;
 const KEY = /^[A-Za-z0-9._-]{1,200}$/;
-const SHA = /^[0-9a-f]{7,64}$/;
 const NAME = /^[A-Za-z0-9._-]{1,40}$/;
-/** A rule with a page on rules.sonarsource.com: its language and its RSPEC number. */
-const RULE_PAGE = /^([a-z]+):S([0-9]+)$/;
-const PROJECT = /^[A-Za-z0-9_.:-]{1,100}$/;
-
-const SONARCLOUD_ISSUES = "https://sonarcloud.io/project/issues";
-const RULES_SITE = "https://rules.sonarsource.com";
+const MODEL = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,79}$/;
 
 /** The facts the crew recorded for one attempt. A fact it could not find is undefined, and its row says so. */
 export interface CardFacts {
@@ -55,6 +48,18 @@ export interface CardFacts {
   /** The gate as read by the gate step, and the commit it was read on. */
   readonly gate?: { readonly status: string; readonly sha: string };
   readonly review?: { readonly approved: boolean; readonly model: string; readonly promptVersion: string; readonly reasons: number };
+  /** The model the Fixer runs, from the crew's model settings. */
+  readonly fixerModel?: string;
+  /**
+   * The candidate before this one, when it failed: its number, status and recorded reason, and the sources of its
+   * findings. Only fixed words chosen from the reason reach the card, never the reason or a finding itself.
+   */
+  readonly earlier?: {
+    readonly number: number;
+    readonly status: string;
+    readonly detail: string;
+    readonly findingSources: readonly string[];
+  };
   readonly kind: ChangeKind;
   readonly mode: AutonomyMode;
   /** The merge switch as read when the card was built. */
@@ -183,12 +188,10 @@ function foundLines(facts: CardFacts, mask: Mask): string[] {
     const text = where.join(", ");
     lines.push(`- ${text.charAt(0).toUpperCase()}${text.slice(1)}.`);
   }
-  if (issue !== undefined && project !== undefined) {
-    const url = `${SONARCLOUD_ISSUES}?id=${encodeURIComponent(project)}&open=${encodeURIComponent(issue)}`;
-    lines.push(`- [Issue ${plain(issue)} on SonarQube Cloud](${url})`);
-  }
-  const page = rule === undefined ? null : RULE_PAGE.exec(rule);
-  if (page !== null) lines.push(`- [What the rule asks for](${RULES_SITE}/${page[1] ?? ""}/RSPEC-${page[2] ?? ""}/)`);
+  const url = issueUrl(project, issue);
+  if (url !== undefined) lines.push(`- [Issue ${plain(issue)} on SonarQube Cloud](${url})`);
+  const page = rulePageUrl(rule);
+  if (page !== undefined) lines.push(`- [What the rule asks for](${page})`);
   return lines.length > 0 ? lines : ["- The issue's rule, file and line are left out: none of them fits its pattern."];
 }
 
@@ -206,6 +209,75 @@ function changedLine(guards: CardFacts["guards"]): string {
   return `${size} The full change is in the Files tab.`;
 }
 
+/** The model when it fits its pattern and the mask leaves it as it is, escaped; else undefined, and it is left out. */
+const modelOf = (model: string | undefined, mask: Mask): string | undefined =>
+  model !== undefined && MODEL.test(model) && mask(model) === model ? plain(model) : undefined;
+
+const named = (who: string, model: string | undefined): string => (model === undefined ? who : `${who}, ${model}`);
+
+/** Fixed reasons, as the crew records them, and the words the card uses for each. */
+const FIXED_REASONS: ReadonlyMap<string, string> = new Map([
+  ["the candidate behaves differently", "the candidate behaves differently"],
+  ["the Fixer changed nothing", "the Fixer changed nothing"],
+  ["the guards refused the diff", "the guards refused the diff"],
+  ["the worktree changed after the candidate was committed", "the worktree changed after the candidate was committed"],
+  ["the candidate changed while the crew was down", "the candidate changed while the crew was down"],
+]);
+
+/** Reasons that start with fixed words and go on with a recorded value, and the words the card uses for each. */
+const REASON_PREFIXES: readonly (readonly [prefix: string, words: string])[] = [
+  ["the Reviewer refused the candidate", "the Reviewer refused it"],
+  ["the stored verdict refused the candidate", "the Reviewer refused it"],
+  ["the gate is ", "the SonarQube quality gate did not pass"],
+  ["the fix leaves a new SonarQube issue in ", "the fix left a new SonarQube issue in the file"],
+  ["the Fixer ended with ", "the Fixer run ended without a fix"],
+];
+
+/** The card's own words for why the earlier candidate failed, or undefined when its reason is not one the crew writes. */
+function reasonWords({ status, detail }: NonNullable<CardFacts["earlier"]>, mask: Mask): string | undefined {
+  if (status === "killed") return "it was interrupted before any check ran";
+  const fixed = FIXED_REASONS.get(detail);
+  if (fixed !== undefined) return fixed;
+  const check = /^the (\S+) check failed$/.exec(detail)?.[1];
+  if (check !== undefined) return NAME.test(check) && mask(check) === check ? `the ${plain(check)} check failed` : "a check failed";
+  return REASON_PREFIXES.find(([prefix]) => detail.startsWith(prefix))?.[1];
+}
+
+/** The line on the earlier candidate, for a candidate after the first. */
+function earlierLine(earlier: CardFacts["earlier"], mask: Mask): string | undefined {
+  if (earlier === undefined || !Number.isInteger(earlier.number) || earlier.number < 1) return undefined;
+  const words = reasonWords(earlier, mask);
+  const failed = words === undefined ? `Candidate ${earlier.number} failed` : `Candidate ${earlier.number} failed because ${words}`;
+  const given = earlier.findingSources.includes("sonarqube")
+    ? "its SonarQube findings were given to Tirion for this candidate"
+    : earlier.findingSources.length > 0
+      ? "its findings were given to Tirion for this candidate"
+      : "its reason was given to Tirion for this candidate";
+  return `${failed}; ${given}.`;
+}
+
+/** Which tool wrote, reviewed and checked the fix, from the crew's facts and fixed words only. */
+function whoLines(facts: CardFacts, mask: Mask): string[] {
+  const { attempt, review, gate } = facts;
+  const candidate =
+    attempt === undefined || !Number.isInteger(attempt.number) || !Number.isInteger(attempt.of)
+      ? `candidate number ${NOT_RECORDED}`
+      : `candidate ${attempt.number} of ${attempt.of}`;
+  const fixer = `Fixer: ${named("Tirion, headless", modelOf(facts.fixerModel, mask))}, ${candidate}`;
+  const reviewer =
+    review === undefined
+      ? "Reviewer: Tirion, read-only: the review of this commit was not found"
+      : `Reviewer: ${named("Tirion, read-only", modelOf(review.model, mask))}: ${
+          review.approved ? "approved" : `refused (${counted(review.reasons, "reason", "reasons")}, in the findings)`
+        }`;
+  const sonar =
+    gate === undefined || gate.sha !== facts.headSha
+      ? "SonarQube: the gate reading of this commit was not found"
+      : `SonarQube: quality gate ${gate.status === "OK" ? "passed" : "not passed"} on commit ${shortSha(gate.sha)}`;
+  const earlier = attempt !== undefined && attempt.number > 1 ? earlierLine(facts.earlier, mask) : undefined;
+  return [fixer, reviewer, sonar, ...(earlier === undefined ? [] : [earlier])].map((line) => `- ${line}`);
+}
+
 /** A short summary in plain words, before the table. Only the crew's own words and checked values go into it. */
 function summary(facts: CardFacts, mask: Mask): string[] {
   return [
@@ -216,6 +288,10 @@ function summary(facts: CardFacts, mask: Mask): string[] {
     "**What changed**",
     "",
     changedLine(facts.guards),
+    "",
+    "**Who did what**",
+    "",
+    ...whoLines(facts, mask),
     "",
     "**How it was checked**",
     "",
