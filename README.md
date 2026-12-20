@@ -74,6 +74,10 @@ writes or reviews code.
   two sorts with no compare function (`typescript:S2871`, a reliability bug) and five regular expressions that could
   backtrack (`typescript:S8786`). Tirion fixed them (commit a49e4c2): each sort has an explicit compare, and the voice
   note finds file names, semicolons and trailing marks in code instead.
+- [Pull request 25](https://github.com/ewoibuilds/night-crew/pull/25) (the morning briefing read aloud): the
+  SonarCloud Code Analysis check failed on 5516b22 with a path traversal finding in the voice script
+  (`pythonsecurity:S8707`, a C security rating on new code). Tirion fixed it (commit b57a09a): the script now takes
+  bare file names inside its sandbox work folder.
 - On the fork, a candidate whose gate fails never merges: its findings go to Tirion for a second candidate, or the job
   is parked and the Morning Report says why.
 
