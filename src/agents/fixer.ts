@@ -103,7 +103,7 @@ export async function fix(run: JobRun): Promise<StepResult> {
   if (state?.headSha !== candidateSha) throw new Error("The worktree does not show the commit that was just made.");
   return passed(`attempt ${attempt.number} made a candidate`, {
     details: { candidateSha, fingerprint: state.contentHash },
-    data: { ...data, sha: candidateSha },
+    data: { ...data, attempt_id: attempt.id, sha: candidateSha },
     diff: { attemptId: attempt.id, patch: limitText(services.mask(patch), MAX_EVIDENCE_BYTES) },
     spend,
   });

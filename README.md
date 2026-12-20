@@ -144,7 +144,8 @@ service, when Tirion denies a permission in three jobs in a row, or on an error 
   deadline. After the deadline it plans only files that are the same in the analysed commit and on main.
 - **Pacing.** The night's limits are spread over its window. For each limit, the share allowed so far is
   `ceil(limit * elapsed / window)`, at least 1. A new job starts only when every count is below its share. Otherwise the
-  crew writes `round.wait` and waits for the next share.
+  crew writes `round.wait` and waits for the next share. With the starting limits, a new job can start about every 13
+  minutes and a merge comes at most every 32 minutes.
 - **Nothing to do.** When a round finds no job, the crew writes `crew.idle` and scouts again after `idleRescanMs`.
 - **No answer for the scout or plan.** When SonarQube or GitHub gives no usable answer to the scout or the plan, the
   crew writes `scout.wait` with the error and the next try, and tries the same round again after 1, 2, 4 and 8 minutes,
@@ -177,10 +178,10 @@ The limits:
 
 | Setting | Starting value |
 |---|---|
-| Jobs per night | 20 |
-| Fixer runs per night | 40 |
-| Pull requests per night | 15 |
-| Merges per night | 10 |
+| Jobs per night | 36 |
+| Fixer runs per night | 72 |
+| Pull requests per night | 25 |
+| Merges per night | 15 |
 | `idleRescanMs` | 30 minutes |
 | `scoutRetryMs` | 1, 2, 4, 8, then 15 minutes |
 | `modelProbeMs` | 10 minutes |
@@ -364,6 +365,9 @@ stricter, the Planner reads it, and a denied path still wins:
 | `python:S6546`, and any rule whose fix needs Python 3.10 syntax | `skip` while `TARGET_MIN_PYTHON` is older than 3.10 | The fork supports Python 3.8. The constant follows the fork's `requires-python`; the crew reads no file for it |
 | `python:S1192` in `arrow/locales.py` | `skip` | Sharing one string across unrelated languages is not a real fix |
 | `python:S3776` (cognitive complexity) in a library file | `pr-only` | A person reviews the change |
+| `python:S1135` (TODO note) and `python:S1134` (FIXME note) | `pr-only` | The note names work a person must decide on |
+| `python:S5843` (complex regular expression) in a library file | `pr-only` | A regular expression change needs a person's review |
+| `python:S125` (commented-out code) in a library file | `pr-only` | Removing commented-out code may remove documentation |
 | Any library diff over 30 changed lines, as the guards count them | `pr-only` at the merge decision | The pull request opens, then the job is held for a person |
 
 A job runs with the stricter of the mode the Planner saved and the mode the tables give it now, so a table changed
@@ -576,6 +580,16 @@ SonarQube's message for the issue never appears. The verify and gate
 facts are read from every run log file of the attempt, so a card built after a restart has them too; a fact that
 cannot be found reads "not recorded", and building the card never stops the pull request from opening. The card is
 never sent to Slack.
+
+**Handoffs on each pull request.** After the pull request opens, the Supervisor adds a short comment with the
+Reviewer's verdict ("Reviewer (Tirion, read-only) approved candidate 2 of 2", with the time in UTC), and after each gate
+read on the tested head another one with "SonarQube quality gate on" the short sha, "passed" or "failed", and a link to
+the pull request on SonarQube Cloud. On a second candidate it names the first one, its commit on the fork, why it failed
+in the card's words, and that its findings went to Tirion. The Reviewer's reasons are model text: one is shown as "the
+Reviewer's words" only when it is unchanged by the mask, at most 160 characters and plain (no link, mention or markup),
+at most five, and the rest are counted as kept in the run log. Each comment carries a hidden marker with the attempt and
+its kind, and is posted only when no comment on the pull request has it, so a restart never posts it twice or skips it.
+A comment that fails is one `pr.comment` line with the result `skipped`, and changes nothing else.
 
 **Dry run.** `run --dry-run` keeps its state, log and worktrees in `state/dry-run`, `runs/dry-run` and
 `worktrees/dry-run`, and takes the real crew's lock, so the two never run together. It fixes, checks and reviews like a

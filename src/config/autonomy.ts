@@ -87,6 +87,10 @@ export function rulePolicy(targetMinPython: string): readonly RulePolicy[] {
     ...needs310,
     { rule: "python:S1192", file: "arrow/locales.py", mode: "skip", why: "sharing one string across unrelated languages is not a real fix" },
     { rule: "python:S3776", kind: "library", mode: "pr-only", why: "a cognitive complexity change in the library needs a person's review" },
+    { rule: "python:S1135", mode: "pr-only", why: "a TODO note names work a person must decide on" },
+    { rule: "python:S1134", mode: "pr-only", why: "a FIXME note names work a person must decide on" },
+    { rule: "python:S5843", kind: "library", mode: "pr-only", why: "a complex regular expression change in the library needs a person's review" },
+    { rule: "python:S125", kind: "library", mode: "pr-only", why: "removing commented-out code in the library may remove documentation" },
   ];
 }
 

@@ -306,6 +306,51 @@ test("titles and bodies mention nobody, link nothing, stay short and are masked"
   assert.equal(safeText("plain", createMask()), "plain");
 });
 
+test("pull request comments are listed from every page and added to the conversation, masked", async (t) => {
+  const { fake, host, context } = await setUp(t);
+  const sha = await fake.commit("the candidate");
+  await host.push({ context, branch: BRANCH, sha });
+  const { number } = await host.openPullRequest({ branch: BRANCH, title: "fix [key]", body: "" });
+  assert.deepEqual(await host.pullRequestComments(number), []);
+  fake.comments.set(number, Array.from({ length: 150 }, (_, index) => ({ body: `older ${index}`, author: "someone-else" })));
+  const secret = ["gh", "p_", "A1b2".repeat(9)].join("");
+  await host.commentOnPullRequest({ number, body: `- a line with ${secret}\n\n<!-- nightcrew:handoff attempt=x kind=review -->` });
+  const listed = await host.pullRequestComments(number);
+  assert.equal(listed.length, 151, "both pages");
+  assert.deepEqual(listed[0], { body: "older 0", author: "someone-else" });
+  assert.deepEqual(listed.at(-1), { body: "- a line with [masked]\n\n<!-- nightcrew:handoff attempt=x kind=review -->", author: "crew-bot" });
+  const writes = fake.http.requests.filter(({ method }) => method === "POST").map(({ url }) => new URL(url, fake.origin).pathname);
+  assert.ok(writes.includes(`/repos/${REPO}/issues/${number}/comments`), writes.join(", "));
+  await assert.rejects(host.pullRequestComments(99), /answered 404/u);
+  await assert.rejects(host.commentOnPullRequest({ number: 0, body: "x" }), /whole number/u);
+});
+
+test("a comment without its author's login is no answer", async (t) => {
+  const { fake, host, context } = await setUp(t);
+  const sha = await fake.commit("the candidate");
+  await host.push({ context, branch: BRANCH, sha });
+  const { number } = await host.openPullRequest({ branch: BRANCH, title: "fix [key]", body: "" });
+  for (const comment of [{ id: 1, body: "x" }, { id: 1, body: "x", user: null }, { id: 1, body: "x", user: { login: "" } }]) {
+    fake.options.queued.push({ status: 200, body: [comment] });
+    await assert.rejects(host.pullRequestComments(number), /expected shape/u, JSON.stringify(comment));
+  }
+});
+
+test("the crew's own login is read once from GET /user with its token, and a failed read is asked again", async (t) => {
+  const { fake, host } = await setUp(t);
+  const asked = (): number => fake.http.requests.filter(({ url }) => new URL(url, fake.origin).pathname === "/user").length;
+  fake.options.queued.push({ status: 503, body: { message: "Service Unavailable" } });
+  await assert.rejects(host.ownLogin(), /answered 503/u);
+  fake.options.queued.push({ status: 200, body: { login: "" } });
+  await assert.rejects(host.ownLogin(), /expected shape/u);
+  assert.equal(await host.ownLogin(), "crew-bot");
+  fake.options.login = "renamed";
+  assert.equal(await host.ownLogin(), "crew-bot", "kept for the run");
+  assert.equal(asked(), 3);
+  const { host: refused } = await setUp(t, "a-wrong-token");
+  await assert.rejects(refused.ownLogin(), CredentialError);
+});
+
 test("opening a pull request that already exists finds the existing one", async (t) => {
   const { fake, host, context } = await setUp(t);
   const sha = await fake.commit("the candidate");

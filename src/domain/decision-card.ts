@@ -234,7 +234,7 @@ const REASON_PREFIXES: readonly (readonly [prefix: string, words: string])[] = [
 ];
 
 /** The card's own words for why the earlier candidate failed, or undefined when its reason is not one the crew writes. */
-function reasonWords({ status, detail }: NonNullable<CardFacts["earlier"]>, mask: Mask): string | undefined {
+export function reasonWords({ status, detail }: NonNullable<CardFacts["earlier"]>, mask: Mask): string | undefined {
   if (status === "killed") return "it was interrupted before any check ran";
   const fixed = FIXED_REASONS.get(detail);
   if (fixed !== undefined) return fixed;

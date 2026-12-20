@@ -13,6 +13,7 @@ export const PROJECT = /^[A-Za-z0-9_.:-]{1,100}$/;
 export const REPO = /^[\w.-]{1,100}\/[\w.-]{1,100}$/u;
 
 export const SONARCLOUD_ISSUES = "https://sonarcloud.io/project/issues";
+export const SONARCLOUD_SUMMARY = "https://sonarcloud.io/summary/new_code";
 export const RULES_SITE = "https://rules.sonarsource.com";
 export const GITHUB = "https://github.com";
 
@@ -61,6 +62,20 @@ export function pullRequestUrl(settings: LinkSettings, pr: unknown): string | un
   const repo = repoOf(settings);
   const number = prNumberOf(pr);
   return repo === undefined || number === undefined ? undefined : `${GITHUB}/${repo}/pull/${number}`;
+}
+
+/** The pull request's page on SonarQube Cloud, when the project and the number fit their patterns. */
+export function sonarPullRequestUrl(project: unknown, pr: unknown): string | undefined {
+  const number = prNumberOf(pr);
+  if (!fits(project, PROJECT) || number === undefined) return undefined;
+  return `${SONARCLOUD_SUMMARY}?id=${encodeURIComponent(project)}&pullRequest=${number}`;
+}
+
+/** A check run on the fork, when its id is a whole number from 1. */
+export function checkRunUrl(settings: LinkSettings, id: unknown): string | undefined {
+  const repo = repoOf(settings);
+  const number = prNumberOf(id);
+  return repo === undefined || number === undefined ? undefined : `${GITHUB}/${repo}/runs/${number}`;
 }
 
 export function commitUrl(settings: LinkSettings, sha: unknown): string | undefined {

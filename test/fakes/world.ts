@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import type { CheckRun, FoundIssue, GateTarget, PullRequest } from "../../src/adapters/types.js";
+import type { CheckRun, FoundIssue, GateTarget, PullRequest, PullRequestComment } from "../../src/adapters/types.js";
 import type { GateReading } from "../../src/domain/gate.js";
 import { writeFileAtomic } from "../../src/util/atomic-file.js";
 import { sha256 } from "../../src/util/hash.js";
@@ -87,6 +87,14 @@ export interface WorldState {
   readonly mainGateMissing?: boolean;
   /** The open issues new on each analysed crew branch. */
   readonly branchIssues?: Readonly<Record<string, readonly BranchIssue[]>>;
+  /** The comments on each pull request's conversation, by its number, oldest first. */
+  readonly comments?: Readonly<Record<string, readonly PullRequestComment[]>>;
+  /** The login the crew's token belongs to. `crew-bot` when not named. */
+  readonly login?: string;
+  /** GitHub does not answer `GET /user`. */
+  readonly loginFails?: boolean;
+  /** GitHub answers every new comment with an error, and keeps none. */
+  readonly commentsFail?: boolean;
 }
 
 /**

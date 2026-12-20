@@ -5,6 +5,7 @@ import { addedAndRemoved, changedLineCount, checkDiff } from "../domain/guards.j
 import { failedAttempt, parked, passed, skipped, type StepResult } from "../domain/step-result.js";
 import { attemptContext } from "../omega/attempt-commands.js";
 import type { JobRun } from "../omega/job-run.js";
+import { postGateHandoff } from "../omega/pr-comments.js";
 import { waitForGate } from "../omega/read-gate.js";
 import { askAdapter, type CrewServices } from "../omega/services.js";
 import { checkMerge } from "../omega/side-effects.js";
@@ -287,6 +288,8 @@ export async function mergeCheck(run: JobRun): Promise<StepResult> {
   const { verdict, reading } = await waitForGate(services, run.gateTarget);
   const gateWaitMs = clock.monoMs() - startedAt;
   const waited = { gate_wait_ms: gateWaitMs, tested_sha: run.candidateSha };
+  // Best effort: the Supervisor's comment on the pull request never changes what this step decides.
+  if (verdict !== "unavailable") await postGateHandoff(run, verdict === "ok");
   if (verdict !== "ok") {
     // A moved head is the first reason. Otherwise the gate's, even when it turned OK since.
     const refusal = await checkMerge(run);

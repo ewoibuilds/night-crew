@@ -149,7 +149,7 @@ test("the crew page: latest headline and flags, tiles across nights, trends, his
 
     const rules = sectionOf(html, "Rules across all nights");
     assert.match(rules, /an unused local variable.*?<td class="num">3<\/td><td class="num">6<\/td><td class="num">0<\/td><td class="num">5<\/td>/su);
-    assert.match(rules, /commented-out code.*?automerge<\/td><td>suggest pr-only for python:S125 in arrow\/parser\.py <span class="chip warning">.*?table and evidence differ/su);
+    assert.match(rules, /commented-out code.*?pr-only<\/td><td>suggest pr-only for python:S125 in arrow\/parser\.py<\/td>/su, "the table now makes python:S125 in a library file pr-only");
     assert.match(rules, /a function too complex to follow.*?pr-only<\/td><td>suggest a person reads the next python:S3776 fix<\/td>/su, "the table already agrees");
     const switches = sectionOf(html, "Switches");
     assert.match(switches, /<details><summary>Rule modes<\/summary><div class="scroll tablecard w560"><table>/u, "the rule table is folded, closed by default");
@@ -267,6 +267,23 @@ test("history groups by the local day it shows, newest first; short ids; success
     assert.ok(Math.min(...marks) > Math.max(...ranges) + 8, `the leftmost mark starts at ${Math.min(...marks)}, clear of the labels`);
     assert.equal([...merged.matchAll(/font-weight="600">0<\/text>/gu)].length, 1, "the last value is labelled");
     assert.ok(((TREND.bottom - TREND.top) / TREND.width) * 300 >= 140, "the plot is at least 140 px tall in a 300 px card");
+  } finally {
+    rmSync(runs, { recursive: true, force: true });
+  }
+});
+
+test("a suggestion stricter than the table's mode carries the warning chip", () => {
+  const runs = mkdtempSync(join(tmpdir(), "crew-differ-"));
+  try {
+    const night = new NightLog("run-differ", "2026-12-15T21:00:00.000Z");
+    night.add(0, "supervisor", "crew.start", "new run");
+    night.job(10, "P1", S1481("arrow/x.py"), { kind: "parked" });
+    night.job(50, "P2", S1481("arrow/x.py"), { kind: "parked" });
+    night.add(480, "supervisor", "crew.stop", "window_closed");
+    writeLog(runs, night.lines);
+    const html = buildCrewDashboard(crewRuns(runs, "UTC", LINKS), { mask, timeZone: "UTC", links: LINKS });
+    const rules = sectionOf(html, "Rules across all nights");
+    assert.match(rules, /an unused local variable.*?automerge<\/td><td>suggest pr-only for python:S1481 in arrow\/x\.py <span class="chip warning">.*?table and evidence differ/su);
   } finally {
     rmSync(runs, { recursive: true, force: true });
   }
