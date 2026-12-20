@@ -168,12 +168,19 @@ test("the credential helper gives a username and the token only for get, and onl
   const helper = config.find((setting) => setting.startsWith("credential.helper=!"))?.slice("credential.helper=!".length) ?? "";
   assert.ok(!helper.includes(TEST_TOKEN));
   const runHelper = (action: string): Promise<string> =>
-    new Promise((resolve) => {
+    new Promise((resolve, reject) => {
       const child = spawn("/bin/sh", ["-c", `${helper} "$@"`, "helper", action], { env: { ...env } });
       let out = "";
+      let stdinError: NodeJS.ErrnoException | undefined;
       child.stdout.on("data", (chunk: Buffer) => (out += chunk.toString("utf8")));
+      // The helper may exit without reading stdin, so the write can meet a closed pipe. Only that EPIPE is fine.
+      child.stdin.on("error", (error: NodeJS.ErrnoException) => (stdinError = error));
+      child.on("error", reject);
       child.stdin.end("protocol=https\nhost=github.com\n\n");
-      child.on("close", () => resolve(out));
+      child.on("close", () => {
+        if (stdinError !== undefined && stdinError.code !== "EPIPE") reject(stdinError);
+        else resolve(out);
+      });
     });
   assert.equal(await runHelper("get"), `username=x-access-token\npassword=${TEST_TOKEN}\n`);
   assert.equal(await runHelper("store"), "");
