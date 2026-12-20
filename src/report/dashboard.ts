@@ -1,10 +1,10 @@
-import { comicFigure } from "./comic.js";
-import { chip, escapeHtml, pageShell, tableCard, type Level } from "./html.js";
+import { comicStory } from "./comic.js";
+import { chip, escapeHtml, hero, pageShell, sectionNav, tableCard, type HeroFigure, type Level, type NavItem } from "./html.js";
 import { localDate, localTime } from "./local-time.js";
 import type { ReportFacts } from "./morning-report.js";
 import { NOT_RECORDED, type TimelinePoint } from "./night-story.js";
 import { NightPanels } from "./night-panels.js";
-import { hours, LABEL, money, W, type DashboardOptions } from "./page-parts.js";
+import { hours, LABEL, money, TONE_CHIP, W, type DashboardOptions } from "./page-parts.js";
 
 export { DASHBOARD_CSP, escapeHtml } from "./html.js";
 export { PageParts, type DashboardOptions } from "./page-parts.js";
@@ -15,36 +15,78 @@ const RIGHT = W - 16;
 /** About how wide one character of a label is, in SVG units. */
 const CHAR = LABEL * 0.56;
 
+/** The night page's groups, in reading order: what needs me, what happened, how it compares, the detail. */
+export const NIGHT_SECTIONS: readonly NavItem[] = [
+  { id: "summary", label: "Summary" },
+  { id: "story", label: "Story" },
+  { id: "timeline", label: "Timeline" },
+  { id: "agents", label: "Agents" },
+  { id: "jobs", label: "Jobs" },
+  { id: "rules", label: "Rules" },
+  { id: "controls", label: "Controls" },
+  { id: "changes", label: "Changes" },
+];
+
+/** A length in seconds as minutes and seconds, such as 0:42. */
+export const clockLength = (seconds: number): string => {
+  const whole = Math.max(0, Math.round(seconds));
+  return `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, "0")}`;
+};
+
 class Page extends NightPanels {
+  /** The hero band: the night, the headline, the status chip and four key figures. */
   private header(): string {
-    const { window, runId } = this.facts;
+    const { window, runId, tone } = this.facts;
+    const status = chip(TONE_CHIP[tone].level, TONE_CHIP[tone].word);
+    const headline = this.v(this.facts.headline);
     if (window === undefined) {
-      return `<header><h1>Night Crew, a night with no times in its log</h1><p class="sub">Run <code>${this.v(runId)}</code></p><p class="headline">${this.v(this.facts.headline)}</p>${this.comic()}</header>`;
+      return hero({ title: "Night Crew, a night with no times in its log", sub: `Run <code>${this.v(runId)}</code>`, headline, status, figures: this.heroFigures() });
     }
     const zone = localTime(window.start, this.options.timeZone).split(" ").slice(1).join(" ");
     const span = `${this.v(this.time(window.start))} to ${this.v(this.time(window.end))}`;
+    return hero({
+      title: `Night Crew, night of ${this.v(localDate(window.start, this.options.timeZone))}`,
+      sub: `Run <code>${this.v(runId)}</code>, ${span}, times in ${this.v(zone)}`,
+      headline,
+      status,
+      figures: this.heroFigures(),
+    });
+  }
+
+  /** Merged, SonarQube open before to after with the change, parked, and cost per merged fix: the same figures as the tiles. */
+  private heroFigures(): HeroFigure[] {
+    const { openBefore, openAfter, parked, changes } = this.facts;
+    const merged = new Set(changes.map(({ prText }) => prText)).size;
+    const count = (value: number | undefined): string => (value === undefined ? this.notRecorded() : String(value));
+    const removed = openBefore !== undefined && openAfter !== undefined ? openBefore - openAfter : undefined;
+    const change = removed === undefined ? "" : removed === 0 ? "no change" : removed > 0 ? `${removed} fewer` : `${-removed} more`;
+    const [, perFix] = this.costFigures();
     return [
-      `<header><h1>Night Crew, night of ${this.v(localDate(window.start, this.options.timeZone))}</h1>`,
-      `<p class="sub">Run <code>${this.v(runId)}</code>, ${span}, times in ${this.v(zone)}</p>`,
-      `<p class="headline">${this.v(this.facts.headline)}</p>${this.comic()}</header>`,
-    ].join("");
+      { label: "Merged", value: String(merged), note: merged === 1 ? "pull request" : "pull requests" },
+      { label: "SonarQube open, before to after", value: `${count(openBefore)}&nbsp;&rarr;&nbsp;${count(openAfter)}`, note: change },
+      { label: "Parked", value: String(parked) },
+      { label: "Cost per merged fix", value: perFix.value, note: perFix.note },
+    ];
   }
 
-  /** The comic strip of the night, inline: the page's CSP allows images only as data. */
-  private comic(): string {
+  /** The strip of the night, inline: the page's CSP allows images only as data. */
+  private story(): string {
     const { timeZone, mask } = this.options;
-    return comicFigure(this.facts, { ...(timeZone === undefined ? {} : { timeZone }), mask });
+    const { heading, figure } = comicStory(this.facts, { ...(timeZone === undefined ? {} : { timeZone }), mask });
+    return this.section(heading, figure);
   }
 
-  /** The voice note, when its file is beside the page: a player, a plain link, and the transcript under them. */
+  /** The voice note, when its file is beside the page: its length when known, a player, a plain link and the transcript. */
   private voice(): string {
     const { voice } = this.options;
     if (voice === undefined) return "";
     const file = escapeHtml(voice.wav);
-    const transcript = voice.lines.length === 0 ? "" : `<ul>${voice.lines.map((line) => `<li>${this.v(line)}</li>`).join("")}</ul>`;
+    const length = voice.seconds === undefined ? "" : `<p class="length">Length ${clockLength(voice.seconds)}</p>`;
+    const transcript =
+      voice.lines.length === 0 ? "" : `<details><summary>Read the briefing</summary><ul>${voice.lines.map((line) => `<li>${this.v(line)}</li>`).join("")}</ul></details>`;
     return this.section(
-      "The voice note",
-      `<audio controls preload="none" src="${file}">This browser plays no audio here.</audio><p><a href="${file}" rel="noopener noreferrer" download>Download the voice note</a></p>${transcript}`,
+      "The morning briefing",
+      `<div class="briefing">${length}<audio controls preload="none" src="${file}">This browser plays no audio here.</audio><p><a href="${file}" rel="noopener noreferrer" download>Download the briefing</a></p>${transcript}</div>`,
     );
   }
 
@@ -53,17 +95,25 @@ class Page extends NightPanels {
     return `<div class="tile"><div class="label">${label}</div><div class="value">${value}</div>${note === "" ? "" : `<div class="note">${note}</div>`}</div>`;
   }
 
-  /** The cost tiles: a short figure, and over how many runs it is in the note. */
-  private costTiles(): string[] {
+  /** The cost and the cost per merged fix: a short figure, and over how many runs it is in the note. */
+  private costFigures(): [{ value: string; note: string }, { value: string; note: string }] {
     const { usdMicros, runs, runsWithUsd, merged } = this.facts.spend;
     const counted = runsWithUsd === runs ? `all ${runs} runs counted` : `${runsWithUsd} of ${runs} runs counted`;
     if (runsWithUsd === 0) {
-      return [this.tile("Cost", this.notRecorded(), "no run reported a cost"), this.tile("Cost per merged fix", this.notRecorded(), merged === 0 ? "no fix merged" : "no run reported a cost")];
+      return [
+        { value: this.notRecorded(), note: "no run reported a cost" },
+        { value: this.notRecorded(), note: merged === 0 ? "no fix merged" : "no run reported a cost" },
+      ];
     }
     return [
-      this.tile("Cost", money(usdMicros), `API prices, ${counted}`),
-      merged === 0 ? this.tile("Cost per merged fix", "none", "no fix merged") : this.tile("Cost per merged fix", money(usdMicros / merged), `API prices, ${counted}`),
+      { value: money(usdMicros), note: `API prices, ${counted}` },
+      merged === 0 ? { value: "none", note: "no fix merged" } : { value: money(usdMicros / merged), note: `API prices, ${counted}` },
     ];
+  }
+
+  private costTiles(): string[] {
+    const [cost, perFix] = this.costFigures();
+    return [this.tile("Cost", cost.value, cost.note), this.tile("Cost per merged fix", perFix.value, perFix.note)];
   }
 
   private tiles(): string {
@@ -206,30 +256,21 @@ class Page extends NightPanels {
   build(): string {
     const { wentWell, followUps, alsoHappened, runId } = this.facts;
     const hash = this.options.lastHash === undefined ? NOT_RECORDED : this.v(this.options.lastHash);
+    const parts: Readonly<Record<string, readonly string[]>> = {
+      summary: [this.decide(), this.needs(), this.tiles(), this.sonar()],
+      story: [this.story(), this.voice()],
+      timeline: [this.timeline(), ...(alsoHappened.length === 0 ? [] : [this.section("Also happened", this.plainList(alsoHappened))])],
+      agents: [this.lanes(), this.section("Sign-offs", this.signOffs()), this.section("Night health", this.plainList(this.sectionLines("health")))],
+      jobs: [this.ended(), this.parkedWhy(), this.wrong(), this.section("What went well", this.list(wentWell))],
+      rules: [this.scorecard()],
+      controls: [this.switches()],
+      changes: [this.section("Every change", this.changes()), this.section("Follow-ups", this.list(followUps)), this.section("Tokens and value", this.tokens())],
+    };
     const body = [
-      this.header(),
-      this.voice(),
-      this.decide(),
-      this.tiles(),
-      this.needs(),
-      this.timeline(),
-      this.lanes(),
-      this.ended(),
-      this.parkedWhy(),
-      this.scorecard(),
-      this.sonar(),
-      this.switches(),
-      this.wrong(),
-      ...(alsoHappened.length === 0 ? [] : [this.section("Also happened", this.plainList(alsoHappened))]),
-      this.section("Every change", this.changes()),
-      this.section("What went well", this.list(wentWell)),
-      this.section("Night health", this.plainList(this.sectionLines("health"))),
-      this.section("Sign-offs", this.signOffs()),
-      this.section("Tokens and value", this.tokens()),
-      this.section("Follow-ups", this.list(followUps)),
+      ...NIGHT_SECTIONS.map(({ id, label }) => this.group(id, label, parts[id] ?? [])),
       `<footer><p>Run <code>${this.v(runId)}</code>. Newest log hash when this page was written: <code>${hash}</code>.</p><p>Check the log chain with <code>${VERIFY}</code>. The same night in Markdown: <code>runs/${this.v(this.options.markdownFile)}</code>.</p></footer>`,
     ].join("\n");
-    return pageShell(`Night Crew: Morning Report ${this.v(runId)}`, body);
+    return pageShell(`Night Crew: Morning Report ${this.v(runId)}`, body, `${this.header()}${sectionNav(NIGHT_SECTIONS)}`);
   }
 }
 

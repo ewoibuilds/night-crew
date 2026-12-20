@@ -218,7 +218,9 @@ test("a written note is played on the night page, with a download link and the t
   assert.equal(mode(files.wav), 0o600);
   const page = readFileSync(join(runs, files.html), "utf8");
   assert.ok(page.includes('<audio controls preload="none" src="morning-report-run-clean.wav">'));
-  assert.ok(page.includes('<a href="morning-report-run-clean.wav" rel="noopener noreferrer" download>Download the voice note</a>'));
+  assert.ok(page.includes('<a href="morning-report-run-clean.wav" rel="noopener noreferrer" download>Download the briefing</a>'));
+  assert.ok(page.includes("<h3>The morning briefing</h3>") && page.includes("<summary>Read the briefing</summary>"));
+  assert.ok(page.indexOf("<h3>The morning briefing</h3>") > page.indexOf('<figure class="strip"'), "the briefing sits under the strip");
   assert.ok(page.includes("<li>Reporter: Good morning. This is the Night Crew.</li>"));
   assert.ok(page.includes("media-src 'self'"));
   const slack = reportContent(reportFacts(lines, "UTC"), "window_closed", files.markdown, files.wav);

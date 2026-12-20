@@ -171,10 +171,14 @@ test("the dashboard escapes every value with one function and carries the CSP li
 test("the dashboard has no script and links only to the three hosts, each with noopener noreferrer", () => {
   const html = dashboard(reportFacts(GOOD_NIGHT, "UTC", { links: LINKS }));
   assert.ok(!/<script/iu.test(html));
-  const hrefs = [...html.matchAll(/href="([^"]*)"/gu)].map(([, url]) => url ?? "");
+  const all = [...html.matchAll(/href="([^"]*)"/gu)].map(([, url]) => url ?? "");
+  // In-page anchors (the skip link and the section navigation) go to an id on this page, never off it.
+  const anchors = all.filter((url) => url.startsWith("#"));
+  for (const url of anchors) assert.ok(html.includes(` id="${url.slice(1)}"`), `${url} is a section of the page`);
+  const hrefs = all.filter((url) => !url.startsWith("#"));
   assert.ok(hrefs.length >= 3, hrefs.join("\n"));
   for (const url of hrefs) assert.match(url, /^https:\/\/(github\.com\/owner\/fork\/|sonarcloud\.io\/|rules\.sonarsource\.com\/)/u);
-  assert.equal([...html.matchAll(/<a /gu)].length, [...html.matchAll(/rel="noopener noreferrer"/gu)].length);
+  assert.equal([...html.matchAll(/<a /gu)].length - anchors.length, [...html.matchAll(/rel="noopener noreferrer"/gu)].length);
   assert.ok(!/(src|url)\s*[=(]\s*["']?https?:/iu.test(html), "no request of any kind");
   assert.ok(html.includes("node dist/src/main.js verify-log") && html.includes("ab".repeat(32)));
 });
@@ -315,8 +319,8 @@ test("the night page: a dated title, short tiles, an HTML legend, a scrolling st
   assert.match(html, /<div class="scroll"><svg class="wide"/u);
   assert.ok(!/<text[^>]*>model unreachable/u.test(html), "no legend word floats inside the strip");
   assert.ok(!html.includes("WRONG") && !html.includes("PARKED(") && !html.includes("SKIPPED"), "no state names in capitals");
-  assert.match(html, /<h2>What went wrong<span class="chip warning">/u);
-  assert.match(html, /<h2>Also happened<\/h2><ul><li>Left alone on purpose: 1 job skipped/u);
+  assert.match(html, /<h3>What went wrong<span class="chip warning">/u);
+  assert.match(html, /<h3>Also happened<\/h3><ul><li>Left alone on purpose: 1 job skipped/u);
   assert.ok(!html.includes('<th scope="col">Line</th>'), "no line column when no row has a line");
   assert.match(html, /<a href="https:\/\/sonarcloud\.io\/[^"]*" rel="noopener noreferrer" title="AZ-1">issue<\/a>/u);
   assert.ok(html.includes("<td>no check ran</td>"));

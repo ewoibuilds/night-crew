@@ -7,14 +7,14 @@ import type { Mask } from "../runlog/mask.js";
 import { verifyLog } from "../runlog/verify.js";
 import { writeFileAtomic } from "../util/atomic-file.js";
 import { safePath } from "../util/safe-path.js";
-import { comicFigure } from "./comic.js";
-import { chip, escapeHtml, numbersTable, pageShell, shortId, tableCard, type Level } from "./html.js";
+import { comicStory } from "./comic.js";
+import { chip, escapeHtml, hero, numbersTable, pageShell, sectionNav, shortId, tableCard, type HeroFigure, type NavItem } from "./html.js";
 import { localDate, localDay, localDayKey, localStart, localTime, zoneLabel } from "./local-time.js";
 import { reportFacts, reportFiles, type ReportFacts } from "./morning-report.js";
 import { scoreSuggestions, type RuleScore } from "./night-charts.js";
 import { NightPanels } from "./night-panels.js";
-import { NOT_RECORDED, type NightTone } from "./night-story.js";
-import { HOUR, hours, LABEL, money, n, vbarPath } from "./page-parts.js";
+import { NOT_RECORDED } from "./night-story.js";
+import { HOUR, hours, LABEL, money, n, TONE_CHIP, vbarPath } from "./page-parts.js";
 
 /** The dry run's own folder below `runs/` (src/main.ts `foldersFor`), and a kept copy of it such as `dry-run.1`. */
 export const DRY_RUN_FOLDER = "dry-run";
@@ -28,6 +28,15 @@ export const VERIFY_COMMAND = "node dist/src/main.js verify-log";
 export const SHORT_RUN_MS = 2 * HOUR;
 
 export type RunKind = "night" | "short run" | "dry run";
+
+/** The crew dashboard's groups, in reading order. */
+export const CREW_SECTIONS: readonly NavItem[] = [
+  { id: "tonight", label: "Tonight" },
+  { id: "trends", label: "Trends" },
+  { id: "history", label: "History" },
+  { id: "rules", label: "Rules" },
+  { id: "controls", label: "Controls" },
+];
 
 export interface RunEntry {
   readonly runId: string;
@@ -123,15 +132,7 @@ export function crewRuns(runsFolder: string, timeZone?: string, links: LinkSetti
     .sort((a, b) => (a.first ?? "").localeCompare(b.first ?? "", "en") || a.runId.localeCompare(b.runId, "en"));
 }
 
-/** The night's status in the headline voice's fixed outcome words. */
-export const TONE_CHIP: Readonly<Record<NightTone, { readonly level: Level; readonly word: string }>> = {
-  clean: { level: "good", word: "clean" },
-  rough: { level: "warning", word: "rough" },
-  did_nothing: { level: "warning", word: "nothing merged" },
-  recovered: { level: "warning", word: "crashed and recovered" },
-  cut_short: { level: "serious", word: "cut short" },
-  critical: { level: "critical", word: "critical" },
-};
+export { TONE_CHIP } from "./page-parts.js";
 
 const KIND_ICON: Readonly<Record<RunKind, string>> = { night: "&#x263E;", "short run": "&#x25D1;", "dry run": "&#x25CC;" };
 const kindChip = (kind: RunKind): string => `<span class="chip"><span class="icon" aria-hidden="true">${KIND_ICON[kind]}</span>${kind}</span>`;
@@ -192,30 +193,44 @@ class CrewPage extends NightPanels {
     return this.runs.filter(({ verified, kind, facts }) => verified && kind !== "dry run" && facts !== undefined);
   }
 
+  /** The hero band: the latest night, its headline and status chip, and four figures across every night. */
   private header(): string {
     const latest = this.latest;
     const sub =
       latest === undefined
         ? "No run has a log that verifies yet."
         : `Latest night: ${this.v(latest.first === undefined ? NOT_RECORDED : localDate(latest.first, this.options.timeZone))}, run <code>${this.v(latest.runId)}</code>`;
+    const facts = latest?.facts;
+    const totals = this.totals();
+    return hero({
+      title: "Night Crew",
+      sub,
+      headline: facts === undefined ? "" : this.v(facts.headline),
+      status: facts === undefined ? "" : chip(TONE_CHIP[facts.tone].level, TONE_CHIP[facts.tone].word),
+      figures: [totals.nights, totals.merged, totals.removed, totals.success],
+    });
+  }
+
+  /** The latest night's strip, inline: the page's CSP allows images only as data. */
+  private story(): string {
+    const facts = this.latest?.facts;
+    if (facts === undefined) return "";
     const { timeZone, mask } = this.options;
-    const headline =
-      latest?.facts === undefined
-        ? ""
-        : `<p class="headline">${this.v(latest.facts.headline)}</p>${comicFigure(latest.facts, { ...(timeZone === undefined ? {} : { timeZone }), mask })}`;
-    return `<header><h1>Night Crew</h1><p class="sub">${sub}</p>${headline}</header>`;
+    const { heading, figure } = comicStory(facts, { ...(timeZone === undefined ? {} : { timeZone }), mask });
+    return this.section(heading, figure);
   }
 
   private flagsNow(): string {
     if (this.latest?.facts === undefined) return this.section("Flags now", `<p class="muted">No night to read flags from.</p>`);
-    return this.section("Flags now", `<div class="cards">${this.facts.charts.flags.map((flag) => this.flagCard(flag)).join("")}</div>`);
+    return this.decide("Flags now");
   }
 
-  private tile(label: string, value: string, note = ""): string {
-    return `<div class="tile"><div class="label">${label}</div><div class="value">${value}</div>${note === "" ? "" : `<div class="note">${note}</div>`}</div>`;
+  private tile({ label, value, note }: HeroFigure): string {
+    return `<div class="tile"><div class="label">${label}</div><div class="value">${value}</div>${note === undefined || note === "" ? "" : `<div class="note">${note}</div>`}</div>`;
   }
 
-  private glance(): string {
+  /** The figures across every counted night, each with its label and note, for the hero and the tiles. */
+  private totals(): Readonly<Record<"nights" | "merged" | "removed" | "success" | "cost" | "critical", HeroFigure>> {
     const counted = this.counted();
     const facts = counted.map(({ facts }) => facts as ReportFacts);
     const nights = this.runs.filter(({ kind }) => kind === "night").length;
@@ -232,25 +247,31 @@ class CrewPage extends NightPanels {
     const allRuns = facts.reduce((sum, { spend }) => sum + spend.runs, 0);
     const critical = facts.reduce((sum, { critical: count }) => sum + count, 0);
     const notRecorded = `<span class="muted">${NOT_RECORDED}</span>`;
-    return this.section(
-      "At a glance",
-      `<div class="tiles">${[
-        this.tile("Nights run", String(nights), others === 0 ? "" : `and ${others} dry or short ${others === 1 ? "run" : "runs"}`),
-        this.tile("Fixes merged", String(merged), "dry runs left out"),
-        this.tile("Issues removed", both.length === 0 ? notRecorded : String(removed), both.length === 0 ? "no night with both counts" : `from ${both.length} ${both.length === 1 ? "night" : "nights"} with both counts`),
-        this.tile(
-          "Merge success",
-          tried === 0 ? notRecorded : `${Math.round((triedMerged / tried) * 100)}%`,
-          tried === 0 ? `no job tried; ${skipped} skipped` : `${triedMerged} of ${tried} jobs tried; ${skipped} skipped`,
-        ),
-        this.tile(
-          "Cost per merged fix",
-          withUsd === 0 || merged === 0 ? notRecorded : money(usd / merged),
-          withUsd === 0 ? "no run reported a cost" : merged === 0 ? "no fix merged" : `API prices, ${withUsd} of ${allRuns} runs counted`,
-        ),
-        this.tile("Critical lines", String(critical), critical === 0 ? "none" : "see each night's page"),
-      ].join("")}</div>`,
-    );
+    return {
+      nights: { label: "Nights run", value: String(nights), note: others === 0 ? "" : `and ${others} dry or short ${others === 1 ? "run" : "runs"}` },
+      merged: { label: "Fixes merged", value: String(merged), note: "dry runs left out" },
+      removed: {
+        label: "Issues removed",
+        value: both.length === 0 ? notRecorded : String(removed),
+        note: both.length === 0 ? "no night with both counts" : `from ${both.length} ${both.length === 1 ? "night" : "nights"} with both counts`,
+      },
+      success: {
+        label: "Merge success",
+        value: tried === 0 ? notRecorded : `${Math.round((triedMerged / tried) * 100)}%`,
+        note: tried === 0 ? `no job tried; ${skipped} skipped` : `${triedMerged} of ${tried} jobs tried; ${skipped} skipped`,
+      },
+      cost: {
+        label: "Cost per merged fix",
+        value: withUsd === 0 || merged === 0 ? notRecorded : money(usd / merged),
+        note: withUsd === 0 ? "no run reported a cost" : merged === 0 ? "no fix merged" : `API prices, ${withUsd} of ${allRuns} runs counted`,
+      },
+      critical: { label: "Critical lines", value: String(critical), note: critical === 0 ? "none" : "see each night's page" },
+    };
+  }
+
+  private glance(): string {
+    const { nights, merged, removed, success, cost, critical } = this.totals();
+    return this.section("At a glance", `<div class="tiles">${[nights, merged, removed, success, cost, critical].map((figure) => this.tile(figure)).join("")}</div>`);
   }
 
   /** One measure per chart: a line or bars, a label under every night, the value on the last point only. */
@@ -318,7 +339,7 @@ class CrewPage extends NightPanels {
 
   private trends(): string {
     const nights = this.counted();
-    if (nights.length === 0) return this.section("Trends", `<p class="muted">No night with a log that verifies yet.</p>`);
+    if (nights.length === 0) return this.group("trends", "Trends", [`<p class="lead">No night with a log that verifies yet.</p>`]);
     // The local start of each night; two nights that would read the same add their short run ids.
     const start = (run: RunEntry): string => (run.first === undefined ? NOT_RECORDED : localStart(run.first, this.options.timeZone));
     const seen = new Map<string, number>();
@@ -337,21 +358,35 @@ class CrewPage extends NightPanels {
       const merged = facts(run).charts.outcomes.merged;
       return runsWithUsd === 0 || merged === 0 ? undefined : usdMicros / merged;
     };
-    return this.section(
-      "Trends",
+    return this.group("trends", "Trends", [
+      `<p class="lead">One value per night, oldest on the left, the latest labelled. Dry runs are left out.</p>`,
       `<div class="cards trends">${[
         this.trend("SonarQube open at the start", nights.map((run) => point(run, facts(run).openBefore, String, "open")), "line", "var(--c1)"),
         this.trend("Merged", nights.map((run) => point(run, facts(run).charts.outcomes.merged, String, "merged")), "bars", "var(--c3)"),
         this.trend("Parked", nights.map((run) => point(run, facts(run).charts.outcomes.parked, String, "parked")), "bars", "var(--c2)"),
         this.trend("Cost per merged fix", nights.map((run) => point(run, cost(run), money, "per merged fix")), "line", "var(--c4)"),
       ].join("")}</div>`,
-    );
+    ]);
   }
 
   /** A link to a report below `runs/`, relative, only for a checked path. */
   private reportLink(path: string | undefined, word: string, runId: string): string {
     if (path === undefined || !SAFE_RELATIVE.test(path)) return "";
     return `<a href="${escapeHtml(path)}" rel="noopener noreferrer" title="${word} of run ${this.v(runId)}">${word}</a>`;
+  }
+
+  /** One tile of the history strip: when, the kind, the status chip, merged and parked, and the night page when there is one. */
+  private runTile(run: RunEntry): string {
+    const zone = this.options.timeZone;
+    const when = run.first === undefined ? NOT_RECORDED : `${localStart(run.first, zone)} ${zoneLabel(run.first, zone)}`;
+    const page = this.reportLink(run.html, "night page", run.runId);
+    const link = page === "" ? "" : `<div>${page}</div>`;
+    if (!run.verified || run.facts === undefined) {
+      return `<li><div class="run critical"><div class="when">${this.v(when)}</div><div class="chips">${kindChip(run.kind)}${chip("critical", "log does not verify")}</div><div class="counts">no figures</div>${link}</div></li>`;
+    }
+    const tone = TONE_CHIP[run.facts.tone];
+    const { merged, parked } = run.facts.charts.outcomes;
+    return `<li><div class="run ${tone.level}"><div class="when">${this.v(when)}</div><div class="chips">${kindChip(run.kind)}${chip(tone.level, tone.word)}</div><div class="counts">${merged} merged, ${parked} parked</div>${link}</div></li>`;
   }
 
   private runRow(run: RunEntry): string {
@@ -385,7 +420,7 @@ class CrewPage extends NightPanels {
    * run first inside a day, with the day's summary line.
    */
   private history(): string {
-    if (this.runs.length === 0) return this.section("History by day", `<p class="muted">No run log under runs/ yet.</p>`);
+    if (this.runs.length === 0) return this.group("history", "History", [this.glance(), this.section("History by day", `<p class="muted">No run log under runs/ yet.</p>`)]);
     const zone = this.options.timeZone;
     const byDay = new Map<string, RunEntry[]>();
     for (const run of this.runs) {
@@ -400,7 +435,7 @@ class CrewPage extends NightPanels {
     const names = ["Started", "Run", "Kind", "Status", "Merged", "Held", "Parked", "Critical", "Open before", "Open after", "Hours", "Cost", "Reports"];
     const numeric = new Set([4, 5, 6, 7, 8, 9, 10, 11]);
     const head = names.map((name, index) => `<th scope="col"${numeric.has(index) ? ' class="num"' : ""}>${name}</th>`).join("");
-    const blocks = days.map(([, runs]) => {
+    const blocks = days.map(([, runs], index) => {
       const first = runs.find(({ first: time }) => time !== undefined)?.first;
       const title = first === undefined ? `Start ${NOT_RECORDED}` : `${localDay(first, zone)}, ${zoneLabel(first, zone)}`;
       const withFacts = runs.flatMap(({ facts }) => (facts === undefined ? [] : [facts]));
@@ -414,9 +449,14 @@ class CrewPage extends NightPanels {
         ...(unchecked === 0 ? [] : [`${unchecked} without figures`]),
       ].join(", ");
       const table = `<table><thead><tr>${head}</tr></thead><tbody>${runs.map((run) => this.runRow(run)).join("")}</tbody></table>`;
-      return `<div class="day"><h3>${this.v(title)}</h3><p class="muted small">${summary}</p>${tableCard(table, 960)}</div>`;
+      return `<details class="day"${index === 0 ? " open" : ""}><summary><h4>${this.v(title)}</h4><span class="muted small">${summary}</span></summary>${tableCard(table, 960)}</details>`;
     });
-    return this.section("History by day", blocks.join(""));
+    const tiles = days.flatMap(([, runs]) => runs.map((run) => this.runTile(run))).join("");
+    return this.group("history", "History", [
+      this.glance(),
+      this.section("Every run, newest first", `<ol class="runs">${tiles}</ol>`),
+      this.section("History by day", `<p class="caption">The newest day is open; open any other day for its runs.</p>${blocks.join("")}`),
+    ]);
   }
 
   /** The scorecard summed over the nights, beside the mode the rule table gives the rule now. */
@@ -433,7 +473,7 @@ class CrewPage extends NightPanels {
         byRule.set(score.rule, entry);
       }
     }
-    if (byRule.size === 0) return this.section("Rules across all nights", `<p class="muted">No rule was worked on.</p>`);
+    if (byRule.size === 0) return this.group("rules", "Rules", [this.section("Rules across all nights", `<p class="muted">No rule was worked on.</p>`)]);
     const rows = [...byRule]
       .map(([, { scores, modes, advice }]) => ({ score: sumScores(scores), nights: scores.length, modes: [...modes].sort((a, b) => a.localeCompare(b, "en")), advice: [...advice] }))
       .sort((a, b) => b.score.jobs - a.score.jobs || a.score.rule.localeCompare(b.score.rule, "en"))
@@ -461,25 +501,25 @@ class CrewPage extends NightPanels {
       });
     const names = ["Rule", "Nights", "Jobs", "Skipped", "Merged", "Parked", "Refusals", "Gate fails", "Success", "Mode now", "Suggestion"];
     const head = names.map((name, index) => `<th scope="col"${index >= 1 && index <= 7 ? ' class="num"' : ""}>${name}</th>`).join("");
-    return this.section(
-      "Rules across all nights",
-      `${tableCard(`<table><thead><tr>${head}</tr></thead><tbody>${rows.join("")}</tbody></table>`, 960)}<p class="caption">Jobs counts the jobs with at least one Fixer attempt; Success is merged over those. Skipped holds the rest, never a failure. The mode is the rule table's now. A suggestion is never applied: the table in src/config/autonomy.ts decides.</p>`,
-    );
+    return this.group("rules", "Rules", [
+      this.section(
+        "Rules across all nights",
+        `${tableCard(`<table><thead><tr>${head}</tr></thead><tbody>${rows.join("")}</tbody></table>`, 960)}<p class="caption">Jobs counts the jobs with at least one Fixer attempt; Success is merged over those. Skipped holds the rest, never a failure. The mode is the rule table's now. A suggestion is never applied: the table in src/config/autonomy.ts decides.</p>`,
+      ),
+    ]);
   }
 
   build(): string {
-    const latestSwitches = this.latest?.facts === undefined ? "" : this.switches("folded");
+    const latestSwitches = this.latest?.facts === undefined ? `<p class="lead">No night has read the switches yet.</p>` : this.switches("folded");
     const body = [
-      this.header(),
-      this.flagsNow(),
-      this.glance(),
+      this.group("tonight", "Tonight", [this.flagsNow(), this.story()]),
       this.trends(),
       this.history(),
-      latestSwitches,
       this.rules(),
+      this.group("controls", "Controls", [latestSwitches]),
       `<footer><p>Built from the run logs only. Rebuild with <code>${DASHBOARD_COMMAND}</code>; check the logs with <code>${VERIFY_COMMAND}</code>.</p></footer>`,
     ].join("\n");
-    return pageShell("Night Crew", body);
+    return pageShell("Night Crew", body, `${this.header()}${sectionNav(CREW_SECTIONS)}`);
   }
 }
 

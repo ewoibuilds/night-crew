@@ -540,7 +540,25 @@ function voiceOf(runsFolder: string, wav: string, transcript: string): VoiceOnPa
   if (!existsSync(safePath(runsFolder, wav))) return undefined;
   const text = safePath(runsFolder, transcript);
   const lines = existsSync(text) ? readFileSync(text, "utf8").split("\n").filter((line) => line.trim() !== "") : [];
-  return { wav: basename(wav), lines };
+  const seconds = wavSeconds(readFileSync(safePath(runsFolder, wav)));
+  return { wav: basename(wav), lines, ...(seconds === undefined ? {} : { seconds }) };
+}
+
+/** A WAV file's length from its `fmt ` byte rate and its `data` size, or undefined when the header is not a plain RIFF WAVE. */
+export function wavSeconds(bytes: Buffer): number | undefined {
+  if (bytes.length < 12 || bytes.toString("latin1", 0, 4) !== "RIFF" || bytes.toString("latin1", 8, 12) !== "WAVE") return undefined;
+  let byteRate: number | undefined;
+  for (let at = 12; at + 8 <= bytes.length; ) {
+    const id = bytes.toString("latin1", at, at + 4);
+    const size = bytes.readUInt32LE(at + 4);
+    if (id === "fmt " && size >= 16 && at + 24 <= bytes.length) byteRate = bytes.readUInt32LE(at + 16);
+    if (id === "data") {
+      const data = Math.min(size, bytes.length - at - 8);
+      return byteRate === undefined || byteRate === 0 ? undefined : data / byteRate;
+    }
+    at += 8 + size + (size % 2);
+  }
+  return undefined;
 }
 
 const warnOnStderr = (note: string): void => {

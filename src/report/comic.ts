@@ -436,7 +436,12 @@ export function drawPanel(panel: ComicPanel): string {
 export const panelText = (panel: ComicPanel): string =>
   `${panel.title}. ${AGENTS[panel.speaker].name}: ${panel.words}${panel.note === undefined || panel.note === "" ? "" : ` (${panel.note})`}`;
 
-const stripLabel = (panels: readonly ComicPanel[]): string => `The night as a comic strip in ${panels.length} panels: ${panels.map(({ title }) => title.toLowerCase()).join(", ")}.`;
+const COUNT_WORDS: Readonly<Record<number, string>> = { 1: "one", 2: "two", 3: "three", 4: "four", 5: "five", 6: "six" };
+
+/** The strip's heading, with the real number of frames: "Last night, in five frames". */
+export const framesHeading = (count: number): string => `Last night, in ${COUNT_WORDS[count] ?? String(count)} ${count === 1 ? "frame" : "frames"}`;
+
+const stripLabel = (panels: readonly ComicPanel[]): string => `${framesHeading(panels.length)}: ${panels.map(({ title }) => title.toLowerCase()).join(", ")}.`;
 
 /** The strip as one SVG: the panels in one row, at most 1200 by 360. */
 export function buildComic(facts: ReportFacts, options: ComicOptions = {}): string {
@@ -454,15 +459,30 @@ export function buildComic(facts: ReportFacts, options: ComicOptions = {}): stri
   ].join("\n");
 }
 
+/** The strip for a page: its heading with the real frame count, and the storyboard. */
+export interface ComicStory {
+  readonly heading: string;
+  readonly figure: string;
+}
+
 /**
- * The strip for a page: each panel its own inline `<svg>` in a grid, so a narrow screen wraps it to two rows, with the
- * strip's label and a text version of the panels below it.
+ * The strip for a page as a storyboard: each frame its own inline `<svg>` with a thin caption under it, in one row on a
+ * wide screen and two or three to a row on a phone, with a text version of the frames below.
  */
-export function comicFigure(facts: ReportFacts, options: ComicOptions = {}): string {
+export function comicStory(facts: ReportFacts, options: ComicOptions = {}): ComicStory {
   const panels = comicPanels(facts, options);
-  const svgs = panels
-    .map((panel) => `<svg viewBox="0 0 ${PANEL.width} ${PANEL.height}" role="img" aria-label="${escapeHtml(panelText(panel))}">${drawPanel(panel)}</svg>`)
+  const frames = panels
+    .map(
+      (panel, index) =>
+        `<li><svg viewBox="0 0 ${PANEL.width} ${PANEL.height}" role="img" aria-label="${escapeHtml(panelText(panel))}">${drawPanel(panel)}</svg><p class="cap"><span class="n">${index + 1}</span>${escapeHtml(panel.title)}</p></li>`,
+    )
     .join("");
   const text = panels.map((panel) => `<li>${escapeHtml(panelText(panel))}</li>`).join("");
-  return `<figure class="strip" aria-label="${escapeHtml(stripLabel(panels))}"><div class="comic n${panels.length}">${svgs}</div><details><summary>The comic as text</summary><ol>${text}</ol></details></figure>`;
+  return {
+    heading: framesHeading(panels.length),
+    figure: `<figure class="strip" aria-label="${escapeHtml(stripLabel(panels))}"><ol class="frames n${panels.length}">${frames}</ol><details><summary>Read the frames</summary><ol>${text}</ol></details></figure>`,
+  };
 }
+
+/** The storyboard alone, without its heading. */
+export const comicFigure = (facts: ReportFacts, options: ComicOptions = {}): string => comicStory(facts, options).figure;

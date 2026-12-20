@@ -119,7 +119,7 @@ const page = (lines: readonly LogLine[]): string =>
   buildDashboard(reportFacts(lines, "UTC", { links: LINKS }), { timeZone: "UTC", links: LINKS, mask: createMask(), markdownFile: "x/morning-report.md" });
 
 const sectionOf = (html: string, title: string): string => {
-  const start = html.indexOf(`<h2>${title}`);
+  const start = html.indexOf(`<h3>${title}`);
   assert.ok(start >= 0, `section ${title}`);
   const end = html.indexOf("</section>", start);
   return html.slice(start, end);
@@ -127,10 +127,11 @@ const sectionOf = (html: string, title: string): string => {
 
 test("the night page: Decide this morning under the headline, one card per flag with an icon and the level word", () => {
   const html = page(roughNight());
-  const decide = html.indexOf("<h2>Decide this morning");
-  assert.ok(html.indexOf('class="headline"') < decide && decide < html.indexOf("<h2>At a glance"));
+  const decide = html.indexOf("<h3>Decide this morning");
+  assert.ok(html.indexOf('class="headline"') < decide && decide < html.indexOf("<h3>At a glance"));
   const panel = sectionOf(html, "Decide this morning");
-  assert.equal([...panel.matchAll(/<div class="card flag">/gu)].length, 6);
+  assert.equal([...panel.matchAll(/<div class="card flag (critical|serious|warning|good)">/gu)].length, 6);
+  assert.match(panel, /<div class="card flag serious"><div><span class="chip serious">/u, "the card's edge colour follows its level");
   assert.match(panel, /<span class="chip serious"><span class="icon" aria-hidden="true">!<\/span>serious<\/span>/u);
   assert.match(panel, /Pull request 21 waits for you.*review it and merge or close it.*<a href="https:\/\/github\.com\/owner\/fork\/pull\/21" rel="noopener noreferrer">pull request 21<\/a>/u);
   assert.match(sectionOf(page(cleanNight()), "Decide this morning"), /<span class="chip good">.*good<\/span>.*Nothing needs you\. Go get coffee\./u);

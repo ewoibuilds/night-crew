@@ -33,16 +33,17 @@ const percent = (rate: number): string => `${Math.round(rate * 100)}%`;
 /** The charts, the decision panel and the switches: shared by the night page and the crew dashboard. */
 export class NightPanels extends PageParts {
   /** One card per flag, most urgent first: a chip with an icon and the level word, then title, why, suggestion, link. */
-  decide(): string {
+  decide(title = "Decide this morning"): string {
     const { flags } = this.facts.charts;
-    if (flags.length === 0) return "";
-    return this.section("Decide this morning", `<div class="cards">${flags.map((flag) => this.flagCard(flag)).join("")}</div>`);
+    if (flags.length === 0) return this.section(title, `<div class="card calm">${chip("good", "nothing")}<span>Nothing here needs a person this morning.</span></div>`);
+    return this.section(title, `<div class="cards attention">${flags.map((flag) => this.flagCard(flag)).join("")}</div>`);
   }
 
+  /** One flag: a coloured left edge by level, the level chip, the title, the reason and the suggestion. */
   flagCard({ level, title, why, suggestion, link }: Flag): string {
     const shown = link === undefined ? "" : this.link(link);
     return [
-      `<div class="card flag">`,
+      `<div class="card flag ${level}">`,
       `<div>${chip(level)}</div>`,
       `<div class="title">${this.v(title)}</div>`,
       `<div class="why">${this.v(why)}</div>`,
@@ -214,9 +215,10 @@ export class NightPanels extends PageParts {
     return this.section("SonarQube before and after", `<div class="card big">${figure("Open before", shown(openBefore))}${figure("Open after", shown(openAfter))}${figure("Change", change)}</div>`);
   }
 
+  /** A switch in the control room: its name, a large on or off state with an icon and a word, what it does, the command. */
   private switchCard(name: string, state: SwitchState): string {
     const shown = state.on === undefined ? chip("warning", state.word) : switchChip(state.on, state.word);
-    return `<div class="card flag"><div class="label muted small">${name}</div><div>${shown}</div><div class="why">${this.v(state.why)}</div><div class="small">To change it: <code>${this.v(state.command)}</code></div></div>`;
+    return `<div class="card switch"><div class="label">${name}</div><div>${shown}</div><div class="why">${this.v(state.why)}</div><div class="small muted">To change it:</div><pre class="cmd"><code>${this.v(state.command)}</code></pre></div>`;
   }
 
   /**
@@ -227,10 +229,12 @@ export class NightPanels extends PageParts {
   switches(ruleTable: "none" | "folded" = "none"): string {
     const { crew, merges, schedule, kinds, rules } = this.facts.charts.switches;
     const scheduleCard = [
-      `<div class="card flag"><div class="label muted small">Schedule</div>`,
+      `<div class="card switch"><div class="label">Schedule</div>`,
       `<div><span class="chip"><span class="icon" aria-hidden="true">?</span>read on the host</span></div>`,
       `<div class="why">${this.v(schedule.why)}</div>`,
-      `<div class="small">${schedule.commands.map((command) => `<code>${this.v(command)}</code>`).join("<br>")}</div></div>`,
+      `<div class="small muted">To read or change it:</div>`,
+      schedule.commands.map((command) => `<pre class="cmd"><code>${this.v(command)}</code></pre>`).join(""),
+      `</div>`,
     ].join("");
     const kindChips = kinds.map(({ kind, mode }) => switchChip(mode === "automerge", `${kind}: ${mode}`)).join("");
     const ruleRows = rules.map(({ rule, words, scope, mode, suggestion }) => {
@@ -244,9 +248,9 @@ export class NightPanels extends PageParts {
     return this.section(
       "Switches",
       [
-        `<div class="cards">${this.switchCard("Crew", crew)}${this.switchCard("Merges", merges)}${scheduleCard}</div>`,
-        `<h3>Rules by kind of change</h3><div class="chips">${kindChips}</div>${table}`,
-        `<p class="caption">This page changes nothing. A person runs a command above from the crew's folder; rule modes change only by pull request (${this.v("src/config/autonomy.ts")}).</p>`,
+        `<div class="control-room"><div class="controls">${this.switchCard("Crew", crew)}${this.switchCard("Merges", merges)}${scheduleCard}</div>`,
+        `<h4>Rules by kind of change</h4><div class="chips">${kindChips}</div>${table}`,
+        `<p class="caption">This page changes nothing. A person runs a command above from the crew's folder; rule modes change only by pull request (${this.v("src/config/autonomy.ts")}).</p></div>`,
       ].join(""),
     );
   }
