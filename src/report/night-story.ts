@@ -888,6 +888,16 @@ export class NightStory {
     return this.named("step.done").filter(({ data }) => data?.["step"] === step);
   }
 
+  /** The `step` lines of one step that did its work: a skipped or returned step is never counted. */
+  ranSteps(step: string): LogLine[] {
+    return this.stepLines(step).filter(stepRan);
+  }
+
+  /** Jobs the crew accepted for merge: their last state is merged or held for a person. */
+  accepted(): number {
+    return [...this.lastStates().values()].filter((line) => ["MERGED", HELD].includes(this.stateOf(line))).length;
+  }
+
   /** One short fixed line per role, from what the log recorded. A role with nothing in the log gets no line. */
   signOffs(): string[] {
     const lines: string[] = [];
@@ -898,21 +908,22 @@ export class NightStory {
       const read = open === undefined ? "read the open issues (their count was not recorded)" : `read ${plural(open, "open issue")}`;
       lines.push(`Scout: ${read}${plans.length > 0 ? `, picked ${picked}` : ""}.`);
     }
-    const fixes = this.stepLines("fix").length;
-    const decided = this.stepLines("decide").filter(({ data }) => typeof data?.["candidate_failed"] !== "string").length;
-    if (fixes > 0) lines.push(`Fixer (Tirion): ${plural(fixes, "attempt")}, ${plural(decided, "candidate")} passed every check.`);
-    const reviews = this.stepLines("review");
-    const refused = reviews.filter(({ result }) => result.startsWith("review: failed")).length;
+    // Only steps that ran count: a step skipped after an earlier failure did no work.
+    const fixes = this.ranSteps("fix").length;
+    const accepted = this.accepted();
+    if (fixes > 0) lines.push(`Fixer (Tirion): ${plural(fixes, "attempt")}, ${plural(accepted, "candidate")} passed every check.`);
+    const reviews = this.ranSteps("review");
+    const refused = reviews.filter((line) => stepResultOf(line) === "failed").length;
     if (reviews.length > 0) {
       const verdict = refused === 0 ? "refused none" : `refused ${plural(refused, "fix", "fixes")} and stands by ${refused === 1 ? "it" : "all of them"}`;
       lines.push(`Reviewer (Tirion, read-only): reviewed ${plural(reviews.length, "candidate")}, ${verdict}.`);
     }
     // Only a verdict other than not_run means a behaviour check ran. A break step without one claims nothing.
-    const breaks = this.stepLines("break");
+    const breaks = this.ranSteps("break");
     const ran = breaks.filter(({ data }) => typeof data?.["behaviour"] === "string" && data["behaviour"] !== "not_run").length;
     if (ran > 0) lines.push(`Breaker: ran the same inputs through the old and the new code for ${plural(ran, "candidate")}.`);
     else if (breaks.length > 0) lines.push(`Breaker: no behaviour check ran for ${plural(breaks.length, "candidate")}, and the report claims none.`);
-    const commits = new Set(this.stepLines("gate").flatMap(({ data }) => (typeof data?.["sha"] === "string" ? [data["sha"]] : [])));
+    const commits = new Set(this.ranSteps("gate").flatMap(({ data }) => (typeof data?.["sha"] === "string" ? [data["sha"]] : [])));
     if (commits.size > 0) lines.push(`Verifier: read the SonarQube gate on ${plural(commits.size, "exact commit")}.`);
     const { prs, held } = this.counts();
     if (prs > 0 || held > 0) lines.push(`Supervisor: merged ${plural(prs, "pull request")}${held > 0 ? `, held ${held} for a person` : ""}.`);
@@ -1080,6 +1091,15 @@ const WAIT_WORDS: Readonly<Record<"pacing" | "scout" | "model", string>> = {
   scout: "waiting for SonarQube or GitHub",
   model: "waiting for the model",
 };
+
+/** How a `step.done` line ended, from its result `<step>: <result>`, such as `failed` or `skipped`. */
+export const stepResultOf = ({ result }: LogLine): string | undefined => /^[a-z_]{1,30}: ([a-z]+)\b/u.exec(result)?.[1];
+
+/** Results of a step that did its work. `skipped` passes an earlier failure on; `returned` discards the attempt. */
+const RAN_RESULTS: ReadonlySet<string> = new Set(["passed", "failed", "parked", "held"]);
+
+/** True when a `step.done` line did its work. A skipped step is never counted as work done. */
+export const stepRan = (line: LogLine): boolean => RAN_RESULTS.has(stepResultOf(line) ?? "");
 
 /** Ends that are failures. A skip or a superseded job was left alone on purpose. */
 const FAILED_ENDS: ReadonlySet<string> = new Set(["PARKED", "QUARANTINED"]);

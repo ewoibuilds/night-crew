@@ -327,6 +327,43 @@ test("the night page: a dated title, short tiles, an HTML legend, a scrolling st
   assert.equal([...crowded.matchAll(/<title>[^<]*merged: PR \d+<\/title>/gu)].length, 6, "every merge keeps its title");
 });
 
+test("sign-offs count only steps that ran: a skipped step is never work done, in the report, the page and the voice note", () => {
+  const step = (index: number, name: string, result: string, data: LogLine["data"] = {}): LogLine =>
+    line("00:20", "step.done", `${name}: ${result}`, { step: name, ...data }, `J${index}`);
+  const results = (counts: Readonly<Record<string, number>>): string[] => Object.entries(counts).flatMap(([result, count]) => Array.from({ length: count }, () => result));
+  // The real night: 40 fix steps (10 passed, 27 failed, 3 parked) and 37 review steps (3 passed, 3 failed, 1 parked, 30 skipped).
+  const fixes = results({ passed: 10, failed: 27, parked: 3, skipped: 2 }).map((result, index) => step(index, "fix", result));
+  const reviews = results({ passed: 3, failed: 3, parked: 1, skipped: 30 }).map((result, index) => step(index, "review", result));
+  const decides = Array.from({ length: 35 }, (_, index) => step(index, "decide", "passed"));
+  const gates = results({ passed: 3, failed: 1, skipped: 6 }).map((result, index) => step(index, "gate", result, { sha: `${String(index).padStart(2, "0")}${SHA.slice(2)}` }));
+  const events = [
+    line("00:00", "crew.start", "new run"),
+    ...fixes,
+    ...reviews,
+    ...decides,
+    ...gates,
+    step(0, "gate", "skipped"),
+    step(0, "begin_attempt", "skipped"),
+    step(1, "begin_attempt", "passed"),
+    line("00:30", "job.state", "MERGED", { ...WHERE, state: "MERGED", pr: 7 }, "J0"),
+    line("00:31", "job.state", "MERGED", { ...WHERE, state: "MERGED", pr: 8 }, "J1"),
+    line("00:32", "job.state", "HELD_FOR_PERSON", { ...WHERE, state: "HELD_FOR_PERSON", pr: 9, held: "policy", kind: "library" }, "J2"),
+    line("01:00", "crew.stop", "window_closed"),
+  ];
+  const facts = reportFacts(events, "UTC");
+  const fixer = "Fixer (Tirion): 40 attempts, 3 candidates passed every check.";
+  const reviewer = "Reviewer (Tirion, read-only): reviewed 7 candidates, refused 3 fixes and stands by all of them.";
+  const verifier = "Verifier: read the SonarQube gate on 4 exact commits.";
+  assert.deepEqual(facts.signOffs.filter((text) => /^(Fixer|Reviewer|Verifier)/u.test(text)), [fixer, reviewer, verifier]);
+  const report = buildReport(events, "UTC");
+  for (const text of [fixer, reviewer, verifier]) assert.ok(report.includes(`- ${text}`), text);
+  assert.ok(!/reviewed 37|35 candidates|42 attempts/u.test(report), "no skipped step and no decide line is counted");
+  const page = dashboard(facts);
+  assert.ok(page.includes(fixer) && page.includes("reviewed 7 candidates, refused 3 fixes"));
+  const [score] = facts.charts.ruleScores;
+  assert.deepEqual(score && { attempts: score.attempts, passed: score.passed, gateFails: score.gateFails }, { attempts: 1, passed: 3, gateFails: 0 }, "the scorecard counts the same way");
+});
+
 test("the Breaker's sign-off counts only behaviour checks that ran, and claims none when every one was not run", () => {
   const breaks = (verdicts: readonly (string | undefined)[]): LogLine[] => [
     line("00:00", "crew.start", "new run"),

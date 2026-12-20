@@ -2,7 +2,20 @@ import { prNumberOf, pullRequestUrl, type LinkSettings } from "../domain/links.j
 import type { ParkReason } from "../domain/states.js";
 import { MAIN_RED_FIX } from "../process/hold-merges.js";
 import type { LogLine } from "../runlog/chain.js";
-import { endWords, isParkReason, CONTINUED_RUN, duration, HELD, NOTHING_NEEDS_YOU, parkWords, type NeedItem, type NightStory, type ReportLink } from "./night-story.js";
+import {
+  endWords,
+  isParkReason,
+  CONTINUED_RUN,
+  duration,
+  HELD,
+  NOTHING_NEEDS_YOU,
+  parkWords,
+  stepResultOf,
+  stepRan,
+  type NeedItem,
+  type NightStory,
+  type ReportLink,
+} from "./night-story.js";
 import { oneLine, plural, type ValueText } from "./plain.js";
 import { ruleWords } from "./rule-words.js";
 import { NO_SWITCHES, switchFacts, type Switches } from "./switches.js";
@@ -58,7 +71,9 @@ export interface RuleScore {
   readonly skipped: number;
   /** Of the skipped ones, those that ended SKIPPED (by policy or over the limits). */
   readonly skippedByPolicy: number;
+  /** Attempts that began, skipped steps left out. */
   readonly attempts: number;
+  /** Jobs the crew accepted for merge: merged or held for a person. */
   readonly passed: number;
   readonly merged: number;
   readonly parked: number;
@@ -206,7 +221,7 @@ function resultOf(line: LogLine): string {
   if (line.event === "job.state") return endWords(line.data?.["state"], line.data?.["park"]);
   const step = line.data?.["step"];
   if (line.event === "step.done" && typeof step === "string" && STEP.test(step)) {
-    const how = /: passed\b/u.test(line.result) ? "passed" : /fail|not_ok|refus/u.test(line.result) ? "failed" : "done";
+    const how = /: passed\b/u.test(line.result) ? "passed" : /: skipped\b/u.test(line.result) ? "skipped" : /fail|not_ok|refus/u.test(line.result) ? "failed" : "done";
     return `${step.replaceAll("_", " ")} ${how}`;
   }
   return "worked";
@@ -311,7 +326,8 @@ export class ChartFacts {
       const rule = this.ruleOf(job);
       rules.set(rule, (rules.get(rule) ?? new Set()).add(job));
     }
-    const steps = this.events.filter(({ event }) => event === "step.done");
+    // Only steps that ran count: a step skipped after an earlier failure did no work.
+    const steps = this.events.filter((line) => line.event === "step.done" && stepRan(line));
     const attempted = new Set(steps.flatMap(({ job_id: job, data }) => (job !== null && TRIED_STEPS.has(String(data?.["step"])) ? [job] : [])));
     const stateOf = (job: string): string => String(this.lastStates.get(job)?.data?.["state"]);
     return [...rules]
@@ -329,11 +345,11 @@ export class ChartFacts {
           skipped: untried.length,
           skippedByPolicy: untried.filter((job) => stateOf(job) === "SKIPPED").length,
           attempts: of("begin_attempt").length,
-          passed: of("decide").filter(({ data }) => typeof data?.["candidate_failed"] !== "string").length,
+          passed: ends.filter((state) => state === "MERGED" || state === HELD).length,
           merged,
           parked: ends.filter((state) => state === "PARKED" || state === "QUARANTINED").length,
-          refusals: of("review").filter(({ result }) => result.startsWith("review: failed")).length,
-          gateFails: of("gate").filter(({ result }) => !/: passed\b/u.test(result)).length,
+          refusals: of("review").filter((line) => stepResultOf(line) === "failed").length,
+          gateFails: of("gate").filter((line) => stepResultOf(line) !== "passed").length,
           ...(tried >= 1 ? { successRate: merged / tried } : {}),
         };
       })
