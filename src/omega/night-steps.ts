@@ -46,7 +46,32 @@ async function nightStep(
   return true;
 }
 
-function saveJobList({ store, journal, ...services }: CrewServices, { issues, openIssues }: ScoutReport, round: number): void {
+/** One line per issue that already has a pull request, naming the job and the pull request that cover it. */
+function saveKnown({ journal }: CrewServices, known: ScoutReport["known"], round: number): void {
+  for (const { facts, cover } of known) {
+    const pr = cover.prNumber === null ? "a pull request" : `pull request ${cover.prNumber}`;
+    journal.save({
+      agent: "scout",
+      event: "scout.known",
+      result: `issue ${facts.issueKey} already has ${pr} (job ${cover.job.key}, ${cover.job.state}), no new job`,
+      data: {
+        issue: facts.issueKey,
+        job: cover.job.key,
+        state: cover.job.state,
+        pr: cover.prNumber,
+        ...(cover.asked === undefined ? {} : { github: cover.asked }),
+        file: facts.file,
+        rule: facts.rule,
+        file_hash: facts.fileHash,
+        round,
+      },
+    });
+  }
+}
+
+function saveJobList(services: CrewServices, { issues, known, openIssues }: ScoutReport, round: number): StepCounts {
+  const { store, journal } = services;
+  saveKnown(services, known, round);
   for (const facts of issues) {
     const key = jobKey(facts);
     if (!store.jobs.insert(key, facts, "scout", timeOf(services))) continue;
@@ -64,6 +89,7 @@ function saveJobList({ store, journal, ...services }: CrewServices, { issues, op
     result: openIssues === undefined ? "not read" : `${openIssues} open`,
     data: { when: "before", open: openIssues ?? null, round },
   });
+  return { already_has_pr: known.length };
 }
 
 /** Undefined when the crew was stopped while the model ranked: the step stays open and runs again. */

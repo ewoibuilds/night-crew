@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { execFileSync } from "node:child_process";
-import { branchName, fixCommitMessage, jobKey, MAX_TITLE_CHARS, pullRequestTitle } from "../../src/domain/job-key.js";
+import { branchName, coverByState, fixCommitMessage, jobKey, MAX_TITLE_CHARS, MERGED_COVER_MS, pullRequestTitle } from "../../src/domain/job-key.js";
 import { sha256 } from "../../src/util/hash.js";
 import { GIT } from "../support/git.js";
 
@@ -62,6 +62,20 @@ test("the Fixer's commit has the title as its subject and the job key in a plain
   const message = fixCommitMessage("python:S1192", "arrow/locales.py", key);
   assert.equal(message, `fix(sonar): python:S1192 in arrow/locales.py\n\nCrew job key ${key}.`);
   assert.equal(execFileSync(GIT, ["interpret-trailers", "--parse"], { input: `${message}\n`, encoding: "utf8" }), "", "git finds no trailer");
+});
+
+test("an open or recently merged pull request covers its issue, and only a held one needs GitHub to tell", () => {
+  const now = new Date("2026-12-20T12:00:00.000Z");
+  const ago = (ms: number): string => new Date(now.getTime() - ms).toISOString();
+  const cover = (state: string, prNumber: number | null, updatedAt?: string) => coverByState({ state, prNumber }, updatedAt, now);
+  assert.equal(cover("PR_OPEN", 25), "covered");
+  assert.equal(cover("HELD_FOR_PERSON", 25), "ask");
+  assert.equal(cover("HELD_FOR_PERSON", null), "covered", "without a number nothing can be asked, so no duplicate");
+  assert.equal(cover("MERGED", 25, ago(MERGED_COVER_MS - 1)), "covered");
+  assert.equal(cover("MERGED", 25, ago(MERGED_COVER_MS)), "none", "a day after the merge the issue may be tried again");
+  for (const state of ["DISCOVERED", "PLANNED", "PARKED", "SUPERSEDED", "SKIPPED", "QUARANTINED", "GATE_OK"]) {
+    assert.equal(cover(state, null, ago(0)), "none", state);
+  }
 });
 
 test("an empty part or a wrong hash is refused", () => {
