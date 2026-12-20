@@ -157,7 +157,7 @@ test("the product's name is one constant: both heroes, both page titles, the Mar
   assert.ok(buildReport(roughNight(), "UTC", { links: LINKS }).startsWith(`# ${CREW_NAME}: Morning Report\n`), "the Markdown report's first heading");
   assert.equal(reportContent(facts, "window_closed", "x/morning-report.md").title, `${CREW_NAME}: Morning Report`, "the Slack report's title");
   assert.equal(reportContent(facts, "fatal", "x/morning-report.md").title, `${CREW_NAME} stop report: fatal`);
-  assert.equal(voiceScript(facts)[0]?.text, `Good morning. This is the ${CREW_NAME}.`, "the briefing's opening line");
+  assert.equal(voiceScript(facts)[0]?.text, `Good morning. This is the ${CREW_NAME} with your handover.`, "the briefing's opening line");
 });
 
 test("At a glance holds only the figures the hero band does not show", () => {

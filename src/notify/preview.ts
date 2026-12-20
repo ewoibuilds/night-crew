@@ -37,6 +37,7 @@ const SAMPLE_REPORT: ReportFacts = {
   alsoHappened: [],
   changes: [],
   signOffs: [],
+  crew: {},
   followUps: { empty: false, items: [] },
   timeline: [],
   cost: "$1.20 at API prices",

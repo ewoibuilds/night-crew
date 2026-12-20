@@ -6,13 +6,13 @@ import { buildDashboard } from "../../src/report/dashboard.js";
 import { buildReport, reportFacts, type ReportFacts } from "../../src/report/morning-report.js";
 import { closingLine, flagsToCheck } from "../../src/report/night-charts.js";
 import { NOTHING_NEEDS_YOU } from "../../src/report/night-story.js";
-import { speakable, transcriptOf, voiceScript } from "../../src/report/voice.js";
+import { CALM_SIGN_OFF, speakable, transcriptOf, voiceScript } from "../../src/report/voice.js";
 import type { LogLine } from "../../src/runlog/chain.js";
 import { createMask } from "../../src/runlog/mask.js";
 import { blocksOf, type Received } from "../fakes/slack-server.js";
 
 /** Every form of "nothing needs you" a report could print. */
-export const NOTHING_FOR_YOU = /nothing needs you|nobody woken|go get coffee|nothing to check/iu;
+export const NOTHING_FOR_YOU = /nothing needs you|nobody woken|go get (?:a )?coffee|nothing to check/iu;
 
 /** The names of the crew's log events. No report text prints one. */
 export const EVENT_NAME =
@@ -100,7 +100,8 @@ export function assertReportsAgree(lines: readonly LogLine[], needsYou: boolean)
   // The comic's end panel and the voice note's closing line are the closing line, and the closing line names the
   // first flag to check whenever there is one.
   assert.ok(comicEnd.endsWith(closing), `comic end: ${comicEnd}`);
-  assert.equal(voiceClosing, speakable(closing).replace(/^./u, (first) => first.toUpperCase()));
+  // The briefing's sign-off says the calm closing line in words for the ear, and any other closing line as it is.
+  assert.equal(voiceClosing, closing === NOTHING_NEEDS_YOU ? CALM_SIGN_OFF : speakable(closing).replace(/^./u, (first) => first.toUpperCase()));
   if (toCheck.length > 0) assert.notEqual(closing, NOTHING_NEEDS_YOU);
   return views;
 }

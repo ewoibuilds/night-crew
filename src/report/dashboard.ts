@@ -89,8 +89,9 @@ class Page extends NightPanels {
     if (voice === undefined) return "";
     const file = escapeHtml(voice.wav);
     const length = voice.seconds === undefined ? "" : `<p class="length">Length ${clockLength(voice.seconds)}</p>`;
+    const credit = voice.credit === undefined ? "" : `<p class="muted"><small>${this.v(voice.credit)}</small></p>`;
     const transcript =
-      voice.lines.length === 0 ? "" : `<details><summary>Read the briefing</summary><ul>${voice.lines.map((line) => `<li>${this.v(line)}</li>`).join("")}</ul></details>`;
+      voice.lines.length === 0 ? "" : `<details><summary>Read the briefing</summary><ul>${voice.lines.map((line) => `<li>${this.v(line)}</li>`).join("")}</ul>${credit}</details>`;
     return this.section(
       "The morning briefing",
       `<div class="briefing">${length}<audio controls preload="none" src="${file}">This browser plays no audio here.</audio><p><a href="${file}" rel="noopener noreferrer" download>Download the briefing</a></p>${transcript}</div>`,

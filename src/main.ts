@@ -34,6 +34,7 @@ import { verifyLog } from "./runlog/verify.js";
 import { readEvents } from "./runlog/log-files.js";
 import { dashboardOf, reportFiles, writeMorningReport } from "./report/morning-report.js";
 import { DEFAULT_FFMPEG, makeVoiceNote, runProgram, type VoiceDeps } from "./report/voice.js";
+import { kokoroSetupOf } from "./report/kokoro.js";
 import { DRY_RUN_FOLDER, writeCrewDashboard } from "./report/crew-dashboard.js";
 import { linkSettingsOf, type LinkSettings } from "./domain/links.js";
 import { systemClock } from "./util/clock.js";
@@ -46,6 +47,8 @@ const DRY_RUN = DRY_RUN_FOLDER;
 const PROBLEM_FOUND = 1;
 /** The crew's own scripts, beside `dist`: `sandbox.sh` and `verify/`. */
 const SCRIPTS = fileURLToPath(new URL("../../scripts/", import.meta.url));
+/** The crew's `voice/` folder, beside `dist`: `speak.py` and the `SHA256SUMS` of the Kokoro model files. */
+const VOICE = fileURLToPath(new URL("../../voice/", import.meta.url));
 /** The library's top-level package, whose public API must not change. */
 const API_PACKAGE = "arrow";
 
@@ -126,6 +129,7 @@ async function run(): Promise<number> {
       codeHost: github,
       gate: sonar,
       slack: () => slackProblem(webhooks),
+      voiceScripts: VOICE,
     });
     const outcome = await runPreflight(checks, mask);
     for (const warning of outcome.warnings) process.stderr.write(`Preflight warning: ${warning}\n`);
@@ -142,7 +146,7 @@ async function run(): Promise<number> {
     lock: stateFiles(STATE_FOLDER).lock,
     sonarProject: setting("NIGHTCREW_SONAR_PROJECT"),
     githubRepo: repo,
-    voice: voiceDeps(),
+    voice: voiceDeps(scratch),
     // A dry run sends nothing to Slack, so the team never reads one as a night.
     ...(dryRun ? {} : { slack: { webhooks } }),
   });
@@ -228,10 +232,20 @@ function reportLinks(): LinkSettings {
 
 const RUN_ID = /^[A-Za-z0-9._-]{1,100}$/u;
 
-/** The voice note's ffmpeg: NIGHTCREW_FFMPEG, or /usr/bin/ffmpeg, run with no shell. */
-function voiceDeps(): VoiceDeps {
+/**
+ * How the morning briefing is made: Kokoro from the voice venv and NIGHTCREW_VOICE_MODELS, in the sandbox, with a fresh
+ * folder in `scratch`; else flite through NIGHTCREW_FFMPEG, or /usr/bin/ffmpeg, run with no shell. Host paths that do
+ * not resolve leave only flite.
+ */
+function voiceDeps(scratch: string): VoiceDeps {
   const set = checkConfig(process.env).config["NIGHTCREW_FFMPEG"] ?? "";
-  return { run: runProgram, ffmpeg: set === "" ? DEFAULT_FFMPEG : set };
+  const flite = { run: runProgram, ffmpeg: set === "" ? DEFAULT_FFMPEG : set };
+  try {
+    return { ...flite, kokoro: kokoroSetupOf(hostPaths(process.env), { scripts: VOICE, sandbox: join(SCRIPTS, "sandbox.sh"), scratch }) };
+  } catch (error) {
+    if (!(error instanceof HostPathError)) throw error;
+    return flite;
+  }
 }
 
 /**
@@ -254,8 +268,10 @@ async function reportCommand(): Promise<number> {
   const file = writeMorningReport({ runsFolder: RUNS_FOLDER, runId, mask, links });
   const { comic } = reportFiles(readEvents(RUNS_FOLDER, runId), runId);
   print([`Written: runs/${file}`, `Written: runs/${comic}`, `Written: runs/${dashboardOf(file)}`]);
-  await makeVoiceNote({ runsFolder: RUNS_FOLDER, runId, mask, links }, voiceDeps(), (outcome) =>
-    print([outcome.result === "written" ? `Written: runs/${outcome.wav} and runs/${outcome.transcript}` : `Voice note skipped: ${outcome.reason}.`]),
+  await makeVoiceNote({ runsFolder: RUNS_FOLDER, runId, mask, links }, voiceDeps(join(STATE_FOLDER, "scratch")), (outcome) =>
+    print([
+      outcome.result === "written" ? `Written: runs/${outcome.wav} and runs/${outcome.transcript} (${outcome.engine})` : `Morning briefing skipped: ${outcome.reason}.`,
+    ]),
   );
   return 0;
 }

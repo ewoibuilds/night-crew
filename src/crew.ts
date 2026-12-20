@@ -334,14 +334,20 @@ async function finish(
   const links = linkSettingsOf(services);
   const warn = (note: string): void => journal.write({ agent: "reporter", event: "report.warning", result: note });
   const reportFile = await report({ runsFolder: folders.runs, runId, mask, links, warn });
-  // Best effort and never critical: a skipped voice note is one log line, and the stop goes on.
+  // Best effort and never critical: the briefing is one log line naming its engine or why it was skipped, and the stop
+  // goes on. Slack only names its file.
   const spoken =
     voice === undefined
       ? undefined
       : await makeVoiceNote({ runsFolder: folders.runs, runId, mask, links }, voice, (outcome) =>
           journal.write(
             outcome.result === "written"
-              ? { agent: "reporter", event: "report.voice", result: "written", data: { file: outcome.wav } }
+              ? {
+                  agent: "reporter",
+                  event: "report.voice",
+                  result: "written",
+                  data: { file: outcome.wav, engine: outcome.engine, ...(outcome.kokoro === undefined ? {} : { kokoro: outcome.kokoro }) },
+                }
               : { agent: "reporter", event: "report.voice", result: "skipped", data: { reason: outcome.reason } },
           ),
         );

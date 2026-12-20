@@ -1,8 +1,9 @@
 /**
- * A short voice note of the night, read by the agents with ffmpeg's `flite` filter. Best effort only: when ffmpeg or the
- * filter is missing, or a call fails or runs out of time, the note is skipped with its reason, the report stands, and
- * the stop goes on. ffmpeg is run by its absolute path, with an argument array and never a shell, through `nice`, with
- * a time limit per call, an environment of PATH and LANG only, and its output discarded.
+ * The morning briefing: the crew's agents handing over the night shift, each in its own voice. Kokoro reads it offline
+ * when the voice venv, its model files and `voice/speak.py` are there (see kokoro.ts); otherwise ffmpeg's `flite`
+ * filter reads it; when both fail, it is skipped. Best effort only: a skipped briefing is one reason in the log, the
+ * report stands, and the stop goes on. Every program is run by its absolute path, with an argument array and never a
+ * shell, through `nice`, with a time limit, a bare environment, and its output discarded.
  */
 import { spawn } from "node:child_process";
 import { chmodSync, renameSync, rmSync } from "node:fs";
@@ -14,13 +15,17 @@ import type { Mask } from "../runlog/mask.js";
 import { FILE_MODE, writeFileAtomic } from "../util/atomic-file.js";
 import { safePath } from "../util/safe-path.js";
 import { CREW_NAME } from "./crew-name.js";
+import { KOKORO_TIMEOUT_MS, kokoroProblem, NICE, speakWithKokoro, type KokoroSetup } from "./kokoro.js";
 import { reportFacts, reportFiles, writeNightPage, type ReportFacts } from "./morning-report.js";
-import { closingLine } from "./night-charts.js";
+import { closingLine, type ClosingFacts } from "./night-charts.js";
+import { NOTHING_NEEDS_YOU, type CrewTally } from "./night-story.js";
+import { plural } from "./plain.js";
 import { ruleWords } from "./rule-words.js";
+
+export { NICE } from "./kokoro.js";
 
 /** The ffmpeg the crew runs when NIGHTCREW_FFMPEG is not set. It is never looked up through PATH. */
 export const DEFAULT_FFMPEG = "/usr/bin/ffmpeg";
-export const NICE = "/usr/bin/nice";
 export const CALL_TIMEOUT_MS = 60_000;
 export const MAX_SCRIPT_CHARS = 900;
 export const MIN_LINES = 5;
@@ -33,8 +38,29 @@ export const MAX_HEADLINE_CHARS = 160;
 export const VOICES = ["kal", "slt", "rms", "awb"] as const;
 export const SAMPLE_RATE = "16000";
 
+/**
+ * Each agent's Kokoro voice, by the name it speaks under, fixed so the team always sounds the same. The Fixer speaks as
+ * Tirion; the Reviewer, also Tirion, speaks as the Reviewer. `voice/speak.py` allows these voices only.
+ */
+export const AGENT_VOICES = {
+  Reporter: "af_heart",
+  Scout: "am_michael",
+  Planner: "am_eric",
+  Tirion: "bm_george",
+  Reviewer: "bf_emma",
+  Verifier: "am_adam",
+  Breaker: "am_puck",
+  Supervisor: "af_bella",
+  Watchdog: "bm_lewis",
+  Sentinel: "bf_isabella",
+} as const;
+export type Agent = keyof typeof AGENT_VOICES;
+/** The silence between two lines, and the pace of every voice. */
+export const PAUSE_MS = 350;
+export const SPEED = 1;
+
 export interface VoiceLine {
-  readonly agent: string;
+  readonly agent: Agent;
   readonly voice: (typeof VOICES)[number];
   /** Letters, digits, spaces and `. , : ' -` only. */
   readonly text: string;
@@ -66,10 +92,20 @@ export interface VoiceDeps {
   readonly ffmpeg?: string;
   /** Says why a program cannot be run, or undefined. By default an absolute path to an executable file. */
   readonly problemWith?: (path: string) => string | undefined;
+  /** The time limit of one ffmpeg call. */
   readonly timeoutMs?: number;
+  /** Where the Kokoro engine's parts are. Without it, flite reads the briefing. */
+  readonly kokoro?: KokoroSetup;
+  /** The time limit of the one Kokoro call: 5 minutes by default. */
+  readonly kokoroTimeoutMs?: number;
 }
 
-export type VoiceResult = { readonly result: "written"; readonly wav: string; readonly transcript: string } | { readonly result: "skipped"; readonly reason: string };
+export type VoiceEngine = "kokoro" | "flite";
+
+/** `kokoro` says why Kokoro did not read a briefing that flite read, when Kokoro was set up. */
+export type VoiceResult =
+  | { readonly result: "written"; readonly wav: string; readonly transcript: string; readonly engine: VoiceEngine; readonly kokoro?: string }
+  | { readonly result: "skipped"; readonly reason: string };
 
 /** Rule ids, such as python:S1481, read as their plain words. */
 const RULE_ID = /\b[a-z][a-z0-9]*:S\d+\b/gu;
@@ -215,32 +251,65 @@ export function spokenHeadline(headline: string): string {
   return `${trimTrailingMarks(space > 40 ? cut.slice(0, space) : cut)}.`;
 }
 
-/** "Fixer (Tirion): 3 attempts" as its speaker and words. */
-const SIGN_OFF = /^([A-Za-z]+)(?: \([^)]*\))?: (.+)$/u;
-const SPEAKERS: Readonly<Record<string, string>> = { Fixer: "Tirion" };
+/** The Supervisor's sign-off when nothing needs a person: the calm closing line, said for the ear. */
+export const CALM_SIGN_OFF = "Nothing needs you this morning. Go get a coffee.";
+
+/**
+ * The Supervisor's sign-off, from the closing line and so from the same flags as the headline: the calm words only when
+ * nothing needs a person, otherwise the closing line itself, which counts the things to check and names the first.
+ */
+export function spokenClosing(facts: ClosingFacts): string {
+  const closing = closingLine(facts);
+  return closing === NOTHING_NEEDS_YOU ? CALM_SIGN_OFF : closing;
+}
+
+const times = (count: number): string => (count === 1 ? "once" : `${count} times`);
+
+/**
+ * Each role's handover in its own words, written to be heard: first person, short sentences, numbers as figures. The
+ * figures are the ones the written sign-offs show (`NightStory.crewTally`), in the same order.
+ */
+export function handoverLines({ scout, fixer, reviewer, breaker, verifier, supervisor, watchdog }: CrewTally): [Agent, string][] {
+  const lines: [Agent, string][] = [];
+  if (scout !== undefined) {
+    const picked = scout.picked === undefined ? undefined : `${scout.picked === 0 ? "none" : scout.picked} worth doing`;
+    if (scout.open === undefined) lines.push(["Scout", `Scout here. I read the open issues, but their count was not recorded.${picked === undefined ? "" : ` I picked ${picked}.`}`]);
+    else lines.push(["Scout", `Scout here. I read ${plural(scout.open, "open issue")}${picked === undefined ? "" : ` and picked ${picked}`}.`]);
+  }
+  if (fixer !== undefined) lines.push(["Tirion", `Tirion. ${plural(fixer.attempts, "attempt")}, ${fixer.passed === 0 ? "none" : fixer.passed} passed every check.`]);
+  if (reviewer !== undefined) {
+    const { reviewed, refused } = reviewer;
+    const verdict = refused === 0 ? "turned none down." : `turned ${refused} down. I stand by ${refused === 1 ? "that" : refused === 2 ? "both" : `all ${refused}`}.`;
+    lines.push(["Reviewer", `Reviewer. I looked at ${plural(reviewed, "candidate")} and ${verdict}`]);
+  }
+  if (breaker !== undefined && breaker.ran > 0) lines.push(["Breaker", `Breaker. I ran the same inputs through the old and the new code for ${plural(breaker.ran, "candidate")}.`]);
+  else if (breaker !== undefined) lines.push(["Breaker", `Breaker. No behaviour check ran for ${plural(breaker.steps, "candidate")}, so I claim none.`]);
+  if (verifier !== undefined) lines.push(["Verifier", `Verifier. I read the SonarQube gate on ${plural(verifier.commits, "exact commit")}.`]);
+  if (supervisor !== undefined) lines.push(["Supervisor", `Supervisor. I merged ${plural(supervisor.merged, "pull request")}${supervisor.held > 0 ? ` and held ${supervisor.held} for you` : ""}.`]);
+  if (watchdog !== undefined && watchdog.down > 0) lines.push(["Watchdog", `Watchdog. I found the crew down ${times(watchdog.down)} and wrote it in the log.`]);
+  else if (watchdog !== undefined) lines.push(["Watchdog", "Watchdog. Nothing to report, which is the point."]);
+  return lines;
+}
 
 const total = (lines: readonly { readonly text: string }[]): number => lines.map(({ text }) => text).join("\n").length;
 
+type DraftLine = { agent: Agent; text: string; full?: string };
+
 /**
- * 5 to 8 short lines, each read by one agent: a greeting, the headline, the sign-offs and the closing line (the same
- * flags as the headline), at most 900 characters in all. Sign-offs are dropped from the end until it fits. Values are
- * masked before they are reduced. A long headline is read as its first clause and kept whole in the transcript.
+ * 5 to 8 short lines, each read by one agent: the Reporter's greeting and the headline, each role's handover and the
+ * Supervisor's sign-off (the same flags as the headline), at most 900 characters in all. Handovers are dropped from the
+ * end until it fits. Values are masked before they are reduced. A long headline is read as its first clause and kept
+ * whole in the transcript.
  */
 export function voiceScript(facts: ReportFacts, mask: (text: string) => string = (text) => text): VoiceLine[] {
-  const line = (agent: string, text: string): { agent: string; text: string; full?: string } => ({ agent, text: capital(speakable(mask(text))) });
+  const line = (agent: Agent, text: string): DraftLine => ({ agent, text: capital(speakable(mask(text))) });
   const headline = mask(facts.headline).replace(/\s+/gu, " ").trim();
   const spoken = capital(spokenHeadline(headline));
-  const headlineLine = spoken === capital(speakable(headline)) ? line("Reporter", facts.headline) : { agent: "Reporter", text: spoken, full: capital(headline) };
-  const needs = closingLine(facts);
-  const signOffs = facts.signOffs.flatMap((text) => {
-    const found = SIGN_OFF.exec(text);
-    if (found === null) return [];
-    const [, role = "", words = ""] = found;
-    return [line(SPEAKERS[role] ?? role, words)];
-  });
-  const fillers = [line("Reporter", "The full report is on the night page."), line("Watchdog", "That is all from the night. Sleep well.")];
-  const build = (kept: number): { agent: string; text: string; full?: string }[] => {
-    const lines = [line("Reporter", `Good morning. This is the ${CREW_NAME}.`), headlineLine, ...signOffs.slice(0, kept), line("Supervisor", needs)];
+  const headlineLine: DraftLine = spoken === capital(speakable(headline)) ? line("Reporter", facts.headline) : { agent: "Reporter", text: spoken, full: capital(headline) };
+  const signOffs = handoverLines(facts.crew).map(([agent, text]) => line(agent, text));
+  const fillers = [line("Reporter", "The full report is on the night page."), line("Watchdog", "That is the handover from the night shift.")];
+  const build = (kept: number): DraftLine[] => {
+    const lines = [line("Reporter", `Good morning. This is the ${CREW_NAME} with your handover.`), headlineLine, ...signOffs.slice(0, kept), line("Supervisor", spokenClosing(facts))];
     return [...lines, ...fillers.slice(0, Math.max(0, MIN_LINES - lines.length))].filter(({ text }) => text !== "");
   };
   let kept = Math.min(signOffs.length, MAX_LINES - 3);
@@ -249,7 +318,7 @@ export function voiceScript(facts: ReportFacts, mask: (text: string) => string =
     kept -= 1;
     lines = build(kept);
   }
-  const voices = new Map<string, (typeof VOICES)[number]>();
+  const voices = new Map<Agent, (typeof VOICES)[number]>();
   return lines.map(({ agent, text, full }) => {
     const voice = voices.get(agent) ?? VOICES[voices.size % VOICES.length] ?? "kal";
     voices.set(agent, voice);
@@ -257,8 +326,26 @@ export function voiceScript(facts: ReportFacts, mask: (text: string) => string =
   });
 }
 
-/** The transcript as it is written and shown: one `Agent: words` line each, a line cut short for speech in full. */
-export const transcriptOf = (script: readonly VoiceLine[]): string => `${script.map(({ agent, text, full }) => `${agent}: ${full ?? text}`).join("\n")}\n`;
+/** The engine's name as the transcript's last line gives it, and the night page shows it as small print. */
+const ENGINE_NAMES: Readonly<Record<VoiceEngine, string>> = { kokoro: "Kokoro", flite: "flite" };
+
+/**
+ * The transcript as it is written and shown: one `Agent: words` line each, a line cut short for speech in full. Once the
+ * briefing is made, a last line names its engine ("Voices made offline by Kokoro.").
+ */
+export const transcriptOf = (script: readonly VoiceLine[], engine?: VoiceEngine): string =>
+  `${[...script.map(({ agent, text, full }) => `${agent}: ${full ?? text}`), ...(engine === undefined ? [] : [`Voices made offline by ${ENGINE_NAMES[engine]}.`])].join("\n")}\n`;
+
+/** What `voice/speak.py` reads: each line with its agent's fixed Kokoro voice, in order, and the pause between lines. */
+export interface KokoroRequest {
+  readonly lines: readonly { readonly voice: (typeof AGENT_VOICES)[Agent]; readonly speed: number; readonly text: string }[];
+  readonly pause_ms: number;
+}
+
+export const kokoroRequest = (script: readonly VoiceLine[]): KokoroRequest => ({
+  lines: script.map(({ agent, text }) => ({ voice: AGENT_VOICES[agent], speed: SPEED, text })),
+  pause_ms: PAUSE_MS,
+});
 
 const QUIET = ["-hide_banner", "-nostdin", "-loglevel", "error", "-y"] as const;
 const MONO_16K = ["-ar", SAMPLE_RATE, "-ac", "1"] as const;
@@ -286,45 +373,66 @@ const why = (outcome: RunOutcome, what: string): string =>
       : `${what} failed with exit code ${outcome.code ?? "unknown"}`;
 
 /**
- * Writes `<base>-voice.txt` and `<base>.wav` in `folder`: one ffmpeg call per line from its own text file, then one
- * call that joins them. The line files and the partial files are removed afterwards, whatever happened. Never throws.
+ * The flite engine: one ffmpeg call per line from its own text file, then one call that joins them into `partial`.
+ * Returns undefined when `partial` was written, else why not. The files it makes are added to `made`.
  */
-export async function writeVoiceNote(folder: string, script: readonly VoiceLine[], deps: VoiceDeps & { readonly base: string }): Promise<VoiceResult> {
-  const { run, base } = deps;
+async function speakWithFlite(folder: string, script: readonly VoiceLine[], deps: VoiceDeps & { readonly base: string; readonly partial: string; readonly made: string[] }): Promise<string | undefined> {
+  const { run, base, partial, made } = deps;
   const ffmpeg = deps.ffmpeg ?? DEFAULT_FFMPEG;
   const problemWith = deps.problemWith ?? executableProblem;
   const timeoutMs = deps.timeoutMs ?? CALL_TIMEOUT_MS;
+  if (problemWith(ffmpeg) !== undefined) return "ffmpeg is missing";
+  if (problemWith(NICE) !== undefined) return "nice is missing";
+  const env = { PATH: process.env["PATH"] ?? "/usr/bin:/bin", LANG: process.env["LANG"] ?? "C.UTF-8" };
+  const call = (args: readonly string[]): Promise<RunOutcome> => run(NICE, ["-n", "19", ffmpeg, ...args], { cwd: folder, env, timeoutMs });
+  const probe = await call(probeArgs());
+  if (!probe.ok) return probe.timedOut || probe.startError !== undefined ? why(probe, "the ffmpeg check") : "ffmpeg has no flite filter";
+  const parts: string[] = [];
+  for (const [index, line] of script.entries()) {
+    const text = `${base}-line-${index + 1}.txt`;
+    const part = `${base}-part-${index + 1}.wav`;
+    made.push(text, part);
+    writeFileAtomic(safePath(folder, text), `${line.text}\n`);
+    const outcome = await call(lineArgs(text, line.voice, part));
+    if (!outcome.ok) return why(outcome, `the ffmpeg call for line ${index + 1}`);
+    parts.push(part);
+  }
+  const joined = await call(concatArgs(parts, partial));
+  return joined.ok ? undefined : why(joined, "the ffmpeg call that joins the lines");
+}
+
+/**
+ * Writes `<base>-voice.txt` and `<base>.wav` in `folder`. Kokoro reads the briefing when it is set up and its model
+ * files match; when it cannot or fails, flite reads it, once; when that fails too, it is skipped. The transcript's last
+ * line names the engine. The line files and the partial files are removed afterwards, whatever happened. Never throws.
+ */
+export async function writeVoiceNote(folder: string, script: readonly VoiceLine[], deps: VoiceDeps & { readonly base: string }): Promise<VoiceResult> {
+  const { run, base, kokoro } = deps;
   if (!FILE_BASE.test(base)) return { result: "skipped", reason: "the report's file name is not a plain one" };
   if (script.length === 0) return { result: "skipped", reason: "there is nothing to read" };
   const transcript = `${base}-voice.txt`;
   const wav = `${base}.wav`;
-  const made: string[] = [];
-  try {
-    writeFileAtomic(safePath(folder, transcript), transcriptOf(script));
-    if (problemWith(ffmpeg) !== undefined) return { result: "skipped", reason: "ffmpeg is missing" };
-    if (problemWith(NICE) !== undefined) return { result: "skipped", reason: "nice is missing" };
-    const env = { PATH: process.env["PATH"] ?? "/usr/bin:/bin", LANG: process.env["LANG"] ?? "C.UTF-8" };
-    const call = (args: readonly string[]): Promise<RunOutcome> => run(NICE, ["-n", "19", ffmpeg, ...args], { cwd: folder, env, timeoutMs });
-    const probe = await call(probeArgs());
-    if (!probe.ok) return { result: "skipped", reason: probe.timedOut || probe.startError !== undefined ? why(probe, "the ffmpeg check") : "ffmpeg has no flite filter" };
-    const parts: string[] = [];
-    for (const [index, line] of script.entries()) {
-      const text = `${base}-line-${index + 1}.txt`;
-      const part = `${base}-part-${index + 1}.wav`;
-      made.push(text, part);
-      writeFileAtomic(safePath(folder, text), `${line.text}\n`);
-      const outcome = await call(lineArgs(text, line.voice, part));
-      if (!outcome.ok) return { result: "skipped", reason: why(outcome, `the ffmpeg call for line ${index + 1}`) };
-      parts.push(part);
-    }
-    const partial = `${base}-voice-partial.wav`;
-    made.push(partial);
-    const joined = await call(concatArgs(parts, partial));
-    if (!joined.ok) return { result: "skipped", reason: why(joined, "the ffmpeg call that joins the lines") };
-    // ffmpeg creates its file with the umask's mode; the note gets the mode of every other report file.
+  const partial = `${base}-voice-partial.wav`;
+  const made: string[] = [partial];
+  const finish = (engine: VoiceEngine, kokoroWhy?: string): VoiceResult => {
+    // The engines create their file with the umask's mode; the note gets the mode of every other report file.
     chmodSync(safePath(folder, partial), FILE_MODE);
     renameSync(safePath(folder, partial), safePath(folder, wav));
-    return { result: "written", wav, transcript };
+    writeFileAtomic(safePath(folder, transcript), transcriptOf(script, engine));
+    return { result: "written", wav, transcript, engine, ...(kokoroWhy === undefined ? {} : { kokoro: kokoroWhy }) };
+  };
+  try {
+    writeFileAtomic(safePath(folder, transcript), transcriptOf(script));
+    let kokoroWhy: string | undefined;
+    if (kokoro !== undefined) {
+      kokoroWhy =
+        kokoroProblem(kokoro, deps.problemWith ?? executableProblem) ??
+        (await speakWithKokoro(kokoro, kokoroRequest(script), safePath(folder, partial), { run, timeoutMs: deps.kokoroTimeoutMs ?? KOKORO_TIMEOUT_MS }));
+      if (kokoroWhy === undefined) return finish("kokoro");
+    }
+    const fliteWhy = await speakWithFlite(folder, script, { ...deps, partial, made });
+    if (fliteWhy === undefined) return finish("flite", kokoroWhy);
+    return { result: "skipped", reason: kokoroWhy === undefined ? fliteWhy : `Kokoro: ${kokoroWhy}; flite: ${fliteWhy}` };
   } catch (error) {
     return { result: "skipped", reason: `the voice note failed: ${(error instanceof Error ? error.message : String(error)).split("\n", 1)[0] ?? ""}` };
   } finally {
@@ -382,7 +490,8 @@ export async function makeVoiceNote(target: VoiceTarget, deps: VoiceDeps, note: 
     const written = await writeVoiceNote(folder, voiceScript(facts, mask), { ...deps, base });
     if (written.result === "written") {
       writeNightPage(target, events, facts);
-      outcome = { result: "written", wav: names.wav, transcript: names.transcript };
+      const { engine, kokoro } = written;
+      outcome = { result: "written", wav: names.wav, transcript: names.transcript, engine, ...(kokoro === undefined ? {} : { kokoro: mask(kokoro) }) };
     } else outcome = { result: "skipped", reason: mask(written.reason) };
   } catch (error) {
     outcome = { result: "skipped", reason: `the voice note failed: ${target.mask((error instanceof Error ? error.message : String(error)).split("\n", 1)[0] ?? "")}` };

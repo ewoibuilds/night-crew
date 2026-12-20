@@ -35,6 +35,8 @@ export interface VoiceOnPage {
   readonly lines: readonly string[];
   /** The note's length, from its WAV header, when the header can be read. */
   readonly seconds?: number;
+  /** The transcript's small print naming the engine, such as "voices made offline by Kokoro". */
+  readonly credit?: string;
 }
 
 /** A chart's drawing width in SVG units. At its 720 px minimum, a 16-unit label is 12 px. */
