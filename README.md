@@ -17,6 +17,40 @@ Omega agents hand every code change to Tirion, and nothing merges until SonarQub
 SonarQube issues, plan the jobs, run the checks and decide; Tirion writes each fix and reviews it; the SonarQube
 quality gate on the exact commit decides whether it may merge.
 
+```mermaid
+flowchart TD
+  sonar[("SonarQube Cloud<br/>open issues")]
+  scout["Scout<br/>(Omega agent)"]
+  planner["Planner<br/>(Omega agent)"]
+  fixer["Fixer<br/>(Tirion, headless, own worktree)"]
+  verify["Verifier: guards and tests in a sandbox<br/>(Omega agent)"]
+  push["Push the candidate<br/>(Omega agent: Supervisor)"]
+  analyse["Fork workflow analyses the exact commit<br/>(SonarQube Cloud)"]
+  gate["Verifier reads the gate<br/>(Omega agent)"]
+  reviewer["Reviewer<br/>(Tirion, read-only, veto)"]
+  merge["Supervisor merges only that commit<br/>(Omega agent)"]
+  reporter["Reporter: Morning Report<br/>(Omega agent)"]
+  sentinel["Sentinel<br/>(Omega agent)"]
+  watchdog["Watchdog<br/>(separate process)"]
+
+  sonar --> scout --> planner --> fixer --> verify --> push --> analyse --> gate --> reviewer --> merge --> reporter
+  verify -. "a check fails: candidate 2 with the findings" .-> fixer
+  gate -. "the gate fails" .-> fixer
+  reviewer -. "veto" .-> fixer
+  sentinel -. "watches" .-> merge
+  watchdog -. "watches" .-> merge
+
+  classDef omega fill:#e8f0fe,stroke:#3b6fd8,color:#000
+  classDef tirion fill:#fdeee0,stroke:#d9822b,color:#000
+  classDef sonarqube fill:#e6f4ea,stroke:#2e8b57,color:#000
+  class scout,planner,verify,push,gate,merge,reporter,sentinel,watchdog omega
+  class fixer,reviewer tirion
+  class sonar,analyse sonarqube
+```
+
+The Omega agents decide by fixed rules, so every decision can be checked against the log; Tirion is the only step that
+writes or reviews code.
+
 - [Target fork and the crew's merged pull requests](https://github.com/ewoibuilds/arrow/pulls?q=is%3Apr+is%3Amerged+author%3Aewoibuilds-nightcrew)
 - [SonarQube Cloud, the crew](https://sonarcloud.io/summary/overall?id=ewoibuilds_night-crew)
 - [SonarQube Cloud, the fork](https://sonarcloud.io/summary/overall?id=ewoibuilds_arrow)
@@ -168,8 +202,10 @@ punctuation. ffmpeg (`/usr/bin/ffmpeg`, or `NIGHTCREW_FFMPEG`) is run without a 
 missing, or a call fails, the log gets one `report.voice` line with the result `skipped` and the reason, and the report
 and the stop go on. The night page plays the note and links to it; the Slack report names it.
 
-The report opens with one plain sentence about the night: what was fixed and merged, how many jobs were parked and
-whether anything needs you. When Decide this morning holds a serious flag, the sentence never says nothing needs you: it
+The report opens with one plain sentence about the night: how many fixes merged, how many jobs were parked and
+whether anything needs you. It says "fixed <n> SonarQube issues" only when SonarQube's after count was read and shows at
+least <n> fewer open issues than the before count; otherwise it says "merged <n> fixes; SonarQube shows <k> fewer open
+issues", or that the after count was not read. When Decide this morning holds a serious flag, the sentence never says nothing needs you: it
 names the flag as one thing to check, or counts them. A night with nothing merged says so first and gives the main reason; a night with a
 critical item leads with it; a night cut short leads with why it stopped. Then, in this order:
 
@@ -180,7 +216,7 @@ critical item leads with it; a night cut short leads with why it stopped. Then, 
   6."), log repairs and limits that ended work early. When nothing went wrong it says so, with the closest call.
 - **Done**: each merged fix with the rule in plain words and links to the pull request, the commit and the SonarQube
   issue.
-- **What went well**, **Sign-offs** (one fixed line per role from what the log records), **Night health**,
+- **What went well**, **Sign-offs** (one fixed line per role from the steps that ran; a skipped step is never counted as work), **Night health**,
   **Tokens and value**, **SonarQube before and after** and **Follow-ups** (fixed rules, for example an issue parked
   twice, or a long model outage).
 
@@ -242,8 +278,10 @@ The Morning Report shows the number of rounds, the time spent working, waiting f
 GitHub to answer the scout or plan, idle and down, and which
 limits were used up. Its section "Tokens and value" gives the tokens of the Fixer and the Reviewer, the tokens per job
 outcome and per merged fix, SonarQube issues removed per 100,000 tokens, and a verdict. The night is "Worth it" when at
-least one fix merged and at most `maxWastedShare` of the tokens went to jobs that did not merge. A run that reports no
-token count is named, and its tokens are never guessed. Next to the tokens, each line gives Tirion's own cost estimate as
+least one fix merged, at most `maxWastedShare` of the tokens went to jobs that did not merge, and every run reported a
+token count. When some runs did not, the share says it rests on the runs with a token count ("2 of 3 runs"), and the
+verdict reads "Looks worth it from 2 of 3 runs with a token count". A run that reports no token count is named, and its
+tokens are never guessed. Next to the tokens, each line gives Tirion's own cost estimate as
 "estimated $0.15 at API prices", or "estimated $0.10 at API prices for 2 of 3 runs" when only some runs reported one.
 A subscription can cover those runs, so the estimate is not money spent.
 
@@ -475,6 +513,8 @@ outage with its one critical message and waits for the model as it does mid-nigh
 start, and a failed start sends one critical message with its problems (once per set of problems, so a restart with
 the same problems sends nothing new).
 A kill switch present at the start is not a preflight problem: the crew stops as `operator_stop`, as at any other time.
+`preflight.vortex` records whether Tirion's optional SonarQube add-on was ready; the crew does not use it ("off"), and
+reads the quality gate itself.
 
 **Tirion.** The Fixer is one headless Tirion session in the attempt worktree, with the brief on stdin. Its brief lets
 it read files and run read-only commands inside the worktree and edit only the file of the issue; it runs no git,
@@ -697,7 +737,8 @@ The target is the fork of the Python library that the crew works on. Set it up l
 
 ## AI tools used
 
-- **Tirion** (Sonar): wrote the project code, and is the Fixer and the Reviewer the crew calls at night.
+- **Tirion** (Sonar): wrote the project code ([sessions, branches and models](docs/built-with-tirion.md)), and is the
+  Fixer and the Reviewer the crew calls at night.
 - **Claude models through Tirion**: the Fixer runs Claude Opus 5.5 and the Reviewer Claude Sonnet 5.5, through
   Tirion's Claude plan provider.
 - **Claude Code** (Anthropic): code review, test-suite runs and pull request handling. It wrote none of the project
