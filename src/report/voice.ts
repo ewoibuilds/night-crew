@@ -17,6 +17,7 @@ import { safePath } from "../util/safe-path.js";
 import { CREW_NAME } from "./crew-name.js";
 import { KOKORO_TIMEOUT_MS, kokoroProblem, NICE, speakWithKokoro, type KokoroSetup } from "./kokoro.js";
 import { reportFacts, reportFiles, writeNightPage, type ReportFacts } from "./morning-report.js";
+import { operatorNoteOption } from "./operator-notes.js";
 import { closingLine, type ClosingFacts } from "./night-charts.js";
 import { NOTHING_NEEDS_YOU, type CrewTally } from "./night-story.js";
 import { plural } from "./plain.js";
@@ -495,7 +496,7 @@ export async function makeVoiceNote(target: VoiceTarget, deps: VoiceDeps, note: 
     const { runsFolder, runId, mask, timeZone, links } = target;
     const events = readEvents(runsFolder, runId);
     const names = reportFiles(events, runId);
-    const facts = reportFacts(events, timeZone, { runId, ...(links === undefined ? {} : { links }) });
+    const facts = reportFacts(events, timeZone, { runId, ...(links === undefined ? {} : { links }), ...operatorNoteOption(runsFolder, events) });
     const folder = safePath(runsFolder, dirname(names.wav));
     const base = basename(names.wav, ".wav");
     const written = await writeVoiceNote(folder, voiceScript(facts, mask), { ...deps, base });

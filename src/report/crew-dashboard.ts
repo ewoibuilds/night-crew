@@ -12,6 +12,7 @@ import { CREW_NAME } from "./crew-name.js";
 import { chip, escapeHtml, hero, numbersTable, pageShell, sectionNav, shortId, tableCard, type HeroFigure, type NavItem } from "./html.js";
 import { localDate, localDay, localDayKey, localStart, localTime, zoneLabel } from "./local-time.js";
 import { reportFacts, reportFiles, type ReportFacts } from "./morning-report.js";
+import { operatorNoteOption } from "./operator-notes.js";
 import { scoreSuggestions, type RuleScore } from "./night-charts.js";
 import { NightPanels } from "./night-panels.js";
 import { NOT_RECORDED } from "./night-story.js";
@@ -119,7 +120,7 @@ function runsIn(runsFolder: string, folder: string, timeZone: string | undefined
       verified,
       ...(first === undefined ? {} : { first }),
       ...(last === undefined ? {} : { last }),
-      ...(verified ? { facts: reportFacts(lines, timeZone, { runId, links }) } : {}),
+      ...(verified ? { facts: reportFacts(lines, timeZone, { runId, links, ...operatorNoteOption(root, lines) }) } : {}),
       ...(html === undefined ? {} : { html }),
       ...(markdown === undefined ? {} : { markdown }),
     };

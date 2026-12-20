@@ -5,6 +5,7 @@ import { localDate, localTime } from "./local-time.js";
 import type { ReportFacts } from "./morning-report.js";
 import { NOT_RECORDED, type TimelinePoint } from "./night-story.js";
 import { NightPanels } from "./night-panels.js";
+import { NOTES_HEADING } from "./operator-notes.js";
 import { hours, LABEL, money, n, placeLabels, TONE_CHIP, W, windowAndWorking, type DashboardOptions } from "./page-parts.js";
 
 export { DASHBOARD_CSP, escapeHtml } from "./html.js";
@@ -191,6 +192,12 @@ class Page extends NightPanels {
     }
   }
 
+  /** A person's note on the night, already filtered: one paragraph, escaped like every other value. */
+  private teamNotes(): string[] {
+    const { notes } = this.facts;
+    return notes === undefined ? [] : [this.section(NOTES_HEADING, `<div class="card"><p>${this.v(notes)}</p></div>`)];
+  }
+
   private wrong(): string {
     const { wentWrong, closestCall, critical } = this.facts;
     if (wentWrong.empty) return this.section("What went wrong", `${this.list(wentWrong)}${closestCall === undefined ? "" : `<p>${this.v(closestCall)}</p>`}`, chip("good", "nothing"));
@@ -250,7 +257,7 @@ class Page extends NightPanels {
     const hash = this.options.lastHash === undefined ? NOT_RECORDED : this.v(this.options.lastHash);
     const parts: Readonly<Record<string, readonly string[]>> = {
       // One attention panel: every Needs-you line is folded into Decide this morning, once.
-      summary: [this.decide("Decide this morning", this.facts.needsYou), this.tiles()],
+      summary: [this.decide("Decide this morning", this.facts.needsYou), ...this.teamNotes(), this.tiles()],
       story: [this.story(), this.voice()],
       timeline: [this.timeline(), ...(alsoHappened.length === 0 ? [] : [this.section("Also happened", this.plainList(alsoHappened))])],
       agents: [this.lanes(), this.handoffPairs(), this.section("Sign-offs", this.signOffs()), this.section("Night health", this.plainList(this.sectionLines("health")))],
