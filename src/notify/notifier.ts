@@ -258,7 +258,8 @@ export class Notifier {
     const where = `${String(line.data?.["rule"] ?? "")} in ${String(line.data?.["file"] ?? "")}`;
     // The same rule the Morning Report reads. A critical park leads with its reason, one of the crew's own; otherwise
     // only BLOCKER or CRITICAL get here, so the severity may stand in the lead.
-    const found = criticalJob(state, line.data?.["park"], severity);
+    // A skip by the team's own table is a decision already made: no alert, whatever the severity.
+    const found = criticalJob(state, line.data?.["park"], severity, line.data?.["mode"]);
     if (found === undefined) return undefined;
     const about = `${severity} ${where}`;
     if (found.kind === "over_limits") {

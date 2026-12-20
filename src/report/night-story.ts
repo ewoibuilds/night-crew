@@ -468,7 +468,7 @@ export class NightStory {
   criticalJobs(): { readonly line: LogLine; readonly found: CriticalJob }[] {
     return [...this.lastStates().values()].flatMap((line) => {
       const state = this.stateOf(line);
-      const found = criticalJob(state, line.data?.["park"], this.severityOf(line.job_id));
+      const found = criticalJob(state, line.data?.["park"], this.severityOf(line.job_id), line.data?.["mode"]);
       if (found !== undefined) return [{ line, found }];
       if (line.critical === true && NOT_FINISHED.has(state)) return [{ line, found: { kind: "stopped" as const, severity: "", why: state.toLowerCase(), lead: "A job was stopped" } }];
       return [];
