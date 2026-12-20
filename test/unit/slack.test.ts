@@ -219,7 +219,7 @@ test("a new run says once, first, whether merges are held, with the autonomy tab
   assert.equal(starts.length, 1);
   assert.equal(reports[0], starts[0], "the first message of the night");
   const start = starts[0] ?? { route: "", body: { text: "", blocks: [] } };
-  assert.equal(start.body.text, `${PALETTE.info.emoji} Night Crew started: merges held`);
+  assert.equal(start.body.text, `${PALETTE.info.emoji} Ewoibuilds Night Crew started: merges held`);
   assert.equal(start.body.attachments?.[0]?.color, PALETTE.info.color);
   const shown = JSON.stringify(start.body);
   assert.ok(shown.includes("merges held (state/HOLD_MERGES present)"), shown);
@@ -329,7 +329,7 @@ test("a night that ends on a refused credential sends one crew_stop critical mes
   assert.equal(await night.run({ slack: { webhooks: slack.webhooks(), allowPlainHttp: true, pollMs: 5 } }), "fatal");
   const critical = slack.received().filter(({ route }) => route === "critical");
   assert.equal(critical.length, 1);
-  assert.match(critical[0]?.body.text ?? "", /^<!here> :rotating_light: Night Crew stopped: fatal: .*refused NIGHTCREW_GITHUB_TOKEN/u);
+  assert.match(critical[0]?.body.text ?? "", /^<!here> :rotating_light: Ewoibuilds Night Crew stopped: fatal: .*refused NIGHTCREW_GITHUB_TOKEN/u);
   assert.match(sectionOf(critical[0] ?? { route: "", body: { text: "", blocks: [] } }), /^<!here> \*The crew stopped: fatal\.\*\n.*refused NIGHTCREW_GITHUB_TOKEN/u);
   night.withStore((store) => assert.equal(store.slack.backlog(), 0));
 });

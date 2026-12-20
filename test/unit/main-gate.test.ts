@@ -103,7 +103,7 @@ test("main's newest analysis red at night start: the night starts with merges he
 
   const starts = slack.received().filter(({ body }) => body.text.includes("Night Crew started"));
   assert.equal(starts.length, 1);
-  assert.match(starts[0]?.body.text ?? "", /Night Crew started: merges held$/u);
+  assert.match(starts[0]?.body.text ?? "", /^\S+ Ewoibuilds Night Crew started: merges held$/u);
   const shown = JSON.stringify(starts[0]?.body);
   assert.ok(shown.includes(`ERROR at ${sha}`), shown);
   assert.ok(shown.includes("the crew turned merges off"), shown);

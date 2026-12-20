@@ -187,7 +187,7 @@ test("the probe message: ok when all pass, critical for a credential, a warning 
   const critical = probeContent([check("SonarQube", false), check("Admin reads", false, true), check("Slack", true)]);
   assert.equal(critical.severity, "critical");
   const body = build("probe", critical);
-  assert.equal(body.text, ":rotating_light: Night Crew probe: 2 of 3 checks failed");
+  assert.equal(body.text, ":rotating_light: Ewoibuilds Night Crew probe: 2 of 3 checks failed");
   assert.deepEqual(
     attachmentOf(body).flatMap(({ text }) => (text === undefined ? [] : [text.text])).slice(0, 2),
     [":x: *SonarQube*  refused\n:x: *Admin reads*  refused\n:white_check_mark: *Slack*  fine", "2 of 3 checks failed: SonarQube, Admin reads"],

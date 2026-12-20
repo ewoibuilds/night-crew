@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { AUTONOMY, type AutonomyTable } from "../config/autonomy.js";
 import type { CrewLimits } from "../config/limits.js";
 import { criticalJob } from "../domain/critical-jobs.js";
+import { CREW_NAME } from "../report/crew-name.js";
 import { NEW_RUN } from "../report/morning-report.js";
 import type { EventFacts } from "../runlog/journal.js";
 import type { Mask } from "../runlog/mask.js";
@@ -62,7 +63,7 @@ function preflightFailedMessage(runId: string, line: CrewEvent, note: string | u
   return {
     kind: "crew_stop",
     key: `crew_stop:${runId}:preflight_failed:${sha256(problems.join("\n")).slice(0, 16)}`,
-    content: { ...content, title: "Night Crew stopped: preflight_failed" },
+    content: { ...content, title: `${CREW_NAME} stopped: preflight_failed` },
   };
 }
 
@@ -275,7 +276,7 @@ export class Notifier {
     if (line.event === "crew.stop" && STOPS_TO_SEND.has(line.result)) {
       // The reason is one of the crew's own stop reasons, so it may stand in the lead.
       const content = criticalContent(`The crew stopped: ${line.result}.`, note?.split("\n", 1)[0] ?? line.result, notes);
-      return { kind: "crew_stop", key: `crew_stop:${runId}:${line.result}`, content: { ...content, title: `Night Crew stopped: ${line.result}` } };
+      return { kind: "crew_stop", key: `crew_stop:${runId}:${line.result}`, content: { ...content, title: `${CREW_NAME} stopped: ${line.result}` } };
     }
     if (line.event === "crew.start" && line.result === NEW_RUN) {
       const gate = line.data?.["main_gate"];

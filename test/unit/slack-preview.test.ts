@@ -25,7 +25,7 @@ test("slack-preview sends one sample of every kind to the report route, marked P
   }
   const titles = received.map(({ body }) => body.blocks[0]?.text?.text ?? "");
   assert.ok(titles.some((title) => title.endsWith(" PREVIEW Ewoibuilds Night Crew: Morning Report")));
-  assert.ok(titles.some((title) => title.endsWith(" PREVIEW Night Crew probe")));
+  assert.ok(titles.some((title) => title.endsWith(" PREVIEW Ewoibuilds Night Crew probe")));
   // Critical issues over the limits are shown grouped: the count, 10 lines and the rest counted.
   const grouped = received[kinds.indexOf("critical_over_limits")]?.body;
   assert.equal(grouped?.blocks[0]?.text?.text, ":rotating_light: PREVIEW 12 critical issues are over the limits");

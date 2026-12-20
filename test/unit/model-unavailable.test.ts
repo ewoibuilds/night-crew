@@ -378,7 +378,7 @@ test("with the model out at start, any other preflight problem still stops the s
   const critical = slack.received().filter(({ route }) => route === "critical");
   assert.equal(critical.length, 1, JSON.stringify(critical));
   const body = JSON.stringify(critical[0]?.body);
-  assert.match(critical[0]?.body.text ?? "", /Night Crew stopped: preflight_failed: 2 preflight problems/u);
+  assert.match(critical[0]?.body.text ?? "", /Ewoibuilds Night Crew stopped: preflight_failed: 2 preflight problems/u);
   assert.ok(body.includes("The night did not start: the preflight failed."), body);
   assert.ok(body.includes("clone: the clone has changes of its own: [masked]") && body.includes("reboot: a reboot is pending"), body);
   assert.ok(!body.includes(secret), "masked");

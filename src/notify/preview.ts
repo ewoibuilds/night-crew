@@ -1,3 +1,4 @@
+import { CREW_NAME } from "../report/crew-name.js";
 import type { ReportFacts } from "../report/morning-report.js";
 import { EMPTY_CHARTS } from "../report/night-charts.js";
 import type { Mask } from "../runlog/mask.js";
@@ -109,7 +110,7 @@ const SAMPLES: Readonly<Record<MessageKind, SlackContent>> = {
     "A sample of a prepared fix: re-run the job after the Reviewer's change is made.",
   ]),
   invariant_broken: criticalContent("An invariant is broken.", "a merged job has no pull request", ["a merged job has no pull request"]),
-  crew_stop: { ...criticalContent("The crew stopped: fatal.", "GitHub refused NIGHTCREW_GITHUB_TOKEN", ["GitHub refused NIGHTCREW_GITHUB_TOKEN (401 on POST /git-receive-pack)"]), title: "Night Crew stopped: fatal" },
+  crew_stop: { ...criticalContent("The crew stopped: fatal.", "GitHub refused NIGHTCREW_GITHUB_TOKEN", ["GitHub refused NIGHTCREW_GITHUB_TOKEN (401 on POST /git-receive-pack)"]), title: `${CREW_NAME} stopped: fatal` },
   safe_mode: criticalContent("Night Crew is in safe mode.", "the run log failed its check", ["the run log failed its check"]),
   crew_down: criticalContent("Night Crew is down and needs a person.", "no heartbeat since 02:14 UTC", ["no heartbeat since 02:14 UTC"]),
   main_gate_red: criticalContent("Main's quality gate is red after a merge, so the crew turned merges off.", "pull request 12 merged as 1a2b3c4", [
