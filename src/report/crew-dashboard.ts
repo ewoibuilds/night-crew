@@ -432,7 +432,7 @@ class CrewPage extends NightPanels {
     }
     if (byRule.size === 0) return this.section("Rules across all nights", `<p class="muted">No rule was worked on.</p>`);
     const rows = [...byRule]
-      .map(([, { scores, modes, advice }]) => ({ score: sumScores(scores), nights: scores.length, modes: [...modes].sort(), advice: [...advice] }))
+      .map(([, { scores, modes, advice }]) => ({ score: sumScores(scores), nights: scores.length, modes: [...modes].sort((a, b) => a.localeCompare(b, "en")), advice: [...advice] }))
       .sort((a, b) => b.score.jobs - a.score.jobs || a.score.rule.localeCompare(b.score.rule, "en"))
       .map(({ score, nights: count, modes, advice }) => {
         const found = scoreSuggestions(score, "across all nights");

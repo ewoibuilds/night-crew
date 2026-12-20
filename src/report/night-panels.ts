@@ -170,7 +170,7 @@ export class NightPanels extends PageParts {
     const numeric = new Set([1, 2, 3, 4, 5, 6]);
     const rows = ruleScores.map((score) => {
       const advice = suggestions.filter(({ rule }) => rule === score.rule).map(({ advice: words }) => this.v(words));
-      const modes = [...new Set(switches.rules.filter(({ rule }) => rule === score.rule).map(({ mode }) => mode))].sort();
+      const modes = [...new Set(switches.rules.filter(({ rule }) => rule === score.rule).map(({ mode }) => mode))].sort((a, b) => a.localeCompare(b, "en"));
       const cells = [
         `${this.v(score.words)}${score.words === score.rule ? "" : ` <span class="muted small">${this.v(score.rule)}</span>`}`,
         String(score.jobs),

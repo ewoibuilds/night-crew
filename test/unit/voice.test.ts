@@ -66,6 +66,14 @@ test("each voice line keeps only letters, digits, spaces and . , : ' -, with rul
   assert.ok((script[1]?.text.length ?? 0) <= 240);
 });
 
+test("a long run of dots and slashes is read fast, as the file at its end or as nothing", () => {
+  const started = performance.now();
+  assert.equal(speakable(`Fixed ${"./".repeat(20_000)}arrow/core.py.`), "Fixed core dot py.");
+  assert.equal(speakable(`Nothing here ${"./".repeat(20_000)}..//..`), "Nothing here.");
+  assert.equal(speakable(`${"/".repeat(40_000)}x.py`), "x dot py");
+  assert.ok(performance.now() - started < 1000, "read in under a second");
+});
+
 test("the script has 5 to 8 lines and at most 900 characters, however long the sign-offs are", () => {
   const facts = reportFacts(cleanNight(), "UTC");
   const counts = (script: ReturnType<typeof voiceScript>): [number, number] => [script.length, script.map(({ text }) => text).join("\n").length];

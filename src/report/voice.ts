@@ -72,20 +72,119 @@ export type VoiceResult = { readonly result: "written"; readonly wav: string; re
 
 /** Rule ids, such as python:S1481, read as their plain words. */
 const RULE_ID = /\b[a-z][a-z0-9]*:S\d+\b/gu;
-/** A path or a file name with an extension that starts with a letter, such as arrow/core.py. */
-const FILE_PATH = /(?:[A-Za-z0-9_.-]+\/)*([A-Za-z0-9_-][A-Za-z0-9_.-]*)\.([A-Za-z][A-Za-z0-9]{0,7})\b/gu;
+/** A run of the characters a path is made of: letters, digits, _, ., - and /. Files are found in it in code. */
+const PATH_RUN = /[\w./-]+/gu;
+const LETTER = /^[A-Za-z]$/u;
+const LETTER_OR_DIGIT = /^[A-Za-z0-9]$/u;
 const NOT_SPOKEN = /[^A-Za-z0-9 .,:'-]+/gu;
+const TRAILING_MARKS = new Set([" ", ".", ",", ":", "'", "-"]);
+
+/** The text without the spaces and . , : ' - at its end. */
+function trimTrailingMarks(text: string): string {
+  let end = text.length;
+  while (end > 0 && TRAILING_MARKS.has(text[end - 1] ?? "")) end -= 1;
+  return text.slice(0, end);
+}
+
+/**
+ * Each run of white space and semicolons that holds a semicolon becomes ", ", so the clause break it marks is never
+ * lost: the parts between semicolons lose the white space next to a semicolon, and empty parts inside are dropped.
+ */
+function semicolonsAsCommas(text: string): string {
+  const parts = text.split(";");
+  if (parts.length === 1) return text;
+  const inner = parts.slice(1, -1).map((part) => part.trim()).filter((part) => part !== "");
+  return [(parts[0] ?? "").trimEnd(), ...inner, (parts.at(-1) ?? "").trimStart()].join(", ");
+}
+
+interface FileName {
+  readonly start: number;
+  readonly end: number;
+  readonly name: string;
+  readonly extension: string;
+}
+
+/** The end of the extension after the dot at index dot: a letter, at most 7 more letters or digits, then no _. Else -1. */
+function extensionEnd(run: string, dot: number): number {
+  if (!LETTER.test(run[dot + 1] ?? "")) return -1;
+  let end = dot + 2;
+  while (end < run.length && LETTER_OR_DIGIT.test(run[end] ?? "")) end += 1;
+  return end - dot - 1 <= 8 && run[end] !== "_" ? end : -1;
+}
+
+/** The last dot in run[from, to) after its first character that starts an extension, or -1. */
+function lastExtensionDot(run: string, from: number, to: number): number {
+  for (let dot = to - 1; dot > from; dot -= 1) if (run[dot] === "." && extensionEnd(run, dot) > 0) return dot;
+  return -1;
+}
+
+/**
+ * The file names in a run of path characters, such as core.py in arrow/core.py, found from the left. A match starts
+ * as early as it can and takes as many folders as it can; the name does not start with a dot and takes the last dot
+ * that starts an extension. Every step looks at each character a fixed number of times.
+ */
+function fileNamesIn(run: string): FileName[] {
+  // The parts between slashes, each with where it starts and ends and its last dot that starts an extension.
+  const segments: { readonly start: number; readonly end: number; readonly lastDot: number }[] = [];
+  let from = 0;
+  for (const part of run.split("/")) {
+    segments.push({ start: from, end: from + part.length, lastDot: lastExtensionDot(run, from, from + part.length) });
+    from += part.length + 1;
+  }
+  const fileFrom = (start: number, dot: number): FileName => ({ start, end: extensionEnd(run, dot), name: run.slice(start, dot), extension: run.slice(dot + 1, extensionEnd(run, dot)) });
+  const fileAtStart = ({ start, lastDot }: { start: number; lastDot: number }): boolean => lastDot > start && run[start] !== ".";
+  // For each part, the last later part whose start holds a file name, reached through folders that are not empty.
+  const reach: (number | undefined)[] = segments.map(() => undefined);
+  for (let index = segments.length - 2; index >= 0; index -= 1) {
+    const { start, end } = segments[index] ?? { start: 0, end: 0 };
+    const next = segments[index + 1];
+    if (start === end || next === undefined) continue;
+    reach[index] = reach[index + 1] ?? (fileAtStart(next) ? index + 1 : undefined);
+  }
+  const found: FileName[] = [];
+  let index = 0;
+  let at = 0;
+  while (index < segments.length) {
+    const segment = segments[index] ?? { start: run.length, end: run.length, lastDot: -1 };
+    const target = reach[index];
+    const folders = target === undefined ? undefined : segments[target];
+    if (at < segment.end && target !== undefined && folders !== undefined) {
+      found.push({ ...fileFrom(folders.start, folders.lastDot), start: at });
+      index = target;
+      at = extensionEnd(run, folders.lastDot);
+      continue;
+    }
+    while (at < segment.lastDot && run[at] === ".") at += 1;
+    if (at < segment.lastDot) {
+      found.push(fileFrom(at, segment.lastDot));
+      at = extensionEnd(run, segment.lastDot);
+      continue;
+    }
+    index += 1;
+    at = segments[index]?.start ?? run.length;
+  }
+  return found;
+}
+
+/** A run of path characters with each file name read out, its folders dropped and each dot read as "dot". */
+function spokenFileNames(run: string): string {
+  let spoken = "";
+  let from = 0;
+  for (const { start, end, name, extension } of fileNamesIn(run)) {
+    spoken += `${run.slice(from, start)} ${name.replaceAll(".", " dot ")} dot ${extension} `;
+    from = end;
+  }
+  return spoken + run.slice(from);
+}
 
 /** A line reduced to what is read out: file paths become their name with the dot read, rule ids their words. */
 export function speakable(text: string): string {
-  const spoken = text
-    .replace(FILE_PATH, (_whole, name: string, extension: string) => ` ${name.replaceAll(".", " dot ")} dot ${extension} `)
-    .replace(RULE_ID, (rule) => {
+  const spoken = semicolonsAsCommas(
+    text.replace(PATH_RUN, spokenFileNames).replace(RULE_ID, (rule) => {
       const words = ruleWords(rule);
       return words === rule ? ` rule ${rule.slice(rule.indexOf(":") + 1)} ` : ` ${words} `;
-    })
-    // A semicolon is read as a comma, so the clause break it marks is never lost.
-    .replace(/\s*;[\s;]*/gu, ", ")
+    }),
+  )
     .replace(NOT_SPOKEN, " ")
     .replace(/\s+/gu, " ")
     .replace(/ ([.,:])/gu, "$1")
@@ -93,7 +192,7 @@ export function speakable(text: string): string {
   if (spoken.length <= MAX_LINE_CHARS) return spoken;
   const cut = spoken.slice(0, MAX_LINE_CHARS);
   const space = cut.lastIndexOf(" ");
-  return `${(space > 40 ? cut.slice(0, space) : cut).replace(/[ .,:'-]+$/u, "")}.`;
+  return `${trimTrailingMarks(space > 40 ? cut.slice(0, space) : cut)}.`;
 }
 
 const capital = (text: string): string => (text === "" ? text : `${text[0]?.toUpperCase() ?? ""}${text.slice(1)}`);
@@ -109,10 +208,10 @@ export function spokenHeadline(headline: string): string {
   const opening = headline.indexOf(": ");
   const at = [headline.indexOf(";"), headline.indexOf(",", opening < 0 ? 0 : opening)].find((index) => index > 0);
   const clause = speakable(at === undefined ? headline : headline.slice(0, at));
-  if (clause.length <= MAX_HEADLINE_CHARS) return `${clause.replace(/[ .,:'-]+$/u, "")}.`;
+  if (clause.length <= MAX_HEADLINE_CHARS) return `${trimTrailingMarks(clause)}.`;
   const cut = clause.slice(0, MAX_HEADLINE_CHARS);
   const space = cut.lastIndexOf(" ");
-  return `${(space > 40 ? cut.slice(0, space) : cut).replace(/[ .,:'-]+$/u, "")}.`;
+  return `${trimTrailingMarks(space > 40 ? cut.slice(0, space) : cut)}.`;
 }
 
 /** "Fixer (Tirion): 3 attempts" as its speaker and words. */
