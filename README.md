@@ -202,14 +202,10 @@ the totals), chosen by fixed rules from the report's facts. Every time, number a
 other word is a fixed phrase, picked by the run id, so one night is always drawn the same. It is plain shapes and
 escaped text, with no script and no link, shown as a storyboard titled "Last night, in five frames" (with the real
 frame count) on the night page and on `runs/index.html`, a caption under each frame and a text version, "Read the
-frames", below it. The voice note, `runs/<date>/morning-report-<run id>.wav` with its transcript
-`morning-report-<run id>-voice.txt`, is 5 to 8 short lines read by the agents in different flite voices: the
-headline, the sign-offs and the needs-you line, at most 900 characters, reduced to letters, digits and plain
-punctuation. ffmpeg (`/usr/bin/ffmpeg`, or `NIGHTCREW_FFMPEG`) is run without a shell, through `nice`, with a
-60-second limit per call and only `PATH` and `LANG` set. The note is best effort: when ffmpeg or its flite filter is
-missing, or a call fails, the log gets one `report.voice` line with the result `skipped` and the reason, and the report
-and the stop go on. The night page shows it as "The morning briefing" right under the strip: its length when the WAV header gives it, the
-player, a download link and the transcript under "Read the briefing"; the Slack report names it.
+frames", below it. The morning briefing, `runs/<date>/morning-report-<run id>.wav` with its transcript
+`morning-report-<run id>-voice.txt`, is described [below](#the-morning-briefing). The night page shows it right under
+the strip: its length when the WAV header gives it, the player, a download link and the transcript under "Read the
+briefing"; the Slack report names it.
 
 Both pages open with a night-blue band holding the title, the opening sentence, one status chip and four key figures,
 then a sticky row of anchor links (no script) and a skip link to the content. The night page reads Summary, Story,
@@ -298,6 +294,56 @@ verdict reads "Looks worth it from 2 of 3 runs with a token count". A run that r
 tokens are never guessed. Next to the tokens, each line gives Tirion's own cost estimate as
 "estimated $0.15 at API prices", or "estimated $0.10 at API prices for 2 of 3 runs" when only some runs reported one.
 A subscription can cover those runs, so the estimate is not money spent.
+
+### The morning briefing
+
+The morning briefing is a short spoken handover of the night: the crew's agents talking like a team handing over a
+shift, each in its own voice. The Reporter greets you and reads the headline, each role says what it did in the first
+person ("Scout here. I read 164 open issues and picked 7 worth doing.", "Tirion. 6 attempts, 5 passed every check."),
+and the Supervisor signs off from the same flags as the headline: "Nothing needs you this morning. Go get a coffee."
+only when nothing needs a person, otherwise how many things to check and the first. It is 5 to 8 short lines, at most
+900 characters, from the same facts as the report, reduced to letters, digits and plain punctuation, with file paths
+read as their file name and no ids or hashes.
+
+| Agent | Voice | Agent | Voice |
+|---|---|---|---|
+| Reporter | `af_heart` | Verifier | `am_adam` |
+| Scout | `am_michael` | Breaker | `am_puck` |
+| Planner | `am_eric` | Supervisor | `af_bella` |
+| Fixer (Tirion) | `bm_george` | Watchdog | `bm_lewis` |
+| Reviewer (Tirion) | `bf_emma` | Sentinel | `bf_isabella` |
+
+[Kokoro](https://github.com/thewh1teagle/kokoro-onnx) reads it offline, on the run host. `voice/speak.py` runs with
+the voice venv's python and `-I` inside `scripts/sandbox.sh`: no network, an empty environment, a blank home, and only
+the venv, the model folder and `voice/` bound read-only. It reads one JSON file the crew writes and writes one mono
+16-bit WAV at 24 kHz. It allows only the voices above, at most 40 lines of at most 600 characters, and checks both model
+files against `voice/SHA256SUMS` before it loads them; the crew checks them too before it starts the script. The call
+runs through `nice` with a 5-minute limit.
+
+When the voice venv, the model files or `voice/speak.py` are missing, the model files do not match, or Kokoro fails,
+ffmpeg's flite filter reads the briefing once instead (`/usr/bin/ffmpeg`, or `NIGHTCREW_FFMPEG`, without a shell,
+through `nice`, a 60-second limit per call, only `PATH` and `LANG` set). When that fails too, the briefing is skipped.
+The log gets one `report.voice` line: `written` with the engine (`kokoro` or `flite`, and why Kokoro stood down when
+flite read it), or `skipped` with the reason. Nothing about the briefing changes the report, the stop, the exit code or
+Slack beyond naming the file. The transcript's small print says which engine made it ("voices made offline by Kokoro").
+
+**Licences.** kokoro-onnx is MIT, the Kokoro model is Apache 2.0. espeak-ng (GPLv3) turns text into phonemes; it is
+installed inside the voice venv and run as a separate program, and it is not shipped in this repository. None of them
+is an npm dependency.
+
+**Host setup.** Make the voice venv from the hash-pinned lock file, wheels only, with uv:
+
+```sh
+uv venv --python 3.12 ~/venvs/voice
+uv pip install --python ~/venvs/voice/bin/python --require-hashes --only-binary :all: -r voice/lock-voice.txt
+```
+
+Put `kokoro-v1.0.int8.onnx` and `voices-v1.0.bin` from the kokoro-onnx release `model-files-v1.1` in
+`~/venvs/voice-models` (or `NIGHTCREW_VOICE_MODELS`), then check them from that folder:
+
+```sh
+cd ~/venvs/voice-models && sha256sum -c ~/night-crew/voice/SHA256SUMS
+```
 
 ## What it will never do
 
@@ -500,6 +546,8 @@ setting in the env file, which must then be an absolute path. They are left out 
 | Tirion | `~/.local/bin/tirion` | `NIGHTCREW_TIRION` |
 | gitleaks | `~/.local/bin/gitleaks` | `NIGHTCREW_GITLEAKS` |
 | The venvs `py310`, `py314` and `verify` | `~/venvs` | `NIGHTCREW_VENVS_DIR` |
+| The optional voice venv `voice` | `~/venvs/voice` | `NIGHTCREW_VENVS_DIR` |
+| The Kokoro model files (optional) | `~/venvs/voice-models` | `NIGHTCREW_VOICE_MODELS` |
 | uv's Python builds | `~/.local/share/uv/python` | `NIGHTCREW_UV_PYTHON_DIR` |
 | Tirion's settings | `~/.tirion` | `NIGHTCREW_TIRION_HOME` |
 
@@ -523,7 +571,9 @@ as `preflight_failed`, and the exit code is 2. Every check runs, so one start na
 | `clone` | The clone has no change of its own, its own config names `user.name` and `user.email`, and a fetch of main gives the head GitHub names |
 | `sonarqube` | The gate of main can be read |
 
-A Slack that cannot be reached only gives a warning on stderr: the outbox keeps every message until it can.
+A Slack that cannot be reached only gives a warning on stderr: the outbox keeps every message until it can. The voice
+is optional too: a missing voice venv or missing model files are no problem, and model files that do not match
+`voice/SHA256SUMS` give one `voice:` warning, and the night's briefing is read by flite.
 When the probe before the night says the model cannot be reached, the `tirion` check of the probe's provider profile is
 only a warning too: a lost sign-in is an outage, not a broken host. The crew writes `preflight.warning`, begins the
 outage with its one critical message and waits for the model as it does mid-night. Every other problem still stops the
