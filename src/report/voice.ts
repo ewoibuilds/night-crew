@@ -13,6 +13,7 @@ import { readEvents } from "../runlog/log-files.js";
 import type { Mask } from "../runlog/mask.js";
 import { FILE_MODE, writeFileAtomic } from "../util/atomic-file.js";
 import { safePath } from "../util/safe-path.js";
+import { CREW_NAME } from "./crew-name.js";
 import { reportFacts, reportFiles, writeNightPage, type ReportFacts } from "./morning-report.js";
 import { closingLine } from "./night-charts.js";
 import { ruleWords } from "./rule-words.js";
@@ -239,7 +240,7 @@ export function voiceScript(facts: ReportFacts, mask: (text: string) => string =
   });
   const fillers = [line("Reporter", "The full report is on the night page."), line("Watchdog", "That is all from the night. Sleep well.")];
   const build = (kept: number): { agent: string; text: string; full?: string }[] => {
-    const lines = [line("Reporter", "Good morning. This is the Night Crew."), headlineLine, ...signOffs.slice(0, kept), line("Supervisor", needs)];
+    const lines = [line("Reporter", `Good morning. This is the ${CREW_NAME}.`), headlineLine, ...signOffs.slice(0, kept), line("Supervisor", needs)];
     return [...lines, ...fillers.slice(0, Math.max(0, MIN_LINES - lines.length))].filter(({ text }) => text !== "");
   };
   let kept = Math.min(signOffs.length, MAX_LINES - 3);

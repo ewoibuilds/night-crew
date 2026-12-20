@@ -312,7 +312,8 @@ test("the night page: a dated title, short tiles, an HTML legend, a scrolling st
     line("08:00", "crew.stop", "window_closed"),
   ];
   const html = dashboard(reportFacts(events, "UTC", { links: LINKS }));
-  assert.match(html, /<h1>Night Crew, night of 17 Dec 2026<\/h1><p class="sub">Run <code>night-1<\/code>/u);
+  assert.match(html, /<h1>Ewoibuilds Night Crew, night of 17 Dec 2026<\/h1><p class="sub">Run <code>night-1<\/code>/u);
+  assert.ok(html.includes("<title>Ewoibuilds Night Crew, night of 17 Dec 2026</title>"), "the page title is the dated name");
   assert.match(html, /<div class="label">Cost<\/div><div class="value">\$2\.81<\/div><div class="note">API prices, 22 of 30 runs counted<\/div>/u);
   assert.match(html, /<div class="label">Time on jobs<\/div><div class="value">[0-9.]+ h<\/div><div class="note">of an 8\.0 h window<\/div>/u);
   assert.match(html, /<ul class="legend"><li>.*merged<\/li>.*model unreachable<\/li>.*restart<\/li>/u);

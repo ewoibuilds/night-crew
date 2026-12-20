@@ -102,7 +102,9 @@ test("flags: most urgent first, in fixed words, and one good flag on a night wit
     why: "python:S1481 in arrow/h.py: by policy, library changes are pr-only",
     suggestion: "review it and merge or close it",
     link: { label: "pull request 21", url: "https://github.com/owner/fork/pull/21" },
+    need: rough[0]?.need,
   });
+  assert.match(rough[0]?.need ?? "", /^Held for a person, /u, "the first flag of a Needs-you line names it");
   assert.equal(rough[1]?.suggestion, "sign in again before tonight's start");
   assert.ok(rough.some(({ title, suggestion }) => title === "A rule keeps parking in one file" && suggestion.startsWith("suggest pr-only for python:S125 in arrow/parser.py")));
   assert.deepEqual(charts(cleanNight()).flags, [
@@ -153,7 +155,8 @@ test("the charts: lanes, outcomes, park reasons, scorecard and SonarQube, each w
   const card = sectionOf(html, "Rule scorecard");
   assert.match(card, /commented-out code.*python:S125.*suggest pr-only for python:S125 in arrow\/parser\.py/su);
   assert.match(card, /<span class="meter" aria-hidden="true"><span style="width:50%"><\/span><\/span>50%/u);
-  assert.match(sectionOf(html, "SonarQube before and after"), /Open before<\/div><div class="value">27<\/div>.*Open after<\/div><div class="value">26<\/div>.*Change<\/div><div class="value">1 fewer<\/div>/su);
+  assert.ok(!html.includes("<h3>SonarQube before and after"), "the hero holds the before and after counts");
+  assert.match(html, /<dt>SonarQube open, before to after<\/dt><dd class="value">27&nbsp;&rarr;&nbsp;26<\/dd><dd class="note">1 fewer<\/dd>/u);
   assert.ok(sectionOf(page(restartNight()), "Agent lanes").includes('stroke="var(--fg)" stroke-width="2"><title>'), "the restart line crosses the lanes");
 });
 

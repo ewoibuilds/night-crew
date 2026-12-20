@@ -1,6 +1,7 @@
 import { CHANGE_KINDS, type AutonomyTable } from "../config/autonomy.js";
 import { STOP_EXIT_CODES } from "../domain/stop-reasons.js";
 import { MAIN_RED_FIX, mergeSwitchWords } from "../process/hold-merges.js";
+import { CREW_NAME } from "../report/crew-name.js";
 import type { ReportFacts, ReportSectionId } from "../report/morning-report.js";
 import type { CutRule, Line, SlackContent } from "./blocks.js";
 
@@ -55,7 +56,7 @@ const REPORT_CUTS: Partial<Readonly<Record<ReportSectionId, CutRule>>> = {
  */
 export function reportContent(facts: ReportFacts, reason: string, file: string, voiceNote?: string): SlackContent {
   const known = Object.hasOwn(STOP_EXIT_CODES, reason);
-  const title = reason === "window_closed" ? "Morning Report" : known ? `Stop report: ${reason}` : "Stop report";
+  const title = reason === "window_closed" ? `${CREW_NAME}: Morning Report` : known ? `${CREW_NAME} stop report: ${reason}` : `${CREW_NAME} stop report`;
   const dashboard = `The dashboard of this night: runs/${file.replace(/\.md$/u, ".html")}`;
   return {
     severity: facts.critical > 0 ? "critical" : facts.parked > 0 ? "warning" : facts.held > 0 ? "info" : "ok",

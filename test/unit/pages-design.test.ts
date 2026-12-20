@@ -1,19 +1,24 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { reportContent } from "../../src/notify/messages.js";
 import { comicPanels, framesHeading } from "../../src/report/comic.js";
 import { buildCrewDashboard, CREW_SECTIONS, type RunEntry } from "../../src/report/crew-dashboard.js";
+import { CREW_NAME } from "../../src/report/crew-name.js";
 import { buildDashboard, NIGHT_SECTIONS } from "../../src/report/dashboard.js";
-import { DASHBOARD_CSP, type NavItem } from "../../src/report/html.js";
-import { reportFacts, wavSeconds } from "../../src/report/morning-report.js";
+import { DASHBOARD_CSP, escapeHtml, PAGE_CSS, type NavItem } from "../../src/report/html.js";
+import { buildReport, reportFacts, wavSeconds, type ReportFacts } from "../../src/report/morning-report.js";
+import { voiceScript } from "../../src/report/voice.js";
 import type { LogLine } from "../../src/runlog/chain.js";
 import { createMask } from "../../src/runlog/mask.js";
-import { cleanNight, restartNight, roughNight } from "../support/night-logs.js";
+import { cleanNight, NightLog, restartNight, roughNight, S1481 } from "../support/night-logs.js";
 
 const LINKS = { githubRepo: "owner/fork", sonarProject: "owner_fork" };
 const NIGHTS = [cleanNight(), roughNight(), restartNight()];
 
-const nightPage = (lines: readonly LogLine[], voice?: { wav: string; lines: string[]; seconds?: number }): string =>
-  buildDashboard(reportFacts(lines, "UTC", { links: LINKS }), {
+const nightPage = (lines: readonly LogLine[], voice?: { wav: string; lines: string[]; seconds?: number }): string => pageOf(reportFacts(lines, "UTC", { links: LINKS }), voice);
+
+const pageOf = (facts: ReportFacts, voice?: { wav: string; lines: string[]; seconds?: number }): string =>
+  buildDashboard(facts, {
     timeZone: "UTC",
     links: LINKS,
     mask: createMask(),
@@ -80,7 +85,9 @@ test("no visible text calls the strip a comic, and the heading counts its real f
     const count = comicPanels(reportFacts(lines, "UTC", { links: LINKS }), { timeZone: "UTC" }).length;
     assert.ok(count >= 4 && count <= 6);
     assert.ok(html.includes(`<h3>${framesHeading(count)}</h3>`), framesHeading(count));
-    assert.equal([...html.matchAll(/<p class="cap">/gu)].length, count, "one caption per frame");
+    assert.ok(!html.includes('class="cap"'), "no caption row repeats the frames' own titles");
+    assert.equal([...html.matchAll(/<ol class="frames n\d"><li><svg /gu)].length, 1, "the frames, each its own svg");
+    assert.ok(html.includes("<summary>Read the frames</summary>"), "the text version stays");
     assert.match(html, /<h3>The morning briefing<\/h3><div class="briefing"><p class="length">Length 0:42<\/p><audio /u);
   }
   assert.ok(!/comic/iu.test(visibleText(crewPage())), "the crew page never says comic");
@@ -119,4 +126,93 @@ test("a voice note's length comes from its WAV header, and an unreadable header 
   assert.equal(wavSeconds(Buffer.concat([header, Buffer.alloc(16_000)])), 0.5, "a cut file counts the bytes it holds");
   assert.equal(wavSeconds(Buffer.from("not a wave file")), undefined);
   assert.ok(!nightPage(cleanNight(), { wav: "note.wav", lines: [] }).includes('class="length"'), "no length when it is not known");
+});
+
+/** The hero band of a page. */
+const bandOf = (html: string): string => html.slice(html.indexOf('<header class="hero">'), html.indexOf("</header>"));
+
+/** A part of a page by its h3 heading, up to the end of its section. */
+const partOf = (html: string, title: string): string => {
+  const start = html.indexOf(`<h3>${title}`);
+  assert.ok(start >= 0, `part ${title}`);
+  return html.slice(start, html.indexOf("</section>", start));
+};
+
+const labelsOf = (html: string, pattern: RegExp): string[] => [...html.matchAll(pattern)].map(([, label]) => label ?? "");
+
+test("the product's name is one constant: both heroes, both page titles, the Markdown heading, Slack and the briefing", () => {
+  assert.equal(CREW_NAME, "Ewoibuilds Night Crew");
+  const night = nightPage(roughNight());
+  assert.ok(bandOf(night).includes(`<h1>${CREW_NAME}, night of 16 Dec 2026</h1>`), "the night page's eyebrow");
+  assert.ok(night.includes(`<title>${CREW_NAME}, night of 16 Dec 2026</title>`), "the night page's title");
+  const crew = crewPage();
+  assert.ok(bandOf(crew).includes(`<h1>${CREW_NAME}</h1>`), "the dashboard's eyebrow");
+  assert.ok(crew.includes(`<title>${CREW_NAME}</title>`), "the dashboard's title");
+  assert.match(PAGE_CSS, /\.hero h1\{[^}]*text-transform:uppercase/u, "the eyebrow shows in capitals");
+  for (const html of [night, crew]) {
+    const text = visibleText(html);
+    assert.equal(text.split("Night Crew").length, text.split(CREW_NAME).length, "the crew is never named without its full name");
+  }
+  const facts = reportFacts(roughNight(), "UTC", { links: LINKS });
+  assert.ok(buildReport(roughNight(), "UTC", { links: LINKS }).startsWith(`# ${CREW_NAME}: Morning Report\n`), "the Markdown report's first heading");
+  assert.equal(reportContent(facts, "window_closed", "x/morning-report.md").title, `${CREW_NAME}: Morning Report`, "the Slack report's title");
+  assert.equal(reportContent(facts, "fatal", "x/morning-report.md").title, `${CREW_NAME} stop report: fatal`);
+  assert.equal(voiceScript(facts)[0]?.text, `Good morning. This is the ${CREW_NAME}.`, "the briefing's opening line");
+});
+
+test("At a glance holds only the figures the hero band does not show", () => {
+  for (const lines of NIGHTS) {
+    const html = nightPage(lines);
+    const hero = labelsOf(bandOf(html), /<dt>([^<]+)<\/dt>/gu);
+    const tiles = labelsOf(partOf(html, "At a glance"), /<div class="label">([^<]+)<\/div>/gu);
+    assert.deepEqual(tiles, ["Held for a person", "Critical", "Time on jobs", "Cost"]);
+    for (const label of tiles) assert.ok(!hero.includes(label), `${label} is not in the hero`);
+    for (const gone of ["Merged", "Parked", "Cost per merged fix", "SonarQube open before", "SonarQube open after"]) assert.ok(!tiles.includes(gone), `${gone} is shown once, in the hero`);
+    assert.ok(!html.includes("<h3>SonarQube before and after"), "before and after are in the hero only");
+    assert.ok(!html.includes("<h3>Needs you"), "one attention panel");
+  }
+  const crew = crewPage();
+  const hero = labelsOf(bandOf(crew), /<dt>([^<]+)<\/dt>/gu);
+  const tiles = labelsOf(partOf(crew, "At a glance"), /<div class="label">([^<]+)<\/div>/gu);
+  assert.deepEqual(tiles, ["Cost per merged fix", "Critical lines"], "two tiles");
+  assert.ok(tiles.every((label) => !hero.includes(label)));
+});
+
+/** A night with every kind of Needs-you line: a critical park, a park for a person, a held pull request, an open outage, main's red gate. */
+function busyNight(): LogLine[] {
+  const night = new NightLog("run-busy", "2026-12-19T21:00:00.000Z");
+  night.add(0, "supervisor", "crew.start", "new run");
+  night.add(1, "scout", "sonar.count", "40 open", { when: "before", open: 40, round: 1 });
+  night.job(10, "C", S1481("arrow/c.py"), { kind: "parked", critical: true });
+  night.job(50, "P", S1481("arrow/p.py"), { kind: "parked", park: "model_refused" });
+  night.job(90, "H", S1481("arrow/h.py"), { kind: "held", pr: 31 });
+  night.job(130, "M", S1481("arrow/m.py"), { kind: "merged", pr: 32 });
+  night.add(157, "supervisor", "gate.main", "not_ok", { when: "after_merge", pr: 32, sha: "0123456789abcdef0123456789abcdef01234567", status: "ERROR" }, "M");
+  night.add(200, "supervisor", "model.unavailable", "not reachable", { since: night.at(200) }, null, true);
+  night.add(470, "scout", "sonar.count", "39 open", { when: "after", open: 39 });
+  night.add(480, "supervisor", "crew.stop", "window_closed");
+  return night.lines;
+}
+
+test("the night page folds Needs you into Decide this morning: every Needs-you line appears exactly once", () => {
+  const busy = reportFacts(busyNight(), "UTC", { links: LINKS });
+  // A line no flag was made from still gets a card of its own.
+  const extra = { text: "A line only Needs you holds, with a <tag>" };
+  const folded: ReportFacts = { ...busy, needsYou: { empty: false, items: [...busy.needsYou.items, extra] } };
+  const kinds = busy.needsYou.items.map(({ text }) => text.split(" ").slice(0, 2).join(" "));
+  assert.ok(busy.needsYou.items.length >= 5, kinds.join(" | "));
+  for (const facts of [busy, folded, ...NIGHTS.map((lines) => reportFacts(lines, "UTC", { links: LINKS }))]) {
+    const html = pageOf(facts);
+    assert.ok(!html.includes("<h3>Needs you"), "no second attention panel");
+    const panel = partOf(html, "Decide this morning");
+    if (facts.needsYou.empty) continue;
+    for (const { text } of facts.needsYou.items) {
+      const shown = escapeHtml(text);
+      assert.equal(html.split(shown).length - 1, 1, `once on the page: ${text}`);
+      assert.ok(panel.includes(shown), `in Decide this morning: ${text}`);
+    }
+  }
+  const panel = partOf(pageOf(folded), "Decide this morning");
+  assert.match(panel, /<div class="card flag serious"><div><span class="chip serious">[^]*?<\/span><\/div><div class="title">A line only Needs you holds, with a &lt;tag&gt;<\/div><\/div>/u);
+  assert.match(panel, /Pull request 31 waits for you/u, "the flags stay");
 });

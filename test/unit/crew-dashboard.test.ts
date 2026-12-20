@@ -110,14 +110,15 @@ test("the crew page: latest headline and flags, tiles across nights, trends, his
   withFixture((runs) => {
     writeMorningReport({ runsFolder: runs, runId: "run-clean", mask, links: LINKS, timeZone: "UTC", warn: (note) => assert.fail(note) });
     const html = readFileSync(join(runs, DASHBOARD_FILE), "utf8");
-    assert.match(html, /<h1>Night Crew<\/h1><p class="sub">Latest night: 17 Dec 2026, run <code>run-restart<\/code><\/p><p class="headline">/u);
+    assert.match(html, /<h1>Ewoibuilds Night Crew<\/h1><p class="sub">Latest night: 17 Dec 2026, run <code>run-restart<\/code><\/p><p class="headline">/u);
     const order = ["<h3>Flags now", "<h2>Trends", "<h3>At a glance", "<h3>History by day", "<h3>Rules across all nights", "<h3>Switches"].map((title) => html.indexOf(title));
     assert.ok(html.indexOf('class="headline"') < (order[0] ?? 0) && order.every((at, index) => at > 0 && (index === 0 || at > (order[index - 1] ?? 0))), order.join(" "));
+    const band = html.slice(html.indexOf('<header class="hero">'), html.indexOf("</header>"));
+    assert.match(band, /<dt>Nights run<\/dt><dd class="value">4<\/dd><dd class="note">and 4 dry or short runs<\/dd>/u);
+    assert.match(band, /<dt>Fixes merged<\/dt><dd class="value">5<\/dd>/u);
+    assert.match(band, /<dt>Merge success<\/dt><dd class="value">56%<\/dd><dd class="note">5 of 9 jobs tried; 0 skipped<\/dd>/u);
+    assert.match(band, /<dt>Issues removed<\/dt><dd class="value">5<\/dd><dd class="note">from 3 nights with both counts<\/dd>/u);
     const glance = sectionOf(html, "At a glance");
-    assert.match(glance, /Nights run<\/div><div class="value">4<\/div><div class="note">and 4 dry or short runs<\/div>/u);
-    assert.match(glance, /Fixes merged<\/div><div class="value">5<\/div>/u);
-    assert.match(glance, /Merge success<\/div><div class="value">56%<\/div><div class="note">5 of 9 jobs tried; 0 skipped<\/div>/u);
-    assert.match(glance, /Issues removed<\/div><div class="value">5<\/div><div class="note">from 3 nights with both counts<\/div>/u);
     assert.match(glance, /Critical lines<\/div><div class="value">1<\/div><div class="note">see each night&#39;s page|Critical lines<\/div><div class="value">1<\/div><div class="note">see each night's page/u, "the rough night's unreachable model");
 
     const trends = sectionOf(html, "Trends");
@@ -244,7 +245,7 @@ test("history groups by the local day it shows, newest first; short ids; success
 
     assert.match(html, /<p class="headline">Rough night: [^<]*3 candidates in a row ended with exit code 1/u);
     assert.match(sectionOf(html, "Flags now"), /<span class="chip serious">.*?Candidates failed in a row with the same exit code.*?check the model sign-in before tonight/su);
-    assert.match(sectionOf(html, "At a glance"), /Merge success<\/div><div class="value">80%<\/div><div class="note">4 of 5 jobs tried; 4 skipped<\/div>/u);
+    assert.match(html, /<dt>Merge success<\/dt><dd class="value">80%<\/dd><dd class="note">4 of 5 jobs tried; 4 skipped<\/dd>/u);
     const rules = sectionOf(html, "Rules across all nights");
     assert.match(rules, /commented-out code.*?<td class="num">1<\/td><td class="num">0<\/td><td class="num">4<\/td>.*?<span class="muted">skipped by policy<\/span>/su);
 

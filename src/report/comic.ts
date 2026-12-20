@@ -466,17 +466,12 @@ export interface ComicStory {
 }
 
 /**
- * The strip for a page as a storyboard: each frame its own inline `<svg>` with a thin caption under it, in one row on a
+ * The strip for a page as a storyboard: each frame its own inline `<svg>`, its title inside the frame, in one row on a
  * wide screen and two or three to a row on a phone, with a text version of the frames below.
  */
 export function comicStory(facts: ReportFacts, options: ComicOptions = {}): ComicStory {
   const panels = comicPanels(facts, options);
-  const frames = panels
-    .map(
-      (panel, index) =>
-        `<li><svg viewBox="0 0 ${PANEL.width} ${PANEL.height}" role="img" aria-label="${escapeHtml(panelText(panel))}">${drawPanel(panel)}</svg><p class="cap"><span class="n">${index + 1}</span>${escapeHtml(panel.title)}</p></li>`,
-    )
-    .join("");
+  const frames = panels.map((panel) => `<li><svg viewBox="0 0 ${PANEL.width} ${PANEL.height}" role="img" aria-label="${escapeHtml(panelText(panel))}">${drawPanel(panel)}</svg></li>`).join("");
   const text = panels.map((panel) => `<li>${escapeHtml(panelText(panel))}</li>`).join("");
   return {
     heading: framesHeading(panels.length),

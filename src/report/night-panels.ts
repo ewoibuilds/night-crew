@@ -1,6 +1,7 @@
 import { chip, numbersTable, OTHER, switchChip, tableCard } from "./html.js";
 import { notTriedWords, type Flag, type LaneRole, type LaneSpan, type RuleScore } from "./night-charts.js";
-import { duration, NOT_RECORDED } from "./night-story.js";
+import type { ReportList } from "./morning-report.js";
+import { duration, NOT_RECORDED, type ReportItem } from "./night-story.js";
 import { barPath, LABEL, n, PageParts, W } from "./page-parts.js";
 import { ruleWords } from "./rule-words.js";
 import type { SwitchState } from "./switches.js";
@@ -32,25 +33,58 @@ const percent = (rate: number): string => `${Math.round(rate * 100)}%`;
 
 /** The charts, the decision panel and the switches: shared by the night page and the crew dashboard. */
 export class NightPanels extends PageParts {
-  /** One card per flag, most urgent first: a chip with an icon and the level word, then title, why, suggestion, link. */
-  decide(title = "Decide this morning"): string {
+  /**
+   * One card per flag, most urgent first: a chip with an icon and the level word, then title, why, suggestion, link.
+   * Given the Needs-you list (the night page), the panel holds each of its lines once: on the card of the flag made from
+   * it, and a line no flag was made from gets a card of its own, so no second panel repeats the same things.
+   */
+  decide(title = "Decide this morning", needs?: ReportList): string {
     const { flags } = this.facts.charts;
-    if (flags.length === 0) return this.section(title, `<div class="card calm">${chip("good", "nothing")}<span>Nothing here needs a person this morning.</span></div>`);
-    return this.section(title, `<div class="cards attention">${flags.map((flag) => this.flagCard(flag)).join("")}</div>`);
+    const lines = needs === undefined || needs.empty ? [] : needs.items;
+    if (flags.length === 0 && lines.length === 0) return this.section(title, `<div class="card calm">${chip("good", "nothing")}<span>Nothing here needs a person this morning.</span></div>`);
+    const used = new Set<number>();
+    const take = (text: string | undefined): ReportItem | undefined => {
+      const at = text === undefined ? -1 : lines.findIndex((item, index) => !used.has(index) && item.text === text);
+      if (at < 0) return undefined;
+      used.add(at);
+      return lines[at];
+    };
+    const cards = flags.map((flag) => this.flagCard(flag, take(flag.need)));
+    const alone = lines.filter((_, index) => !used.has(index)).map((item) => this.needCard(item));
+    return this.section(title, `<div class="cards attention">${[...cards, ...alone].join("")}</div>`);
   }
 
-  /** One flag: a coloured left edge by level, the level chip, the title, the reason and the suggestion. */
-  flagCard({ level, title, why, suggestion, link }: Flag): string {
+  /**
+   * One flag: a coloured left edge by level, the level chip, the title, the reason and the suggestion. With the
+   * Needs-you line it was made from, the line takes the reason's place when it holds the reason or the suggestion (it is
+   * then the whole statement), else it follows the reason; a suggestion the line already holds is not repeated.
+   */
+  flagCard({ level, title, why, suggestion, link }: Flag, need?: ReportItem): string {
     const shown = link === undefined ? "" : this.link(link);
+    const needLine = need === undefined ? "" : this.needLine(need, link?.url);
+    const saysDo = need !== undefined && need.text.includes(suggestion);
+    const reasons = need === undefined ? [this.v(why)] : need.text.includes(why) || saysDo ? [needLine] : [this.v(why), needLine];
     return [
       `<div class="card flag ${level}">`,
       `<div>${chip(level)}</div>`,
       `<div class="title">${this.v(title)}</div>`,
-      `<div class="why">${this.v(why)}</div>`,
-      `<div class="do">${this.v(suggestion)}</div>`,
+      ...reasons.map((reason) => `<div class="why">${reason}</div>`),
+      saysDo ? "" : `<div class="do">${this.v(suggestion)}</div>`,
       shown === "" ? "" : `<div class="small">${shown}</div>`,
       `</div>`,
     ].join("");
+  }
+
+  /** A Needs-you line no flag was made from: critical when it is a critical item, else serious. */
+  private needCard(need: ReportItem): string {
+    const level = /^Critical: /u.test(need.text) ? "critical" : "serious";
+    return `<div class="card flag ${level}"><div>${chip(level)}</div><div class="title">${this.needLine(need)}</div></div>`;
+  }
+
+  /** A Needs-you line with its links, leaving out the link its flag card already shows. */
+  private needLine({ text, links }: ReportItem, shownUrl?: string): string {
+    const extra = (links ?? []).filter(({ url }) => url !== shownUrl).map((link) => this.link(link)).filter((html) => html !== "");
+    return `${this.v(text)}${extra.length === 0 ? "" : ` (${extra.join(", ")})`}`;
   }
 
   /** One row per role across the night's window; each job a span, each handoff a thin connector. */
@@ -197,22 +231,6 @@ export class NightPanels extends PageParts {
   protected success(score: RuleScore): string {
     if (score.successRate === undefined) return `<span class="muted">${score.jobs === 0 ? notTriedWords(score) : NOT_RECORDED}</span>`;
     return `<span class="meter" aria-hidden="true"><span style="width:${Math.round(score.successRate * 100)}%"></span></span>${percent(score.successRate)}`;
-  }
-
-  /** The open issue count before and after, and the change, large. */
-  sonar(): string {
-    const { openBefore, openAfter } = this.facts;
-    const shown = (value: number | undefined): string => (value === undefined ? `<span class="muted">${NOT_RECORDED}</span>` : String(value));
-    const change =
-      openBefore === undefined || openAfter === undefined
-        ? `<span class="muted">${NOT_RECORDED}</span>`
-        : openAfter === openBefore
-          ? "no change"
-          : openAfter < openBefore
-            ? `${openBefore - openAfter} fewer`
-            : `${openAfter - openBefore} more`;
-    const figure = (label: string, value: string): string => `<div><div class="label">${label}</div><div class="value">${value}</div></div>`;
-    return this.section("SonarQube before and after", `<div class="card big">${figure("Open before", shown(openBefore))}${figure("Open after", shown(openAfter))}${figure("Change", change)}</div>`);
   }
 
   /** A switch in the control room: its name, a large on or off state with an icon and a word, what it does, the command. */

@@ -7,6 +7,7 @@ import type { Mask } from "../runlog/mask.js";
 import { writeFileAtomic } from "../util/atomic-file.js";
 import { safePath } from "../util/safe-path.js";
 import { buildComic } from "./comic.js";
+import { CREW_NAME } from "./crew-name.js";
 import { buildDashboard } from "./dashboard.js";
 import type { VoiceOnPage } from "./page-parts.js";
 import {
@@ -152,7 +153,7 @@ class Report {
     const body = sections.flatMap(([title, lines], index) => [`## ${index + 1}. ${title}`, "", ...lines, ""]);
     const { html } = reportFiles(this.events, this.runId());
     return [
-      "# Morning Report",
+      `# ${CREW_NAME}: Morning Report`,
       "",
       this.headline(),
       "",

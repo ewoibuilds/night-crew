@@ -122,21 +122,21 @@ test("14 SKIPPED lines on two workflow files are one line with the count, the fi
 
 test("only a window_closed stop is the Morning Report; any other is a stop report named by its reason", () => {
   const events = night18Dec();
-  assert.equal(message(events, "fatal").blocks[0]?.text?.text, ":rotating_light: Stop report: fatal");
-  assert.equal(message(events, "operator_stop").blocks[0]?.text?.text, ":rotating_light: Stop report: operator_stop");
-  assert.equal(message(events, "not a reason").blocks[0]?.text?.text, ":rotating_light: Stop report");
+  assert.equal(message(events, "fatal").blocks[0]?.text?.text, ":rotating_light: Ewoibuilds Night Crew stop report: fatal");
+  assert.equal(message(events, "operator_stop").blocks[0]?.text?.text, ":rotating_light: Ewoibuilds Night Crew stop report: operator_stop");
+  assert.equal(message(events, "not a reason").blocks[0]?.text?.text, ":rotating_light: Ewoibuilds Night Crew stop report");
   // Skipped jobs were never tried, so they alone do not make the night a warning.
   const calm = events.filter(({ critical }) => critical !== true);
-  assert.equal(message(calm, "window_closed").blocks[0]?.text?.text, ":white_check_mark: Morning Report");
+  assert.equal(message(calm, "window_closed").blocks[0]?.text?.text, ":white_check_mark: Ewoibuilds Night Crew: Morning Report");
   assert.equal(
     message(calm, "window_closed").text,
-    ":white_check_mark: Morning Report: Cut short: the log ends at 20:00 EAT with no recorded stop; before that the crew merged 0 fixes, and the after count was not read, no job was parked, and nothing needs you urgently.",
+    ":white_check_mark: Ewoibuilds Night Crew: Morning Report: Cut short: the log ends at 20:00 EAT with no recorded stop; before that the crew merged 0 fixes, and the after count was not read, no job was parked, and nothing needs you urgently.",
     "the headline is the fact line",
   );
   assert.equal(message(calm, "window_closed").attachments?.[0]?.color, "#2EB67D");
   const parked = line("16:50", "job.state", "PARKED(conflict)", { state: "PARKED", file: "library/a.py", rule: "python:S1", note: "conflict" }, false, "job-30");
   const warning = message([...calm, parked], "window_closed");
-  assert.match(warning.text, /^:warning: Morning Report: Cut short: .*1 job was parked/u);
+  assert.match(warning.text, /^:warning: Ewoibuilds Night Crew: Morning Report: Cut short: .*1 job was parked/u);
   assert.equal(warning.attachments?.[0]?.color, "#ECB22E");
 });
 
@@ -170,7 +170,7 @@ test("held jobs are in Needs you, grouped by reason, in the info colour", () => 
   ]);
   assert.ok(lines.includes("Merges held: 1 (switch on)"), lines.join("\n"));
   assert.equal(body.attachments?.[0]?.color, PALETTE.info.color);
-  assert.match(body.text, /^:information_source: Morning Report: Nothing merged tonight; the main reason: 3 pull requests were held for a person, and 2 things need you\.$/u);
+  assert.match(body.text, /^:information_source: Ewoibuilds Night Crew: Morning Report: Nothing merged tonight; the main reason: 3 pull requests were held for a person, and 2 things need you\.$/u);
   // A parked job still makes the night a warning.
   const parked = line("16:50", "job.state", "PARKED(conflict)", { state: "PARKED", file: "library/a.py", rule: "python:S1", note: "conflict" }, false, "P");
   assert.equal(message([...events, parked], "window_closed").attachments?.[0]?.color, "#ECB22E");

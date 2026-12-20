@@ -159,8 +159,6 @@ figure.strip{margin:16px 0 0}
 .frames li{margin:0;min-width:0}
 .frames svg{border-radius:10px;box-shadow:0 1px 2px rgba(0,0,0,.08)}
 .frames svg text{fill:#1f1f1f}
-.frames .cap{display:flex;gap:6px;color:var(--muted);font-size:12px;line-height:1.35;margin:8px 2px 0;padding-top:6px;border-top:1px solid var(--line)}
-.frames .cap .n{color:var(--fg);font-weight:600;font-variant-numeric:tabular-nums}
 .briefing{display:grid;gap:6px;max-width:640px}
 .briefing .length{color:var(--muted);font-size:13px;margin:0}
 audio{width:100%;max-width:480px;margin:4px 0}

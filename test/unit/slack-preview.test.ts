@@ -24,7 +24,7 @@ test("slack-preview sends one sample of every kind to the report route, marked P
     assert.equal(body.attachments?.length, 1);
   }
   const titles = received.map(({ body }) => body.blocks[0]?.text?.text ?? "");
-  assert.ok(titles.some((title) => title.endsWith(" PREVIEW Morning Report")));
+  assert.ok(titles.some((title) => title.endsWith(" PREVIEW Ewoibuilds Night Crew: Morning Report")));
   assert.ok(titles.some((title) => title.endsWith(" PREVIEW Night Crew probe")));
   assert.equal(clock.monoMs(), (kinds.length - 1) * PREVIEW_GAP_MS, "one message at a time, paced");
 });

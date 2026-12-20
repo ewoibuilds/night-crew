@@ -183,7 +183,7 @@ test("the night page shows the strip as a storyboard in its Story section, with 
   assert.ok(html.includes('<h3>Last night, in four frames</h3><figure class="strip"'));
   assert.ok(html.includes('<ol class="frames n4">'));
   assert.ok(html.includes("<summary>Read the frames</summary>"));
-  assert.equal([...html.matchAll(/<p class="cap"><span class="n">\d<\/span>/gu)].length, 4, "a caption under every frame");
+  assert.ok(!html.includes('class="cap"'), "no caption row under the frames: each frame holds its own title");
   assert.equal([...html.matchAll(/<svg viewBox="0 0 190 340" role="img" aria-label="/gu)].length, 4);
   assert.ok(!html.includes("<img"));
   const runs = runsFolderWith(lines, "comic-");

@@ -1,4 +1,5 @@
 import { comicStory } from "./comic.js";
+import { CREW_NAME } from "./crew-name.js";
 import { chip, escapeHtml, hero, pageShell, sectionNav, tableCard, type HeroFigure, type Level, type NavItem } from "./html.js";
 import { localDate, localTime } from "./local-time.js";
 import type { ReportFacts } from "./morning-report.js";
@@ -34,18 +35,24 @@ export const clockLength = (seconds: number): string => {
 };
 
 class Page extends NightPanels {
+  /** The page's name, in the hero and the page title: "Ewoibuilds Night Crew, night of 19 Dec 2026". */
+  private title(): string {
+    const { window } = this.facts;
+    return window === undefined ? `${CREW_NAME}, a night with no times in its log` : `${CREW_NAME}, night of ${this.v(localDate(window.start, this.options.timeZone))}`;
+  }
+
   /** The hero band: the night, the headline, the status chip and four key figures. */
   private header(): string {
     const { window, runId, tone } = this.facts;
     const status = chip(TONE_CHIP[tone].level, TONE_CHIP[tone].word);
     const headline = this.v(this.facts.headline);
     if (window === undefined) {
-      return hero({ title: "Night Crew, a night with no times in its log", sub: `Run <code>${this.v(runId)}</code>`, headline, status, figures: this.heroFigures() });
+      return hero({ title: this.title(), sub: `Run <code>${this.v(runId)}</code>`, headline, status, figures: this.heroFigures() });
     }
     const zone = localTime(window.start, this.options.timeZone).split(" ").slice(1).join(" ");
     const span = `${this.v(this.time(window.start))} to ${this.v(this.time(window.end))}`;
     return hero({
-      title: `Night Crew, night of ${this.v(localDate(window.start, this.options.timeZone))}`,
+      title: this.title(),
       sub: `Run <code>${this.v(runId)}</code>, ${span}, times in ${this.v(zone)}`,
       headline,
       status,
@@ -53,7 +60,7 @@ class Page extends NightPanels {
     });
   }
 
-  /** Merged, SonarQube open before to after with the change, parked, and cost per merged fix: the same figures as the tiles. */
+  /** Merged, SonarQube open before to after with the change, parked, and cost per merged fix: At a glance does not repeat them. */
   private heroFigures(): HeroFigure[] {
     const { openBefore, openAfter, parked, changes } = this.facts;
     const merged = new Set(changes.map(({ prText }) => prText)).size;
@@ -111,28 +118,18 @@ class Page extends NightPanels {
     ];
   }
 
-  private costTiles(): string[] {
-    const [cost, perFix] = this.costFigures();
-    return [this.tile("Cost", cost.value, cost.note), this.tile("Cost per merged fix", perFix.value, perFix.note)];
-  }
-
+  /** Only the figures the hero does not show: merged, before to after, parked and cost per merged fix are in the hero band. */
   private tiles(): string {
-    const { openBefore, openAfter, workedMs, window, held, parked, critical, changes } = this.facts;
-    const count = (value: number | undefined): string => (value === undefined ? this.notRecorded() : String(value));
-    const merged = new Set(changes.map(({ prText }) => prText)).size;
+    const { workedMs, window, held, critical } = this.facts;
     const span = window === undefined ? undefined : Date.parse(window.end) - Date.parse(window.start);
-    const removed = openBefore !== undefined && openAfter !== undefined ? openBefore - openAfter : undefined;
+    const [cost] = this.costFigures();
     return this.section(
       "At a glance",
       `<div class="tiles">${[
-        this.tile("SonarQube open before", count(openBefore)),
-        this.tile("SonarQube open after", count(openAfter), removed === undefined ? "" : removed >= 0 ? `${removed} fewer` : `${-removed} more`),
-        this.tile("Merged", String(merged), merged === 1 ? "pull request" : "pull requests"),
         this.tile("Held for a person", String(held), held > 0 ? "waits for a decision" : ""),
-        this.tile("Parked", String(parked)),
-        this.tile("Critical", String(critical), critical > 0 ? "see Needs you" : "none"),
+        this.tile("Critical", String(critical), critical > 0 ? "see Decide this morning" : "none"),
         this.tile("Time on jobs", workedMs === undefined ? this.notRecorded() : hours(workedMs), span === undefined ? "" : `of an ${hours(span)} window`),
-        ...this.costTiles(),
+        this.tile("Cost", cost.value, cost.note),
       ].join("")}</div>`,
     );
   }
@@ -247,17 +244,12 @@ class Page extends NightPanels {
     return this.plainList([...kept, fold]);
   }
 
-  private needs(): string {
-    const { needsYou, critical } = this.facts;
-    const status = needsYou.empty ? chip("good", "nothing") : chip(critical > 0 ? "critical" : "serious", `${needsYou.items.length} ${needsYou.items.length === 1 ? "item" : "items"}`);
-    return this.section("Needs you", this.list(needsYou), status);
-  }
-
   build(): string {
     const { wentWell, followUps, alsoHappened, runId } = this.facts;
     const hash = this.options.lastHash === undefined ? NOT_RECORDED : this.v(this.options.lastHash);
     const parts: Readonly<Record<string, readonly string[]>> = {
-      summary: [this.decide(), this.needs(), this.tiles(), this.sonar()],
+      // One attention panel: every Needs-you line is folded into Decide this morning, once.
+      summary: [this.decide("Decide this morning", this.facts.needsYou), this.tiles()],
       story: [this.story(), this.voice()],
       timeline: [this.timeline(), ...(alsoHappened.length === 0 ? [] : [this.section("Also happened", this.plainList(alsoHappened))])],
       agents: [this.lanes(), this.section("Sign-offs", this.signOffs()), this.section("Night health", this.plainList(this.sectionLines("health")))],
@@ -270,7 +262,7 @@ class Page extends NightPanels {
       ...NIGHT_SECTIONS.map(({ id, label }) => this.group(id, label, parts[id] ?? [])),
       `<footer><p>Run <code>${this.v(runId)}</code>. Newest log hash when this page was written: <code>${hash}</code>.</p><p>Check the log chain with <code>${VERIFY}</code>. The same night in Markdown: <code>runs/${this.v(this.options.markdownFile)}</code>.</p></footer>`,
     ].join("\n");
-    return pageShell(`Night Crew: Morning Report ${this.v(runId)}`, body, `${this.header()}${sectionNav(NIGHT_SECTIONS)}`);
+    return pageShell(this.title(), body, `${this.header()}${sectionNav(NIGHT_SECTIONS)}`);
   }
 }
 

@@ -8,6 +8,7 @@ import { verifyLog } from "../runlog/verify.js";
 import { writeFileAtomic } from "../util/atomic-file.js";
 import { safePath } from "../util/safe-path.js";
 import { comicStory } from "./comic.js";
+import { CREW_NAME } from "./crew-name.js";
 import { chip, escapeHtml, hero, numbersTable, pageShell, sectionNav, shortId, tableCard, type HeroFigure, type NavItem } from "./html.js";
 import { localDate, localDay, localDayKey, localStart, localTime, zoneLabel } from "./local-time.js";
 import { reportFacts, reportFiles, type ReportFacts } from "./morning-report.js";
@@ -203,7 +204,7 @@ class CrewPage extends NightPanels {
     const facts = latest?.facts;
     const totals = this.totals();
     return hero({
-      title: "Night Crew",
+      title: CREW_NAME,
       sub,
       headline: facts === undefined ? "" : this.v(facts.headline),
       status: facts === undefined ? "" : chip(TONE_CHIP[facts.tone].level, TONE_CHIP[facts.tone].word),
@@ -269,9 +270,10 @@ class CrewPage extends NightPanels {
     };
   }
 
+  /** Only the figures the hero does not show: nights, merged, removed and success are in the hero band. */
   private glance(): string {
-    const { nights, merged, removed, success, cost, critical } = this.totals();
-    return this.section("At a glance", `<div class="tiles">${[nights, merged, removed, success, cost, critical].map((figure) => this.tile(figure)).join("")}</div>`);
+    const { cost, critical } = this.totals();
+    return this.section("At a glance", `<div class="tiles">${[cost, critical].map((figure) => this.tile(figure)).join("")}</div>`);
   }
 
   /** One measure per chart: a line or bars, a label under every night, the value on the last point only. */
@@ -519,7 +521,7 @@ class CrewPage extends NightPanels {
       this.group("controls", "Controls", [latestSwitches]),
       `<footer><p>Built from the run logs only. Rebuild with <code>${DASHBOARD_COMMAND}</code>; check the logs with <code>${VERIFY_COMMAND}</code>.</p></footer>`,
     ].join("\n");
-    return pageShell("Night Crew", body, `${this.header()}${sectionNav(CREW_SECTIONS)}`);
+    return pageShell(CREW_NAME, body, `${this.header()}${sectionNav(CREW_SECTIONS)}`);
   }
 }
 
