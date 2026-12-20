@@ -3,6 +3,7 @@ import type { Finding } from "../domain/findings.js";
 import { failedAttempt, parked, passed, returned, skipped, type StepResult } from "../domain/step-result.js";
 import { modelRefusedJob, modelRefusedNote } from "../omega/model-outage.js";
 import type { JobRun } from "../omega/job-run.js";
+import { timeOf } from "../omega/services.js";
 import type { ReviewVerdict } from "../store/reviews.js";
 import type { TokenSpend } from "../store/tokens.js";
 import { MAX_REVIEW_DIFF_BYTES, reviewDiffBytes } from "./reviewer-brief.js";
@@ -10,7 +11,7 @@ import { candidateIsUnchanged } from "./verifier.js";
 
 const OUTCOMES: ReadonlySet<unknown> = new Set(["approved", "refused", "undecided", "permission_denied", "model_unavailable"]);
 
-const NO_REASON = "no reason was given";
+export const NO_REASON = "no reason was given";
 
 const reasonText = (reasons: readonly string[]): string => (reasons.length === 0 ? NO_REASON : reasons.join("; "));
 
@@ -25,8 +26,11 @@ const asFindings = (reasons: readonly string[]): Finding[] =>
 
 const refusal = (run: JobRun, note: string, reasons: readonly string[]): StepResult => failedAttempt(run.attempt.id, note, asFindings(reasons));
 
+/** The approval and when the crew recorded it for this attempt, read back for the handoff comment on its pull request. */
+const approvalData = (run: JobRun) => ({ data: { attempt_id: run.attempt.id, verdict: "approved", reviewed_at: timeOf(run.services) } });
+
 function storedResult(run: JobRun, { approved, reason }: ReviewVerdict): StepResult {
-  if (approved) return passed("the stored verdict for this commit still holds");
+  if (approved) return passed("the stored verdict for this commit still holds", approvalData(run));
   return refusal(run, "the stored verdict refused the candidate (its reasons are in the findings)", [reason]);
 }
 
@@ -83,6 +87,6 @@ export async function review(run: JobRun): Promise<StepResult> {
   if (answer.outcome === "undecided") return parked("review_undecided", `the Reviewer did not approve: ${answer.cause}`, findings);
   const approved = answer.outcome === "approved";
   services.store.reviews.save(key, { approved, reason: reasonText(answer.reasons) });
-  if (approved) return passed("the Reviewer has no objection", { spend });
+  if (approved) return passed("the Reviewer has no objection", { spend, ...approvalData(run) });
   return { ...refusal(run, `the Reviewer refused the candidate (${counted(answer.reasons.length)}, in the findings)`, answer.reasons), spend };
 }

@@ -4,7 +4,7 @@ import { minimalCard, pullRequestBody, type CardFacts } from "../domain/decision
 import { holdMergesIsOn } from "../process/hold-merges.js";
 import { parseLine, type LogLine } from "../runlog/chain.js";
 import { listLogFiles, readCompleteLines } from "../runlog/log-files.js";
-import { MAX_ATTEMPTS } from "../store/attempts.js";
+import { MAX_ATTEMPTS, type Attempt } from "../store/attempts.js";
 import type { JobRun } from "./job-run.js";
 
 type Data = NonNullable<LogLine["data"]>;
@@ -52,6 +52,13 @@ function gateOf(data: Data | undefined): CardFacts["gate"] {
   return typeof status === "string" && typeof sha === "string" ? { status, sha } : undefined;
 }
 
+/** The last candidate before this one that failed or was interrupted: its findings went into this candidate's brief. */
+export function earlierAttempt({ services, job }: Pick<JobRun, "services" | "job">, attempt: Attempt): Attempt | undefined {
+  return services.store.attempts
+    .ofJob(job.key)
+    .findLast(({ number, status }) => number < attempt.number && (status === "failed" || status === "killed"));
+}
+
 /** What the store keeps: the job, its attempt, its review and the switch. Each part that fails is left out. */
 function storeFacts(run: JobRun): Omit<CardFacts, "guards" | "checks" | "gate"> {
   const { services, job } = run;
@@ -75,13 +82,7 @@ function storeFacts(run: JobRun): Omit<CardFacts, "guards" | "checks" | "gate"> 
   const { model, promptVersion } = services.adapters.reviewer;
   const verdict = headSha === "" ? undefined : services.store.reviews.find({ sha: headSha, model, promptVersion });
   const reasons = attempt === undefined ? 0 : services.store.findings.ofAttempt(attempt.id).filter(({ source }) => source === "reviewer").length;
-  // The last candidate before this one that failed or was interrupted: its findings went into this candidate's brief.
-  const before =
-    attempt === undefined
-      ? undefined
-      : services.store.attempts
-          .ofJob(job.key)
-          .findLast(({ number, status }) => number < attempt.number && (status === "failed" || status === "killed"));
+  const before = attempt === undefined ? undefined : earlierAttempt(run, attempt);
   const earlier =
     before === undefined
       ? undefined
