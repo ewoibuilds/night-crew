@@ -99,6 +99,13 @@ test("a SonarQube outage is waited out: the job keeps its state, is not parked, 
     assert.ok(gap >= step * 0.8 - 1_000 && gap <= step * 1.2 + 1_000, `probe ${index + 1} came ${gap} ms after the one before`);
   }
   assert.deepEqual(FAST_LIMITS.serviceProbeMs, [1 * MINUTE, 2 * MINUTE, 5 * MINUTE, 10 * MINUTE, 15 * MINUTE]);
+
+  // The report: the summary line, What went wrong, Night health and the time spent waiting apart from working.
+  const report = night.report();
+  assert.match(report, /SonarQube did not answer for \d+ minutes?; the crew waited and carried on/u);
+  assert.match(report, /SonarQube did not answer for [^,]+, from \d\d:\d\d to \d\d:\d\d \(UTC\); the crew waited and carried on\./u);
+  assert.match(report, /SonarQube not answering: \d+ min, from \d\d:\d\d to \d\d:\d\d \(UTC\)\./u);
+  assert.match(report, /waited out SonarQube or GitHub outages /u);
 });
 
 test("a GitHub outage after the pull request opened keeps PR_OPEN, opens no second one and merges once it answers", async (t) => {
@@ -185,4 +192,5 @@ test("an outage that lasts to the window's end drains the night at the window, n
   assert.equal(night.events("outage.ended").length, 0);
   assert.deepEqual(night.jobs().map(({ park }) => park), [null], "the job is not parked");
   assert.ok(night.events("outage.probe").length >= 5);
+  assert.match(night.report(), /SonarQube did not answer from \d\d:\d\d to the end at \d\d:\d\d \(UTC\)/u);
 });

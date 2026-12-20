@@ -298,6 +298,9 @@ function worstMoment(
     const from = clockMs(outage.ms);
     const to = clockMs(outage.endMs ?? outage.ms);
     const minutes = Math.round(((outage.endMs ?? outage.ms) - outage.ms) / 60_000);
+    // An outage of SonarQube or GitHub names the service; the model's keeps its own words.
+    const who = outage.service ?? "The model";
+    const whom = outage.service ?? "the model";
     return {
       at: outage.ms,
       panel: {
@@ -307,9 +310,9 @@ function worstMoment(
         speaker: "fixer",
         words: say(
           [
-            () => `${from}. The model stopped answering. We wait, we do not guess.`,
-            () => `${from} to ${to}: no answer from the model. We wait, we do not guess.`,
-            () => `${from}. The model went quiet for ${minutes} minutes. We wait, we do not guess.`,
+            () => `${from}. ${who} stopped answering. We wait, we do not guess.`,
+            () => `${from} to ${to}: no answer from ${whom}. We wait, we do not guess.`,
+            () => `${from}. ${who} went quiet for ${minutes} minutes. We wait, we do not guess.`,
           ],
           "outage",
           undefined,

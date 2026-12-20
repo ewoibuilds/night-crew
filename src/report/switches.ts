@@ -57,10 +57,15 @@ function crewSwitch(stopPresent: boolean | undefined, stop: LogLine | undefined)
   return { on: true, word: "running", why: "the log has no stop line yet", command: SWITCH_COMMANDS.stopCrew };
 }
 
-function mergeSwitch(hold: boolean | undefined, byCrew: boolean): SwitchState {
+function mergeSwitch(hold: boolean | undefined, byCrew: "red" | "unread" | undefined): SwitchState {
   if (hold === undefined) return { on: undefined, word: NOT_RECORDED, why: "the log holds no read of state/HOLD_MERGES", command: SWITCH_COMMANDS.holdMerges };
   if (!hold) return { on: true, word: "merges on", why: "state/HOLD_MERGES is absent", command: SWITCH_COMMANDS.holdMerges };
-  const why = byCrew ? "turned off by the crew after main's SonarQube gate read red (state/HOLD_MERGES)" : "state/HOLD_MERGES was set by a person";
+  const why =
+    byCrew === "unread"
+      ? "turned off by the crew because main's SonarQube gate could not be read (state/HOLD_MERGES)"
+      : byCrew === "red"
+        ? "turned off by the crew after main's SonarQube gate read red (state/HOLD_MERGES)"
+        : "state/HOLD_MERGES was set by a person";
   return { on: false, word: "merges off", why, command: SWITCH_COMMANDS.allowMerges };
 }
 
@@ -105,7 +110,8 @@ export function switchFacts(
   const flag = (value: unknown): boolean | undefined => (typeof value === "boolean" ? value : undefined);
   const stopPresent = flag(read?.data?.["stop_present"]);
   const hold = flag(read?.data?.["hold_present"]) ?? flag(start?.data?.["hold_merges"]);
-  const byCrew = events.some(({ event, data }) => event === "merges.held_by_crew" || (event === "gate.main" && data?.["held_by_crew"] === true));
+  const crewLine = events.findLast(({ event, data }) => event === "merges.held_by_crew" || (event === "gate.main" && data?.["held_by_crew"] === true));
+  const byCrew = crewLine === undefined ? undefined : crewLine.data?.["reading"] === "unread" ? "unread" : "red";
   return {
     crew: crewSwitch(stopPresent, stop),
     merges: mergeSwitch(hold, byCrew),

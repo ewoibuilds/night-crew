@@ -425,12 +425,14 @@ export class ChartFacts {
       const gate = item.lines?.[0];
       const pr = prNumberOf(gate?.data?.["pr"]);
       const url = pullRequestUrl(this.links, pr);
+      const unread = gate?.data?.["when"] === "after_merge" && gate.result === "unavailable";
+      const held = gate === undefined || !unread ? undefined : this.story.mainGateHoldWords(gate, v);
       return [
         {
           level: "critical",
-          title: "Main's SonarQube gate is red",
-          why: `the gate read ${v(gate?.data?.["status"])}${pr === undefined ? "" : ` after pull request ${pr}`}, so merges are held`,
-          suggestion: MAIN_RED_FIX,
+          title: held === undefined ? "Main's SonarQube gate is red" : "Main's SonarQube gate could not be read",
+          why: held === undefined ? `the gate read ${v(gate?.data?.["status"])}${pr === undefined ? "" : ` after pull request ${pr}`}, so merges are held` : `the gate ${held.words}, so merges are held`,
+          suggestion: held?.fix ?? MAIN_RED_FIX,
           ...(url === undefined || pr === undefined ? {} : { link: { label: `pull request ${pr}`, url } }),
         },
       ];

@@ -106,7 +106,7 @@ export class NightPanels extends PageParts {
     }
     for (const point of timeline) {
       const at = x(point.ms);
-      const hover = `<title>${this.v(this.clock(point.ms))} ${point.kind === "outage" ? "model unreachable" : "restart"}: ${this.v(point.label)}</title>`;
+      const hover = `<title>${this.v(this.clock(point.ms))} ${point.kind === "outage" ? (point.service === undefined ? "model unreachable" : `${point.service} not answering`) : "restart"}: ${this.v(point.label)}</title>`;
       if (point.kind === "outage") parts.push(`<rect x="${n(at)}" y="${LANE_TOP}" width="${n(Math.max(3, x(point.endMs ?? point.ms) - at))}" height="${bottom - LANE_TOP}" fill="var(--critical)" opacity=".12">${hover}</rect>`);
       if (point.kind === "restart") parts.push(`<line x1="${n(at)}" y1="${LANE_TOP}" x2="${n(at)}" y2="${bottom}" stroke="var(--fg)" stroke-width="2">${hover}</line>`);
     }

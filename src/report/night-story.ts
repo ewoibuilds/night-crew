@@ -6,7 +6,7 @@ import { redThenGreenLine } from "../domain/red-attempt.js";
 import { fittingReason } from "../domain/shown-reason.js";
 import { isCriticalPark, PARK_REASONS, type ParkReason } from "../domain/states.js";
 import { hidePaths } from "../notify/blocks.js";
-import { MAIN_RED_FIX } from "../process/hold-merges.js";
+import { MAIN_RED_FIX, MAIN_UNREAD_FIX } from "../process/hold-merges.js";
 import type { LogLine } from "../runlog/chain.js";
 import { isPickReason, NOTHING_TO_RANK, PICK_REASON_WORDS, type PickReason } from "../store/rankings.js";
 import { localTime } from "./local-time.js";
@@ -213,7 +213,9 @@ export interface TimelinePoint {
   readonly label: string;
   readonly endMs?: number;
   readonly pr?: number;
-  readonly wait?: "pacing" | "scout" | "model";
+  readonly wait?: "pacing" | "scout" | "model" | "service";
+  /** For an outage of SonarQube or GitHub: the service. Absent for the model. */
+  readonly service?: string;
 }
 
 /** How the night went, for the headline's voice. */
@@ -260,8 +262,13 @@ export interface Outage {
   readonly ended: boolean;
 }
 
+/** An outage of SonarQube or GitHub, from its `outage.started` line to its `outage.ended` line. */
+export interface ServiceOutage extends Outage {
+  readonly service: string;
+}
+
 export interface WaitSpan {
-  readonly kind: "pacing" | "scout" | "model" | "idle";
+  readonly kind: "pacing" | "scout" | "model" | "service" | "idle";
   readonly from: number;
   readonly to: number;
 }
@@ -272,6 +279,7 @@ const WAIT_KINDS: Readonly<Record<string, WaitSpan["kind"]>> = {
   "limit.reached": "pacing",
   "scout.wait": "scout",
   "model.wait": "model",
+  "outage.wait": "service",
   "crew.idle": "idle",
 };
 
@@ -392,6 +400,7 @@ export class NightStory {
    * The line's job, time and detail are added by the caller.
    */
   lineWords({ event, result, data }: LogLine, v: ValueText): string {
+    if (event === "merges.held_by_crew") return heldByCrewWords(data, v);
     const words = LINE_WORDS[event];
     if (words !== undefined) return words;
     if (event === "crew.stop") return `the crew stopped with ${v(result)}`;
@@ -579,6 +588,50 @@ export class NightStory {
     return found.filter(({ from, to }) => !Number.isNaN(from) && !Number.isNaN(to));
   }
 
+  /**
+   * Each outage of SonarQube or GitHub lasts from its `outage.started` line to the `outage.ended` line of the same
+   * service, or to the window's end (else the last line) when the service never answered again.
+   */
+  serviceOutages(): ServiceOutage[] {
+    const end = this.window()?.endMs ?? this.times.at(-1);
+    const at = (value: unknown, fallback: string): number => {
+      const ms = Date.parse(typeof value === "string" ? value : fallback);
+      return Number.isNaN(ms) ? Date.parse(fallback) : ms;
+    };
+    const found: ServiceOutage[] = [];
+    const open = new Map<string, number>();
+    for (const { event, time, data } of this.events) {
+      const service = oneLine(data?.["service"]);
+      if (event === "outage.started" && !open.has(service)) {
+        open.set(service, at(data?.["since"], time));
+      } else if (event === "outage.ended") {
+        const from = open.get(service);
+        if (from === undefined) continue;
+        found.push({ service, from, to: Math.max(from, at(data?.["until"], time)), ended: true });
+        open.delete(service);
+      }
+    }
+    for (const [service, from] of open) found.push({ service, from, to: Math.max(from, end ?? from), ended: false });
+    return found.filter(({ from, to }) => !Number.isNaN(from) && !Number.isNaN(to)).sort((a, b) => a.from - b.from);
+  }
+
+  /** "SonarQube did not answer for 6 min, from 12:04 to 12:10 (UTC); the crew waited and carried on." */
+  serviceOutageText({ service, from, to, ended }: ServiceOutage): string {
+    if (ended) return `${service} did not answer for ${duration(to - from)}, from ${utcClock(from)} to ${utcClock(to)} (UTC); the crew waited and carried on.`;
+    return `${service} did not answer from ${utcClock(from)} to the end at ${utcClock(to)} (UTC), ${duration(to - from)}; the crew waited, and the night ended at the window.`;
+  }
+
+  /** "SonarQube did not answer for 6 minutes; the crew waited and carried on", for the longest outage, or undefined. */
+  serviceOutageWords(): string | undefined {
+    const outages = this.serviceOutages();
+    const longest = outages.reduce<ServiceOutage | undefined>((best, outage) => (best === undefined || outage.to - outage.from > best.to - best.from ? outage : best), undefined);
+    if (longest === undefined) return undefined;
+    const minutes = Math.max(1, Math.round((longest.to - longest.from) / 60_000));
+    const more = outages.length > 1 ? ` (${plural(outages.length - 1, "more outage")} of SonarQube or GitHub)` : "";
+    const after = outages.every(({ ended }) => ended) ? "the crew waited and carried on" : "the crew waited, and the night ended at the window";
+    return `${longest.service} did not answer for ${plural(minutes, "minute")}${more}; ${after}`;
+  }
+
   /** Waits last until their `until` or the next line that is not `crew.alive`, whichever is first. */
   waitSpans(): WaitSpan[] {
     const end = this.times.at(-1);
@@ -751,12 +804,30 @@ export class NightStory {
     return new Set(held.map(({ job_id: job }) => job)).size;
   }
 
-  /** Main's gate as last read, when that reading is red: not OK, or not OK in time after a merge. */
+  /**
+   * Main's gate as last read, when that reading holds merges: not OK, or not read in time after a merge. A hold the crew
+   * lifted later by itself (`merges.released_by_crew`) holds nothing any more.
+   */
   redMainGate(): LogLine | undefined {
     const last = this.named("gate.main").at(-1);
     if (last === undefined) return undefined;
     const red = last.data?.["when"] === "after_merge" ? last.result !== "ok" : last.result === "not_ok";
-    return red ? last : undefined;
+    if (!red) return undefined;
+    const released = this.events.slice(this.events.indexOf(last) + 1).some(({ event }) => event === "merges.released_by_crew");
+    return released ? undefined : last;
+  }
+
+  /** The words of a held main gate: "could not be read after pull request N (reason)" or "is ERROR at abc1234 ...". */
+  mainGateHoldWords({ result, data }: LogLine, v: ValueText): { readonly unread: boolean; readonly words: string; readonly fix: string } {
+    const pr = prNumberOf(data?.["pr"]);
+    const after = pr === undefined ? "" : ` after pull request ${pr}`;
+    if (data?.["when"] === "after_merge" && result === "unavailable") {
+      const problems = oneLine(data["problems"]);
+      const reason = problems === "" ? oneLine(data["status"]) : (problems.split("; ")[0] ?? problems);
+      return { unread: true, words: `could not be read${after} (${v(reason)})`, fix: MAIN_UNREAD_FIX };
+    }
+    const sha = shortShaOf(data?.["sha"]) ?? "an unrecorded commit";
+    return { unread: false, words: `is ${v(data?.["status"])} at ${sha}${after}`, fix: MAIN_RED_FIX };
   }
 
   /** Critical lines that lead the Needs-you list: parks are listed by reason, outages and main's gate on their own. */
@@ -814,13 +885,12 @@ export class NightStory {
     return `The model could not be reached${about} at ${utcClock(from)} UTC, and the log shows no recovery since: check the crew's Claude sign-in.`;
   }
 
-  private redGateItem({ data }: LogLine, v: ValueText): ReportItem {
-    const sha = shortShaOf(data?.["sha"]) ?? "an unrecorded commit";
-    const pr = prNumberOf(data?.["pr"]);
-    const after = pr === undefined ? "" : ` after pull request ${pr}`;
+  private redGateItem(line: LogLine, v: ValueText): ReportItem {
+    const pr = prNumberOf(line.data?.["pr"]);
     const url = pullRequestUrl(this.links, pr);
+    const { words, fix } = this.mainGateHoldWords(line, v);
     return {
-      text: `Main's SonarQube gate is ${v(data?.["status"])} at ${sha}${after}, so merges are held: ${MAIN_RED_FIX}.`,
+      text: `Main's SonarQube gate ${words}, so merges are held: ${fix}.`,
       ...(url === undefined || pr === undefined ? {} : { links: [{ label: `pull request ${pr}`, url }] }),
     };
   }
@@ -925,6 +995,7 @@ export class NightStory {
       ...this.failureStreaks(),
       ...this.failedCandidates(v),
       ...this.outages().map((outage) => this.outageText(outage)),
+      ...this.serviceOutages().map((outage) => this.serviceOutageText(outage)),
       ...this.restarts().map((restart) => this.restartText(restart, v)),
       ...repairs,
       ...limits,
@@ -1158,11 +1229,18 @@ export class NightStory {
     return [
       ...repeated,
       ...(outage > 0 ? [`the model was unreachable for ${duration(outage)}: check the sign-in`] : []),
-      ...(this.redMainGate() === undefined ? [] : [`main's gate is red: ${MAIN_RED_FIX}`]),
+      ...this.heldGateFollowUp(),
       ...(held > 0 ? [`${plural(held, "pull request")} ${held === 1 ? "waits" : "wait"} for a decision by a person`] : []),
       ...this.usedUp(v).map((limit) => `a limit ended work early (${limit}): worth checking that it fits the backlog`),
       ...(crashes > 0 ? [`the process crashed ${crashes === 1 ? "once" : `${crashes} times`}: the incident files in runs/ say why`] : []),
     ];
+  }
+
+  private heldGateFollowUp(): string[] {
+    const gate = this.redMainGate();
+    if (gate === undefined) return [];
+    const { unread, fix } = this.mainGateHoldWords(gate, oneLine);
+    return [unread ? `main's gate could not be read, so merges are still held: ${fix}` : `main's gate is red: ${fix}`];
   }
 
   /** Points for the dashboard, in time order. */
@@ -1190,6 +1268,7 @@ export class NightStory {
       if (kind !== "idle") points.push({ ms: from, endMs: to, kind: "wait", wait: kind, label: WAIT_WORDS[kind] });
     }
     for (const { from, to } of this.outages()) points.push({ ms: from, endMs: to, kind: "outage", label: "model unreachable" });
+    for (const { service, from, to } of this.serviceOutages()) points.push({ ms: from, endMs: to, kind: "outage", label: `${service} not answering`, service });
     const stop = this.stop();
     if (stop !== undefined) add(stop.time, { kind: "stop", label: `stop: ${oneLine(stop.result)}` });
     return points.map((point, index) => ({ point, index })).sort((a, b) => a.point.ms - b.point.ms || a.index - b.index).map(({ point }) => point);
@@ -1233,8 +1312,8 @@ export class NightStory {
     const work = workWords(fixed, prs, this.openCount("before"), this.openCount("after"));
     const parkedWords = parked === 0 ? "no job was parked" : `${plural(parked, "job")} ${parked === 1 ? "was" : "were"} parked`;
     const tone = this.tone();
-    const outage = this.outageWords();
-    // An outage that cost attempts leads in plain words, unless another critical item does.
+    const outage = this.outageWords() ?? this.serviceOutageWords();
+    // An outage that cost attempts, or one of SonarQube or GitHub, leads in plain words, unless a critical item does.
     if (outage !== undefined && this.criticalItems(v).length === 0) return `${outage}; the crew ${work}, ${parkedWords}, and ${needs}.`;
     if (tone === "critical") {
       // A critical job or a critical line leads; an outage or a held main has its own item, so it leads only alone.
@@ -1277,10 +1356,11 @@ export class NightStory {
   }
 }
 
-const WAIT_WORDS: Readonly<Record<"pacing" | "scout" | "model", string>> = {
+const WAIT_WORDS: Readonly<Record<"pacing" | "scout" | "model" | "service", string>> = {
   pacing: "waiting for pacing or a used-up limit",
   scout: "waiting for SonarQube or GitHub",
   model: "waiting for the model",
+  service: "waiting out an outage of SonarQube or GitHub",
 };
 
 /**
@@ -1331,10 +1411,22 @@ const LINE_WORDS: Readonly<Record<string, string>> = {
   "invariant.broken": "an invariant of the crew's state is broken",
   "job.stalled": "a job stopped moving",
   "mailbox.rebuilt": "the mailbox file was damaged and rebuilt",
-  "merges.held_by_crew": "main's gate went red after a merge, so the crew held merges",
   "model.unavailable": "the model could not be reached",
   "processes.alive": "a process from an earlier attempt was still alive",
 };
+
+/**
+ * Why the crew held merges after a merge, in the words main-gate.ts writes: "could not be read (reason)" when it could
+ * not be read, "went red" only for a complete reading whose status is ERROR. Older lines without `reading` say "is X".
+ */
+export function heldByCrewWords(data: LogLine["data"], v: ValueText): string {
+  const pr = prNumberOf(data?.["pr"]);
+  const after = pr === undefined ? "after a merge" : `after pull request ${pr}`;
+  if (data?.["reading"] === "unread") return `main's gate could not be read ${after} (${v(data["reason"] ?? data["status"])}), so the crew held merges`;
+  const status = oneLine(data?.["status"]);
+  if (data?.["reading"] === "red" && status === "ERROR") return `main's gate went red ${after}, so the crew held merges`;
+  return `main's gate was ${status === "" ? "not OK" : v(status)} ${after}, so the crew held merges`;
+}
 
 /** What needs a person, by kind, with the lines or the outage behind it. */
 export type NeedKind = "critical" | "held" | "park" | "outage" | "main_gate";

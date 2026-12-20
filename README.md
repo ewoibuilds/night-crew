@@ -155,8 +155,10 @@ leftover processes, asks the outside services what really happened, and goes on 
 ## A night in rounds
 
 A night is a series of rounds of scout, plan and jobs. When the jobs of a round have ended, the next round starts. The
-night ends when its window closes, when the operator stops it, when three jobs in a row get no answer from an outside
-service, when Tirion denies a permission in three jobs in a row, or on an error that cannot be explained. Running out of work or of a limit does not end it.
+night ends when its window closes, when the operator stops it, when an outside service that answers its probes still
+gives three jobs in a row no usable answer (`circuit_open`: retries and probes cannot help), when Tirion denies a
+permission in three jobs in a row, or on an error that cannot be explained. Running out of work or of a limit does not
+end it, and neither does an outage of SonarQube or GitHub.
 
 - **One job per file in each round.** After a merge the file has changed, so the other issues in that file are planned
   in a later round, against the new file.
@@ -182,6 +184,19 @@ service, when Tirion denies a permission in three jobs in a row, or on an error 
   outage as a critical item. A job returned twice in a row while the one probe between reached the model is parked as
   `model_refused` (not critical, no new outage), and the night goes on with the next job; its report line says the
   model answered the probe but not that job.
+- **SonarQube or GitHub does not answer.** A GET or HEAD that fails at the network level or with 502, 503 or 504 is
+  tried up to 3 more times with backoff and full jitter (about 2, 8 and 20 s caps), never past its deadline or a stop;
+  a POST, PUT, PATCH or DELETE is never sent twice. When a job still gets no answer, it keeps its state and its last
+  checkpoint (a pushed branch or an open pull request stays) and an outage of that service starts: `outage.started`,
+  one plain Slack message, no new job and no merge. The crew probes the service with one cheap GET after about 1, 2, 5,
+  10, then every 15 minutes, with jitter and never past the window. The first answer writes `outage.ended` (service,
+  start, end, minutes, probes) and the job goes on from where it stopped. A refusal (4xx) or an answer that was read and
+  was bad parks the job as before. An outage never counts toward `circuit_open`; a job that gets no answer again right
+  after the service answered the probes is parked and does count. An outage that lasts to the window's end ends the
+  night with `window_closed`. If main's gate could not be read after a merge (no answer or no analysis in time), the
+  crew holds merges with its own text in `state/HOLD_MERGES`; after an outage it reads main's gate again and lifts only
+  that hold, with `merges.released_by_crew`, when the reading is complete and OK for main's current head. A red hold,
+  the start-of-night hold and a file a person wrote stay.
 - **Limits.** Once a limit is used up, no new job starts and the crew watches until the window closes. The stop note
   names every used-up limit and when it was reached. The counts come from the database, so a restart resets nothing.
   The window also counts from the start of the run in the database.
@@ -194,7 +209,7 @@ in `src/config/limits.ts`.
 The Sentinel also watches the active job's last change. When it has not moved for `stepTimeoutMs` plus 10 minutes, it
 writes one critical `job.stalled` line (one Slack message per job and step). At twice that age, the crew stops with
 `stalled`, exit 5, and systemd restarts it from the last checkpoint. The crew's own waits (pacing, an idle round, the
-scout's retry, a model outage) never count: none while one lasts, and the age counts from its end.
+scout's retry, a model outage, an outage of SonarQube or GitHub) never count: none while one lasts, and the age counts from its end.
 
 The limits:
 
