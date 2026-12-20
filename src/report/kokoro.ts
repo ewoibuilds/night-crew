@@ -117,6 +117,10 @@ const failure = (outcome: RunOutcome): string =>
       ? "the Kokoro call could not be started"
       : (EXIT_WORDS[outcome.code ?? -1] ?? `the Kokoro call failed with exit code ${outcome.code ?? "unknown"}`);
 
+/** What `speak.py` reads and writes in the work folder. It takes bare file names only. */
+export const BRIEFING_JSON = "briefing.json";
+export const BRIEFING_WAV = "briefing.wav";
+
 /** The arguments of `nice`: the sandbox, its read-only paths, then the voice venv's python running `speak.py`. */
 export function kokoroArgs(setup: KokoroSetup, work: string, tmp: string): string[] {
   const ro = [setup.venv, ...(existsSync(setup.uvPython) ? [setup.uvPython] : []), setup.models, setup.scripts];
@@ -124,7 +128,8 @@ export function kokoroArgs(setup: KokoroSetup, work: string, tmp: string): strin
     ...["-n", "19", setup.sandbox, "--work", work, "--tmp", tmp],
     ...ro.flatMap((path) => ["--ro", path]),
     ...["--env", "PYTHONDONTWRITEBYTECODE=1", "--"],
-    ...[setup.python, "-I", join(setup.scripts, "speak.py"), join(work, "briefing.json"), join(work, "briefing.wav"), setup.models],
+    // Bare names: sandbox.sh starts the command in the --work folder (bwrap --chdir), and speak.py joins them to it.
+    ...[setup.python, "-I", join(setup.scripts, "speak.py"), BRIEFING_JSON, BRIEFING_WAV, setup.models],
   ];
 }
 
@@ -140,14 +145,14 @@ export async function speakWithKokoro(setup: KokoroSetup, request: unknown, out:
     const work = join(folder, "work");
     const tmp = join(folder, "tmp");
     for (const path of [work, tmp]) mkdirSync(path, { mode: 0o700 });
-    writeRequest(join(work, "briefing.json"), request);
+    writeRequest(join(work, BRIEFING_JSON), request);
     const outcome = await deps.run(NICE, kokoroArgs(setup, work, tmp), {
       cwd: work,
       env: { HOME: setup.home, LANG: "C.UTF-8" },
       timeoutMs: deps.timeoutMs ?? KOKORO_TIMEOUT_MS,
     });
     if (!outcome.ok) return failure(outcome);
-    const wav = join(work, "briefing.wav");
+    const wav = join(work, BRIEFING_WAV);
     if (!existsSync(wav) || readFileSync(wav).subarray(0, 4).toString("latin1") !== "RIFF") return "speak.py wrote no WAV";
     copyFileSync(wav, out);
     return undefined;

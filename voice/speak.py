@@ -4,6 +4,8 @@ The crew runs it inside scripts/sandbox.sh (no network, an empty environment) wi
 
     python -I speak.py BRIEFING.json OUT.wav MODELS_DIR
 
+BRIEFING.json and OUT.wav are bare file names (no "/", no "..", no leading ".") in the current folder, which in
+the sandbox is the work folder; a name that leads anywhere else is refused. MODELS_DIR must be a folder that exists.
 BRIEFING.json is {"lines": [{"voice": "af_heart", "speed": 1.0, "text": "..."}], "pause_ms": 350}. Both model files
 in MODELS_DIR are checked against the SHA256SUMS beside this script before they are loaded.
 
@@ -58,6 +60,22 @@ def bad(message):
 
 def is_number(value):
     return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def work_file(name, suffix):
+    """The resolved path of a bare file name in the current folder, or Refused with exit code 2."""
+    if not name.endswith(suffix) or name == suffix:
+        raise bad(f"{name[:80]!r} must be a file name ending in {suffix}")
+    if "/" in name or "\\" in name or ".." in name or name.startswith(".") or "\0" in name:
+        raise bad(f"{name[:80]!r} must be a bare file name: no '/', no '..', not starting with '.'")
+    try:
+        work = Path.cwd().resolve()
+        path = (work / name).resolve()
+    except (OSError, RuntimeError, ValueError) as error:
+        raise bad(f"{name[:80]!r} cannot be resolved: {error}") from None
+    if not path.is_relative_to(work) or path == work:
+        raise bad(f"{name[:80]!r} leads outside the work folder")
+    return path
 
 
 def read_briefing(path):
@@ -116,6 +134,8 @@ def sha256(path):
 
 def check_models(folder):
     """Both model files exist and match SHA256SUMS, or Refused with exit code 3."""
+    if not folder.is_dir():
+        raise Refused(MODEL_CHECK_FAILED, f"the models folder is missing: {folder}")
     sums = expected_sums()
     for name in MODEL_FILES:
         path = folder / name
@@ -171,10 +191,12 @@ def main(argv):
     if len(argv) != 4:
         print("usage: speak.py BRIEFING.json OUT.wav MODELS_DIR", file=sys.stderr)
         return BAD_INPUT
-    briefing, out, models = Path(argv[1]), Path(argv[2]), Path(argv[3])
     try:
-        if out.suffix != ".wav" or not out.parent.is_dir():
-            raise bad("the output must be a .wav file in a folder that exists")
+        briefing, out = work_file(argv[1], ".json"), work_file(argv[2], ".wav")
+        try:
+            models = Path(argv[3]).resolve()
+        except (OSError, RuntimeError, ValueError) as error:
+            raise bad(f"the models folder cannot be resolved: {error}") from None
         lines, pause_ms = read_briefing(briefing)
         check_models(models)
         try:

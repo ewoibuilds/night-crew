@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -49,8 +49,9 @@ function fakeEngines(answers: { readonly kokoro?: RunOutcome; readonly flite?: R
     calls.push({ program, args, options });
     if (args[2] === SANDBOX) {
       const outcome = answers.kokoro ?? OK;
-      requests.push(JSON.parse(readFileSync(args.at(-3) ?? "", "utf8")));
-      if (outcome.ok) writeFileSync(args.at(-2) ?? "", "RIFF....WAVE");
+      // speak.py takes bare names and joins them to the folder it starts in, which is the work folder.
+      requests.push(JSON.parse(readFileSync(join(options.cwd, args.at(-3) ?? ""), "utf8")));
+      if (outcome.ok) writeFileSync(join(options.cwd, args.at(-2) ?? ""), "RIFF....WAVE");
       return outcome;
     }
     const outcome = answers.flite ?? OK;
@@ -152,7 +153,7 @@ test("speak.py refuses a voice off its list, too many or too long lines and a ba
   const speak = (request: unknown, folder = models): { code: number | null; stderr: string } => {
     const file = join(root, "briefing.json");
     writeFileSync(file, typeof request === "string" ? request : JSON.stringify(request));
-    const ran = spawnSync(PYTHON, ["-I", "-B", SPEAK_PY, file, join(root, "briefing.wav"), folder], { env: {}, encoding: "utf8", timeout: 30_000 });
+    const ran = spawnSync(PYTHON, ["-I", "-B", SPEAK_PY, "briefing.json", "briefing.wav", folder], { cwd: root, env: {}, encoding: "utf8", timeout: 30_000 });
     return { code: ran.status, stderr: ran.stderr };
   };
   const line = (text = "Good morning.", voice = "af_heart", speed: unknown = 1): Record<string, unknown> => ({ voice, speed, text });
@@ -180,6 +181,47 @@ test("speak.py refuses a voice off its list, too many or too long lines and a ba
   assert.equal(existsSync(join(root, "briefing.wav")), false, "nothing is written");
 });
 
+test("speak.py takes bare file names in its work folder: a slash, '..', an absolute path or a wrong extension is refused with 2", (t) => {
+  if (!existsSync(PYTHON)) {
+    t.skip(`${PYTHON} is not on this host`);
+    return;
+  }
+  const root = tempFolder(t, "speak-py-names");
+  const work = join(root, "work");
+  mkdirSync(join(work, "sub"), { recursive: true });
+  const { models } = voiceFiles(root, "mismatch");
+  const request = JSON.stringify({ lines: [{ voice: "af_heart", speed: 1, text: "Good morning." }], pause_ms: 350 });
+  for (const file of [join(root, "outside.json"), join(work, "briefing.json"), join(work, "sub", "briefing.json"), join(work, ".briefing.json")]) writeFileSync(file, request);
+  symlinkSync(join(root, "outside.json"), join(work, "linked.json"));
+  const speak = (briefing: string, out = "briefing.wav"): { code: number | null; stderr: string } => {
+    const ran = spawnSync(PYTHON, ["-I", "-B", SPEAK_PY, briefing, out, models], { cwd: work, env: {}, encoding: "utf8", timeout: 30_000 });
+    return { code: ran.status, stderr: ran.stderr };
+  };
+  const refused: [string, string, string, RegExp][] = [
+    ["a name with a slash", "sub/briefing.json", "briefing.wav", /must be a bare file name/u],
+    ["an output with a slash", "briefing.json", "sub/briefing.wav", /must be a bare file name/u],
+    ["a name with '..'", "../outside.json", "briefing.wav", /must be a bare file name/u],
+    ["an output with '..'", "briefing.json", "../briefing.wav", /must be a bare file name/u],
+    ["an absolute path", join(root, "outside.json"), "briefing.wav", /must be a bare file name/u],
+    ["an absolute output", "briefing.json", join(root, "briefing.wav"), /must be a bare file name/u],
+    ["a name starting with a dot", ".briefing.json", "briefing.wav", /must be a bare file name/u],
+    ["a briefing that is not .json", "briefing.txt", "briefing.wav", /must be a file name ending in \.json/u],
+    ["an output that is not .wav", "briefing.json", "briefing.mp3", /must be a file name ending in \.wav/u],
+    ["an extension alone", "briefing.json", ".wav", /must be a file name ending in \.wav/u],
+    ["a link out of the work folder", "linked.json", "briefing.wav", /leads outside the work folder/u],
+  ];
+  for (const [name, briefing, out, why] of refused) {
+    const { code, stderr } = speak(briefing, out);
+    assert.equal(code, 2, `${name}: ${stderr}`);
+    assert.match(stderr, why, name);
+  }
+  const bare = speak("briefing.json");
+  assert.deepEqual([bare.code, /does not match SHA256SUMS/u.test(bare.stderr)], [3, true], `bare names pass the input check: ${bare.stderr}`);
+  const notFolder = spawnSync(PYTHON, ["-I", "-B", SPEAK_PY, "briefing.json", "briefing.wav", join(work, "briefing.json")], { cwd: work, env: {}, encoding: "utf8", timeout: 30_000 });
+  assert.deepEqual([notFolder.status, /the models folder is missing/u.test(notFolder.stderr)], [3, true], `a models path that is no folder: ${notFolder.stderr}`);
+  for (const folder of [root, work, join(work, "sub")]) assert.equal(existsSync(join(folder, "briefing.wav")), false, `nothing is written in ${folder}`);
+});
+
 test("Kokoro reads the briefing when it is ready: one sandboxed call through nice, the venv's python with -I, 5 minutes, a bare environment", async (t) => {
   const kokoro = kokoroSetup(t);
   const folder = tempFolder(t, "briefing-out");
@@ -195,7 +237,8 @@ test("Kokoro reads the briefing when it is ready: one sandboxed call through nic
   const ro = args.flatMap((arg, index) => (args[index - 1] === "--ro" ? [arg] : []));
   assert.deepEqual(ro, [VENV, kokoro.models, kokoro.scripts], "the venv, the models and voice/ only, read-only; uv's builds only when they exist");
   const command = args.slice(args.indexOf("--") + 1);
-  assert.deepEqual([command[0], command[1], command[2], command[5]], [kokoro.python, "-I", join(kokoro.scripts, "speak.py"), kokoro.models]);
+  assert.deepEqual(command, [kokoro.python, "-I", join(kokoro.scripts, "speak.py"), "briefing.json", "briefing.wav", kokoro.models], "the briefing and the WAV go by bare names");
+  assert.equal(call?.options.cwd, args[args.indexOf("--work") + 1], "the call starts in the work folder the sandbox gets");
   assert.deepEqual(Object.keys(call?.options.env ?? {}).sort(), ["HOME", "LANG"]);
   assert.equal(call?.options.timeoutMs, KOKORO_TIMEOUT_MS);
   assert.equal(KOKORO_TIMEOUT_MS, 300_000);
