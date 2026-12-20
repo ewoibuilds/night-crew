@@ -3,7 +3,7 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { GitHub } from "./adapters/github.js";
 import { GitWorktrees } from "./adapters/git-worktrees.js";
-import { NotRunBehaviour } from "./adapters/not-run-behaviour.js";
+import { SandboxedBehaviour } from "./adapters/sandboxed-behaviour.js";
 import { SandboxedChecks } from "./adapters/sandboxed-checks.js";
 import { SonarQube } from "./adapters/sonarqube.js";
 import { TirionBuilder } from "./adapters/tirion-builder.js";
@@ -107,7 +107,7 @@ async function run(): Promise<number> {
     codeHost: github,
     builder: new TirionBuilder({ host, resultFolder: tirionResults, mask }),
     tests: new SandboxedChecks({ host, sandbox, verifyScripts: join(SCRIPTS, "verify"), scratch, apiPackage: API_PACKAGE, source: worktrees, mask }),
-    behaviour: new NotRunBehaviour(),
+    behaviour: new SandboxedBehaviour({ host, sandbox, verifyScripts: join(SCRIPTS, "verify"), scratch, package: API_PACKAGE, source: worktrees, mask }),
     reviewer: new TirionReviewer({ host, resultFolder: tirionResults, worktrees, mask }),
     worktrees,
     clock,

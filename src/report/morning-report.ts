@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { basename } from "node:path";
+import type { BehaviourVerdict } from "../adapters/types.js";
 import { isAllowedLink, type LinkSettings } from "../domain/links.js";
 import { hashLine, type LogLine } from "../runlog/chain.js";
 import { listLogFiles, readCompleteLines, readEvents } from "../runlog/log-files.js";
@@ -230,6 +231,7 @@ class Report {
       changes,
       signOffs: this.story.signOffs(),
       crew: this.story.crewTally(),
+      behaviour: this.story.behaviourTally(),
       ...(close === undefined ? {} : { closestCall: close }),
       followUps: { empty: follow.length === 0, items: textItems(follow.length === 0 ? [NO_FOLLOW_UPS] : follow) },
       timeline: this.story.timeline(),
@@ -454,6 +456,8 @@ export interface ReportFacts {
   readonly signOffs: readonly string[];
   /** What each role did, as figures: the sign-offs and the morning briefing are worded from it. */
   readonly crew: CrewTally;
+  /** The last behaviour verdict of each job, counted. Left out by a report made by hand, such as a preview. */
+  readonly behaviour?: Readonly<Record<BehaviourVerdict, number>>;
   /** Only when nothing went wrong, and only when the log holds a near miss. */
   readonly closestCall?: string;
   readonly followUps: ReportList;

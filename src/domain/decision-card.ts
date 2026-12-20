@@ -5,6 +5,7 @@ import { mergeSwitchWords } from "../process/hold-merges.js";
 import { plain } from "../report/plain.js";
 import type { Mask } from "../runlog/mask.js";
 import { limitText } from "../util/limit-text.js";
+import { BROKEN_REASON, testsOfBrokenReason } from "./behaviour.js";
 import { ISSUE, issueUrl, PROJECT, RULE, rulePageUrl, SHA } from "./links.js";
 
 /** The decision card is the pull request body. GitHub shows it whole; it stays well under its limit. */
@@ -45,6 +46,8 @@ export interface CardFacts {
   /** The checks the Verifier ran, in order, with their time when it was recorded. */
   readonly checks?: readonly { readonly name: string; readonly ms: number | undefined }[];
   readonly behaviour: BehaviourVerdict | null;
+  /** How long the Breaker's check took, when it was recorded. */
+  readonly behaviourMs?: number;
   /** The gate as read by the gate step, and the commit it was read on. */
   readonly gate?: { readonly status: string; readonly sha: string };
   readonly review?: { readonly approved: boolean; readonly model: string; readonly promptVersion: string; readonly reasons: number };
@@ -97,11 +100,12 @@ const lineCount = (count: number | undefined): string =>
 
 type Row = readonly [floor: string, result: string, detail: string];
 
-function behaviourRow(verdict: BehaviourVerdict | null): Row {
-  if (verdict === "held") return ["Behaviour proof", "held", "the same inputs gave the same results"];
-  if (verdict === "broken") return ["Behaviour proof", "broken", "the same inputs gave different results"];
-  if (verdict === "not_covered") return ["Behaviour proof", "warning", "not covered; reported, not a floor today"];
-  return ["Behaviour proof", "warning", "not run; reported, not a floor today"];
+function behaviourRow(verdict: BehaviourVerdict | null, ms: number | undefined): Row {
+  const time = ms === undefined ? "" : `; ${seconds(ms)}`;
+  if (verdict === "held") return ["Behaviour proof", "held", `the base's tests pass against the change and ran the changed lines${time}`];
+  if (verdict === "broken") return ["Behaviour proof", "broken", `a base test that passed on the base fails on the change${time}`];
+  if (verdict === "not_covered") return ["Behaviour proof", "warning", `not covered; reported, not a floor today${time}`];
+  return ["Behaviour proof", "warning", `not run; reported, not a floor today${time}`];
 }
 
 /** Escapes a recorded value for the table. The crew's own words are not passed through it. */
@@ -136,7 +140,7 @@ function rowsOf(facts: CardFacts, v: Value): Row[] {
   return [
     guards,
     ...checkRows(facts.checks, v),
-    behaviourRow(facts.behaviour),
+    behaviourRow(facts.behaviour, facts.behaviourMs),
     gateRow(facts.gate, facts.headSha, v),
     reviewerRow(facts.review, v),
     ["Autonomy policy", facts.mode, `${facts.kind} changes`],
@@ -217,7 +221,6 @@ const named = (who: string, model: string | undefined): string => (model === und
 
 /** Fixed reasons, as the crew records them, and the words the card uses for each. */
 const FIXED_REASONS: ReadonlyMap<string, string> = new Map([
-  ["the candidate behaves differently", "the candidate behaves differently"],
   ["the Fixer changed nothing", "the Fixer changed nothing"],
   ["the guards refused the diff", "the guards refused the diff"],
   ["the worktree changed after the candidate was committed", "the worktree changed after the candidate was committed"],
@@ -236,6 +239,12 @@ const REASON_PREFIXES: readonly (readonly [prefix: string, words: string])[] = [
 /** The card's own words for why the earlier candidate failed, or undefined when its reason is not one the crew writes. */
 export function reasonWords({ status, detail }: NonNullable<CardFacts["earlier"]>, mask: Mask): string | undefined {
   if (status === "killed") return "it was interrupted before any check ran";
+  const broken = testsOfBrokenReason(detail);
+  if (broken !== undefined) {
+    const shown = broken.filter((id) => mask(id) === id);
+    if (shown.length === 0) return BROKEN_REASON;
+    return `${BROKEN_REASON}: base ${shown.length === 1 ? "test" : "tests"} ${shown.map((id) => `\`${id}\``).join(", ")} passed on the base and failed on it`;
+  }
   const fixed = FIXED_REASONS.get(detail);
   if (fixed !== undefined) return fixed;
   const check = /^the (\S+) check failed$/.exec(detail)?.[1];

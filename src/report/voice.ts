@@ -282,7 +282,11 @@ export function handoverLines({ scout, fixer, reviewer, breaker, verifier, super
     const verdict = refused === 0 ? "turned none down." : `turned ${refused} down. I stand by ${refused === 1 ? "that" : refused === 2 ? "both" : `all ${refused}`}.`;
     lines.push(["Reviewer", `Reviewer. I looked at ${plural(reviewed, "candidate")} and ${verdict}`]);
   }
-  if (breaker !== undefined && breaker.ran > 0) lines.push(["Breaker", `Breaker. I ran the same inputs through the old and the new code for ${plural(breaker.ran, "candidate")}.`]);
+  if (breaker !== undefined && breaker.ran > 0) {
+    const broken = breaker.broken ?? 0;
+    const broke = broken === 0 ? "" : ` ${broken} broke a test that passed before, so ${broken === 1 ? "it" : "they"} failed.`;
+    lines.push(["Breaker", `Breaker. I ran the base's tests against the change for ${plural(breaker.ran, "candidate")}.${broke}`]);
+  }
   else if (breaker !== undefined) lines.push(["Breaker", `Breaker. No behaviour check ran for ${plural(breaker.steps, "candidate")}, so I claim none.`]);
   if (verifier !== undefined) lines.push(["Verifier", `Verifier. I read the SonarQube gate on ${plural(verifier.commits, "exact commit")}.`]);
   if (supervisor !== undefined) lines.push(["Supervisor", `Supervisor. I merged ${plural(supervisor.merged, "pull request")}${supervisor.held > 0 ? ` and held ${supervisor.held} for you` : ""}.`]);
