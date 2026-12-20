@@ -135,6 +135,10 @@ export interface CodeHost {
    * forces. GitHub may take a moment: the new head shows on the pull request afterwards.
    */
   updateBranch(request: { readonly number: number; readonly expectedHeadSha: string }): Promise<void>;
+  /** The body of every comment on the pull request's conversation, oldest first. */
+  pullRequestComments(number: number): Promise<readonly string[]>;
+  /** Adds one comment to the pull request's conversation. */
+  commentOnPullRequest(request: { readonly number: number; readonly body: string }): Promise<void>;
 }
 
 export interface Builder {

@@ -87,6 +87,10 @@ export interface WorldState {
   readonly mainGateMissing?: boolean;
   /** The open issues new on each analysed crew branch. */
   readonly branchIssues?: Readonly<Record<string, readonly BranchIssue[]>>;
+  /** The comment bodies on each pull request's conversation, by its number, oldest first. */
+  readonly comments?: Readonly<Record<string, readonly string[]>>;
+  /** GitHub answers every new comment with an error, and keeps none. */
+  readonly commentsFail?: boolean;
 }
 
 /**

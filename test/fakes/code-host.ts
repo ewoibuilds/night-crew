@@ -117,6 +117,18 @@ export class FakeCodeHost implements CodeHost {
     this.world.analyseUpdate(found.branch, sha);
   }
 
+  async pullRequestComments(number: number): Promise<readonly string[]> {
+    this.find(number);
+    return this.world.state.comments?.[String(number)] ?? [];
+  }
+
+  async commentOnPullRequest({ number, body }: { readonly number: number; readonly body: string }): Promise<void> {
+    this.world.count("comment", String(number));
+    this.find(number);
+    if (this.world.state.commentsFail === true) throw new Error("GitHub did not add the comment (500).");
+    this.world.change(({ comments }) => ({ comments: { ...comments, [String(number)]: [...(comments?.[String(number)] ?? []), body] } }));
+  }
+
   private find(number: number): FakePullRequest {
     const found = this.world.state.pullRequests.find((item) => item.number === number);
     if (found === undefined) throw new Error(`There is no pull request ${number}.`);

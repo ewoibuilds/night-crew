@@ -306,6 +306,24 @@ test("titles and bodies mention nobody, link nothing, stay short and are masked"
   assert.equal(safeText("plain", createMask()), "plain");
 });
 
+test("pull request comments are listed from every page and added to the conversation, masked", async (t) => {
+  const { fake, host, context } = await setUp(t);
+  const sha = await fake.commit("the candidate");
+  await host.push({ context, branch: BRANCH, sha });
+  const { number } = await host.openPullRequest({ branch: BRANCH, title: "fix [key]", body: "" });
+  assert.deepEqual(await host.pullRequestComments(number), []);
+  fake.comments.set(number, Array.from({ length: 150 }, (_, index) => `older ${index}`));
+  const secret = ["gh", "p_", "A1b2".repeat(9)].join("");
+  await host.commentOnPullRequest({ number, body: `- a line with ${secret}\n\n<!-- nightcrew:handoff attempt=x kind=review -->` });
+  const listed = await host.pullRequestComments(number);
+  assert.equal(listed.length, 151, "both pages");
+  assert.equal(listed.at(-1), "- a line with [masked]\n\n<!-- nightcrew:handoff attempt=x kind=review -->");
+  const writes = fake.http.requests.filter(({ method }) => method === "POST").map(({ url }) => new URL(url, fake.origin).pathname);
+  assert.ok(writes.includes(`/repos/${REPO}/issues/${number}/comments`), writes.join(", "));
+  await assert.rejects(host.pullRequestComments(99), /answered 404/u);
+  await assert.rejects(host.commentOnPullRequest({ number: 0, body: "x" }), /whole number/u);
+});
+
 test("opening a pull request that already exists finds the existing one", async (t) => {
   const { fake, host, context } = await setUp(t);
   const sha = await fake.commit("the candidate");

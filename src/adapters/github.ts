@@ -24,6 +24,9 @@ const CHECK_RUNS_PAGE = 100;
 /** More check runs than this on one commit is no answer. */
 const MAX_CHECK_RUN_PAGES = 10;
 const MAX_TEXT_CHARACTERS = 3_990;
+const COMMENTS_PAGE = 100;
+/** More comments than this on one pull request is no answer. */
+const MAX_COMMENT_PAGES = 10;
 const SHA = /^[0-9a-f]{40}$/u;
 /** git's own client messages for a 401 or 403, read with LC_ALL=C. */
 const GIT_REFUSED = /The requested URL returned error: (40[13])|Authentication failed|Invalid username or (?:password|token)/u;
@@ -147,6 +150,13 @@ const isPull = (value: unknown): value is GitHubPull =>
   isTime(value["created_at"]);
 
 const isMerged = (value: unknown): value is { merged: boolean } => isObject(value) && typeof value["merged"] === "boolean";
+
+const isComment = (value: unknown): value is { body: string } => isObject(value) && isString(value["body"]);
+
+const pullNumber = (number: number): number => {
+  if (!Number.isSafeInteger(number) || number < 1) throw new Error("A pull request number is a whole number from 1.");
+  return number;
+};
 
 const isCheckRun = (value: unknown): value is GitHubCheckRun =>
   isObject(value) &&
@@ -334,5 +344,26 @@ export class GitHub implements CodeHost {
       throw new HeadChangedError(`GitHub refused to update pull request ${number}, because its head is not ${expectedHeadSha}`);
     }
     throw new Error(`GitHub did not update pull request ${number} (${answer.status}).`);
+  }
+
+  /** The conversation of a pull request is its issue's comments, every page of them. */
+  async pullRequestComments(number: number): Promise<readonly string[]> {
+    const path = `${this.repoPath}/issues/${pullNumber(number)}/comments`;
+    const bodies: string[] = [];
+    for (let page = 1; page <= MAX_COMMENT_PAGES; page += 1) {
+      const found = await this.http.getJson({ path, query: { per_page: COMMENTS_PAGE, page } }, arrayOf(isComment), "the comments of a pull request");
+      if (found === undefined) throw this.http.noAnswer(`pull request ${number} was not found`);
+      bodies.push(...found.map(({ body }) => body));
+      if (found.length < COMMENTS_PAGE) return bodies;
+    }
+    throw this.http.noAnswer(`pull request ${number} has more than ${MAX_COMMENT_PAGES * COMMENTS_PAGE} comments`);
+  }
+
+  /** One comment on the pull request's conversation, masked and cut short. */
+  async commentOnPullRequest({ number, body }: { readonly number: number; readonly body: string }): Promise<void> {
+    const text = limitText(this.http.mask(body), MAX_TEXT_CHARACTERS);
+    const answer = await this.http.request({ method: "POST", path: `${this.repoPath}/issues/${pullNumber(number)}/comments`, json: { body: text } });
+    if (answer.status !== 201) throw new Error(`GitHub did not add the comment to pull request ${number} (${answer.status}).`);
+    this.http.parse(answer, isComment, "the new comment");
   }
 }

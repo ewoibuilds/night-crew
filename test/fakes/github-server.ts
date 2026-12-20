@@ -91,6 +91,8 @@ type Access = "write" | "read" | undefined;
  */
 export class FakeGitHub {
   readonly pulls: FakePull[] = [];
+  /** The comment bodies on each pull request's conversation, by its number, oldest first. */
+  readonly comments = new Map<number, string[]>();
   readonly options: FakeGitHubOptions = {
     scopes: "repo",
     login: "crew-bot",
@@ -223,6 +225,8 @@ export class FakeGitHub {
       return { status: 200, body: list };
     }
     if (path === `${repo}/pulls` && request.method === "POST") return this.open(JSON.parse(request.body) as Record<string, unknown>);
+    const comments = /^\/repos\/[^/]+\/[^/]+\/issues\/(\d+)\/comments$/u.exec(path);
+    if (comments !== null) return this.commentsOf(Number(comments[1]), request, url);
     const checks = /^\/repos\/[^/]+\/[^/]+\/commits\/([0-9a-f]{40})\/check-runs$/u.exec(path);
     if (checks !== null) return this.checks(checks[1] ?? "", url);
     const pull = /^\/repos\/[^/]+\/[^/]+\/pulls\/(\d+)(\/merge|\/update-branch)?$/u.exec(path);
@@ -242,6 +246,21 @@ export class FakeGitHub {
     const shown = all.slice((page - 1) * size, page * size);
     return { status: 200, body: { total_count: all.length, check_runs: shown.map((run, index) => ({ id: index + 1, head_sha: sha, app: { slug: "github-actions" }, started_at: "2026-12-01T00:00:00Z", ...run })) } };
   }
+  /** A pull request's conversation: its issue's comments, listed by page or added one at a time. */
+  private commentsOf(number: number, request: Recorded, url: URL): { status: number; body: unknown } {
+    if (!this.pulls.some((pull) => pull.number === number)) return { status: 404, body: { message: "Not Found" } };
+    const all = this.comments.get(number) ?? [];
+    if (request.method === "POST") {
+      const body = String((JSON.parse(request.body) as Record<string, unknown>)["body"]);
+      this.comments.set(number, [...all, body]);
+      return { status: 201, body: { id: all.length + 1, body } };
+    }
+    if (request.method !== "GET") return { status: 404, body: { message: "Not Found" } };
+    const size = Number(url.searchParams.get("per_page") ?? "30");
+    const page = Number(url.searchParams.get("page") ?? "1");
+    return { status: 200, body: all.slice((page - 1) * size, page * size).map((body, index) => ({ id: index + 1, body })) };
+  }
+
   private async isAncestor(ancestor: string, sha: string): Promise<boolean> {
     return git(this.bare, "merge-base", "--is-ancestor", ancestor, sha).then(() => true, () => false);
   }

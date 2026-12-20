@@ -8,6 +8,7 @@ import { noteSwitches } from "../process/switches.js";
 import { settleAttempt } from "../omega/attempt-commands.js";
 import type { JobRun } from "../omega/job-run.js";
 import { checkMainAfterMerge } from "../omega/main-gate.js";
+import { postReviewHandoff } from "../omega/pr-comments.js";
 import { usedUpLimits } from "../omega/rounds.js";
 import { askAdapter, timeOf, type CrewServices } from "../omega/services.js";
 import { resolveIntent, settle, sideEffect } from "../omega/side-effects.js";
@@ -131,6 +132,8 @@ export async function push(run: JobRun): Promise<StepResult> {
 export async function openPr(run: JobRun): Promise<StepResult> {
   const settled = await settle(run, sideEffect(run, "open_pr"));
   if ("refused" in settled) return parked(settled.refused.reason, settled.refused.note);
+  // Best effort: the comment never changes what this step decides.
+  await postReviewHandoff(run, Number(settled.done));
   return passed(`pull request ${settled.done} is open`, { details: { prNumber: Number(settled.done) } });
 }
 
