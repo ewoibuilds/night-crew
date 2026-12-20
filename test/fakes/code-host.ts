@@ -5,9 +5,13 @@ import {
   type CheckRun,
   type CodeHost,
   type PullRequest,
+  type PullRequestComment,
 } from "../../src/adapters/types.js";
 import type { Clock } from "../../src/util/clock.js";
 import type { FakePullRequest, FakeWorld } from "./world.js";
+
+/** The account of the crew's token, unless the world names another. */
+export const FAKE_LOGIN = "crew-bot";
 
 const publicPart = ({ number, status, headSha, createdAt }: FakePullRequest): PullRequest => ({ number, status, headSha, createdAt });
 
@@ -117,16 +121,22 @@ export class FakeCodeHost implements CodeHost {
     this.world.analyseUpdate(found.branch, sha);
   }
 
-  async pullRequestComments(number: number): Promise<readonly string[]> {
+  async pullRequestComments(number: number): Promise<readonly PullRequestComment[]> {
     this.find(number);
     return this.world.state.comments?.[String(number)] ?? [];
+  }
+
+  async ownLogin(): Promise<string> {
+    if (this.world.state.loginFails === true) throw new Error("GET /user answered 503: Service Unavailable");
+    return this.world.state.login ?? FAKE_LOGIN;
   }
 
   async commentOnPullRequest({ number, body }: { readonly number: number; readonly body: string }): Promise<void> {
     this.world.count("comment", String(number));
     this.find(number);
     if (this.world.state.commentsFail === true) throw new Error("GitHub did not add the comment (500).");
-    this.world.change(({ comments }) => ({ comments: { ...comments, [String(number)]: [...(comments?.[String(number)] ?? []), body] } }));
+    const author = this.world.state.login ?? FAKE_LOGIN;
+    this.world.change(({ comments }) => ({ comments: { ...comments, [String(number)]: [...(comments?.[String(number)] ?? []), { body, author }] } }));
   }
 
   private find(number: number): FakePullRequest {

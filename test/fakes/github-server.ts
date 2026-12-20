@@ -91,8 +91,8 @@ type Access = "write" | "read" | undefined;
  */
 export class FakeGitHub {
   readonly pulls: FakePull[] = [];
-  /** The comment bodies on each pull request's conversation, by its number, oldest first. */
-  readonly comments = new Map<number, string[]>();
+  /** The comments on each pull request's conversation, by its number, oldest first. A new one is by `login`. */
+  readonly comments = new Map<number, { body: string; author: string }[]>();
   readonly options: FakeGitHubOptions = {
     scopes: "repo",
     login: "crew-bot",
@@ -252,13 +252,15 @@ export class FakeGitHub {
     const all = this.comments.get(number) ?? [];
     if (request.method === "POST") {
       const body = String((JSON.parse(request.body) as Record<string, unknown>)["body"]);
-      this.comments.set(number, [...all, body]);
-      return { status: 201, body: { id: all.length + 1, body } };
+      const author = this.options.login;
+      this.comments.set(number, [...all, { body, author }]);
+      return { status: 201, body: { id: all.length + 1, body, user: { login: author } } };
     }
     if (request.method !== "GET") return { status: 404, body: { message: "Not Found" } };
     const size = Number(url.searchParams.get("per_page") ?? "30");
     const page = Number(url.searchParams.get("page") ?? "1");
-    return { status: 200, body: all.slice((page - 1) * size, page * size).map((body, index) => ({ id: index + 1, body })) };
+    const shown = all.slice((page - 1) * size, page * size);
+    return { status: 200, body: shown.map(({ body, author }, index) => ({ id: (page - 1) * size + index + 1, body, user: { login: author } })) };
   }
 
   private async isAncestor(ancestor: string, sha: string): Promise<boolean> {

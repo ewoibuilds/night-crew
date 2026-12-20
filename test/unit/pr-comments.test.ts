@@ -1,12 +1,14 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
-import type { CrewAdapters } from "../../src/adapters/types.js";
+import { test, type TestContext } from "node:test";
+import type { CrewAdapters, PullRequestComment } from "../../src/adapters/types.js";
 import { crash } from "../support/crash.js";
 import { TestNight } from "../support/night.js";
 
 const LINKS = { githubRepo: "owner/fork", sonarProject: "owner_fork" };
 
-const commentsOf = (night: TestNight, pr = 1): readonly string[] => night.world.state.comments?.[String(pr)] ?? [];
+const authoredOf = (night: TestNight, pr = 1): readonly PullRequestComment[] => night.world.state.comments?.[String(pr)] ?? [];
+
+const commentsOf = (night: TestNight, pr = 1): readonly string[] => authoredOf(night, pr).map(({ body }) => body);
 
 const results = (night: TestNight): string[] => night.events("pr.comment").map(({ result, data }) => `${String(data?.["kind"])} ${result}`);
 
@@ -60,6 +62,48 @@ test("after a crash right after the post, the restart finds the marker and posts
   assert.equal(comments.filter((body) => body.includes("kind=review")).length, 1, "one review comment");
   assert.equal(comments.filter((body) => body.includes("kind=gate")).length, 1, "one gate comment");
   assert.deepEqual(results(night), ["review posted", "review already_posted", "gate posted"]);
+});
+
+/** Crashes right after the review comment is posted, leaves the comments `keep` makes of it, and runs to the end. */
+async function restartWith(t: TestContext, keep: (posted: PullRequestComment) => PullRequestComment[]): Promise<TestNight> {
+  const night = TestNight.with(t, { 1: {} });
+  night.world.change(() => ({ login: "nightcrew-bot" }));
+  await crash(night, "pr.comment:review", LINKS);
+  const [posted, ...more] = authoredOf(night);
+  assert.deepEqual(more, []);
+  assert.equal(posted?.author, "nightcrew-bot");
+  night.world.change(() => ({ comments: { "1": keep(posted ?? { body: "", author: "" }) } }));
+  assert.equal(await night.run(LINKS), "window_closed");
+  assert.deepEqual(night.jobs().map(({ state }) => state), ["MERGED"]);
+  return night;
+}
+
+const authorsAndKinds = (night: TestNight): string[] => authoredOf(night).map(({ author, body }) => `${author} ${/kind=(\w+)/u.exec(body)?.[1]}`);
+
+test("a marker copied into someone else's comment does not stop the post", async (t) => {
+  const night = await restartWith(t, ({ body }) => [{ body, author: "someone-else" }]);
+  assert.deepEqual(authorsAndKinds(night), ["someone-else review", "nightcrew-bot review", "nightcrew-bot gate"]);
+  assert.deepEqual(results(night), ["review posted", "review posted", "gate posted"]);
+});
+
+test("the crew's own marker stops the post, whoever else copied it", async (t) => {
+  const night = await restartWith(t, (posted) => [{ body: posted.body, author: "someone-else" }, posted]);
+  assert.deepEqual(authorsAndKinds(night), ["someone-else review", "nightcrew-bot review", "nightcrew-bot gate"]);
+  assert.deepEqual(results(night), ["review posted", "review already_posted", "gate posted"]);
+});
+
+test("a login that cannot be read skips each comment with the reason and posts nothing", async (t) => {
+  const plain = TestNight.with(t, { 1: {} });
+  const blind = TestNight.with(t, { 1: {} });
+  blind.world.change(() => ({ loginFails: true }));
+  assert.equal(await plain.run(LINKS), "window_closed");
+  assert.equal(await blind.run(LINKS), "window_closed");
+  assert.deepEqual(blind.jobs(), plain.jobs());
+  assert.deepEqual(commentsOf(blind), []);
+  assert.equal(blind.world.calls("comment").length, 0, "never posted blindly");
+  const skipped = blind.events("pr.comment");
+  assert.deepEqual(skipped.map(({ result, data }) => [data?.["kind"], result]), [["review", "skipped"], ["gate", "skipped"]]);
+  assert.match(String(skipped[0]?.data?.["reason"]), /GET \/user answered 503/u);
 });
 
 test("a comment GitHub refuses is one skipped line and changes nothing else in the night", async (t) => {

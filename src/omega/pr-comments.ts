@@ -17,7 +17,8 @@ function whyFailed(run: JobRun, error: unknown): string {
 
 /**
  * Posts one handoff comment on the pull request, at most once: the comments are listed first, and the comment is posted
- * only when none carries its marker, so a crash and a resume never post it twice and never skip it. It is best effort:
+ * only when none of the crew's own carries its marker, so a crash and a resume never post it twice and never skip it.
+ * A marker in a comment by any other account does not count: the fork is public, and anyone can copy one. It is best effort:
  * a failure is one `pr.comment` line with the result `skipped`, and nothing else changes. Only a stop of the crew ends
  * it early, and the step then runs again after the restart.
  */
@@ -33,8 +34,9 @@ async function post(run: JobRun, kind: HandoffKind, prNumber: number, build: () 
       line("skipped", { reason: "a fact of the comment was not recorded or does not fit its pattern" });
       return;
     }
-    const bodies = await adapters.codeHost.pullRequestComments(prNumber);
-    if (bodies.some((text) => text.includes(marker))) {
+    const own = await adapters.codeHost.ownLogin();
+    const comments = await adapters.codeHost.pullRequestComments(prNumber);
+    if (comments.some(({ author, body: text }) => author === own && text.includes(marker))) {
       line("already_posted");
       return;
     }

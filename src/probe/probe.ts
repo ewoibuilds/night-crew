@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CredentialError } from "../adapters/ask.js";
-import { GIT_TOKEN_VARIABLE, GitHub, gitRefusal, gitRemoteInvocation, type GitHubSettings } from "../adapters/github.js";
+import { GIT_TOKEN_VARIABLE, GitHub, gitRefusal, gitRemoteInvocation, isGitHubUser, type GitHubSettings } from "../adapters/github.js";
 import { isCount, isObject, isString } from "../adapters/http.js";
 import { SonarQube, type SonarSettings } from "../adapters/sonarqube.js";
 import { buildBlocks } from "../notify/blocks.js";
@@ -114,7 +114,7 @@ export class Probe {
     await this.check("Login", async () => {
       const answer = await this.github.http.request({ path: "/user" });
       scopes = answer.headers.get("x-oauth-scopes");
-      const user = this.github.http.parse(answer, (value): value is { login: string } => isObject(value) && isString(value["login"]), "the user");
+      const user = this.github.http.parse(answer, isGitHubUser, "the user");
       login = user.login;
       return `the token belongs to ${login}`;
     });

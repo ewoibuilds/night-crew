@@ -12,6 +12,7 @@ import {
   type CheckRun,
   type CodeHost,
   type PullRequest,
+  type PullRequestComment,
 } from "./types.js";
 
 export const GITHUB_API = "https://api.github.com";
@@ -151,7 +152,11 @@ const isPull = (value: unknown): value is GitHubPull =>
 
 const isMerged = (value: unknown): value is { merged: boolean } => isObject(value) && typeof value["merged"] === "boolean";
 
-const isComment = (value: unknown): value is { body: string } => isObject(value) && isString(value["body"]);
+/** The account behind a token, from `GET /user`, or the author of a comment. */
+export const isGitHubUser = (value: unknown): value is { login: string } => isObject(value) && isString(value["login"]) && value["login"] !== "";
+
+const isComment = (value: unknown): value is { body: string; user: { login: string } } =>
+  isObject(value) && isString(value["body"]) && isGitHubUser(value["user"]);
 
 const pullNumber = (number: number): number => {
   if (!Number.isSafeInteger(number) || number < 1) throw new Error("A pull request number is a whole number from 1.");
@@ -193,6 +198,8 @@ const refPath = (branch: string): string => branch.split("/").map(encodeURICompo
 export class GitHub implements CodeHost {
   readonly http: HttpClient;
   private readonly repoPath: string;
+  /** Kept once read: the token, and so its account, stays the same for the run. A failed read is asked again. */
+  private login: string | undefined;
 
   constructor(private readonly options: GitHubOptions) {
     const { settings, clock, signal, mask, timeoutMs } = options;
@@ -347,16 +354,25 @@ export class GitHub implements CodeHost {
   }
 
   /** The conversation of a pull request is its issue's comments, every page of them. */
-  async pullRequestComments(number: number): Promise<readonly string[]> {
+  async pullRequestComments(number: number): Promise<readonly PullRequestComment[]> {
     const path = `${this.repoPath}/issues/${pullNumber(number)}/comments`;
-    const bodies: string[] = [];
+    const comments: PullRequestComment[] = [];
     for (let page = 1; page <= MAX_COMMENT_PAGES; page += 1) {
       const found = await this.http.getJson({ path, query: { per_page: COMMENTS_PAGE, page } }, arrayOf(isComment), "the comments of a pull request");
       if (found === undefined) throw this.http.noAnswer(`pull request ${number} was not found`);
-      bodies.push(...found.map(({ body }) => body));
-      if (found.length < COMMENTS_PAGE) return bodies;
+      comments.push(...found.map(({ body, user }) => ({ body, author: user.login })));
+      if (found.length < COMMENTS_PAGE) return comments;
     }
     throw this.http.noAnswer(`pull request ${number} has more than ${MAX_COMMENT_PAGES * COMMENTS_PAGE} comments`);
+  }
+
+  /** `GET /user` with the crew's own token: no other token and no other permission. */
+  async ownLogin(): Promise<string> {
+    if (this.login !== undefined) return this.login;
+    const user = await this.http.getJson({ path: "/user" }, isGitHubUser, "the user");
+    if (user === undefined) throw this.http.noAnswer("GET /user named no account");
+    this.login = user.login;
+    return user.login;
   }
 
   /** One comment on the pull request's conversation, masked and cut short. */
