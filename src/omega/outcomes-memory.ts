@@ -73,6 +73,16 @@ export class OutcomesMemory {
     return failures;
   }
 
+  /** Per rule, how many earlier jobs merged, so the Planner sees which rules the crew has proven. */
+  async mergesByRule(rules: readonly string[]): Promise<Map<string, number>> {
+    const merges = new Map<string, number>();
+    for (const rule of new Set(rules)) {
+      const outcomes = await this.outcomesOf(rule);
+      merges.set(rule, outcomes.filter(({ content }) => content.startsWith(`${rule} ended MERGED `)).length);
+    }
+    return merges;
+  }
+
   /** Per rule, how many jobs ran a second candidate and how many of those merged, so the Planner sees whether it pays off. */
   async secondCandidateByRule(rules: readonly string[]): Promise<Map<string, SecondCandidateCount>> {
     const counts = new Map<string, SecondCandidateCount>();
