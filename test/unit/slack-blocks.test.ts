@@ -103,6 +103,7 @@ function longReport(parked: number): ReportFacts {
     alsoHappened: [],
     changes: [],
     signOffs: [],
+    crew: {},
     followUps: { empty: true, items: [] },
     timeline: [],
     cost: "not reported",

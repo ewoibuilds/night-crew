@@ -9,6 +9,7 @@ import type { MachineFacts } from "../../src/doctor/machine.js";
 import { preflightChecks, runPreflight, slackProblem, type Exec, type ExecResult, type PreflightOptions } from "../../src/preflight/preflight.js";
 import { createMask } from "../../src/runlog/mask.js";
 import { tempFolder } from "../support/files.js";
+import { voiceFiles } from "../support/voice-models.js";
 
 const SHA = "a".repeat(40);
 const HEALTHY: MachineFacts = { platform: "linux", nodeVersion: "22.18.0", freeDisk: 10_000, availableMemory: 4_000 };
@@ -107,6 +108,17 @@ test("a healthy host passes, and the smoke run starts each venv's python through
   const tirion = place.calls.filter(({ command }) => command === place.host.tirion);
   assert.deepEqual(tirion.map(({ args }) => args), [["providers", "show", FIXER_MODEL.providerProfile, "--json"]], "each profile once");
   assert.deepEqual(Object.keys(tirion[0]?.env ?? {}).sort(), ["HOME", "LANG", "PATH", "TIRION_HOME"]);
+});
+
+test("the voice is optional: no voice venv passes, and model files that do not match give one warning, never a problem", async (t) => {
+  const place = healthyHost(t);
+  const files = voiceFiles(join(place.root, "crew"), "mismatch");
+  const host: HostPaths = { ...place.host, voice: { ...place.host.voice, models: files.models } };
+  assert.deepEqual(await preflight(optionsFor(place, { host, voiceScripts: files.scripts })), { problems: [], warnings: [] }, "no voice venv");
+  program(join(host.voice.venv, "bin", "python"));
+  const outcome = await preflight(optionsFor(place, { host, voiceScripts: files.scripts }));
+  assert.deepEqual(outcome.problems, []);
+  assert.deepEqual(outcome.warnings, ["voice: the Kokoro model files do not match voice/SHA256SUMS (kokoro-v1.0.int8.onnx, voices-v1.0.bin); the night uses flite for the morning briefing"]);
 });
 
 /** Each case breaks one thing on a healthy host. */

@@ -19,6 +19,7 @@ import {
   NOTHING_WENT_WELL,
   NOTHING_WENT_WRONG,
   utcClock,
+  type CrewTally,
   type NightTone,
   type ReportChange,
   type ReportItem,
@@ -228,6 +229,7 @@ class Report {
       alsoHappened: also,
       changes,
       signOffs: this.story.signOffs(),
+      crew: this.story.crewTally(),
       ...(close === undefined ? {} : { closestCall: close }),
       followUps: { empty: follow.length === 0, items: textItems(follow.length === 0 ? [NO_FOLLOW_UPS] : follow) },
       timeline: this.story.timeline(),
@@ -450,6 +452,8 @@ export interface ReportFacts {
   /** One per merged job. */
   readonly changes: readonly ReportChange[];
   readonly signOffs: readonly string[];
+  /** What each role did, as figures: the sign-offs and the morning briefing are worded from it. */
+  readonly crew: CrewTally;
   /** Only when nothing went wrong, and only when the log holds a near miss. */
   readonly closestCall?: string;
   readonly followUps: ReportList;
@@ -536,13 +540,21 @@ export function writeNightPage(
   writeFileAtomic(safePath(runsFolder, html), mask(page));
 }
 
-/** The voice note beside the page, by its file name, with its transcript lines when the transcript is there too. */
+/** The transcript's last line when it names the engine that made the briefing, as `transcriptOf` writes it. */
+const ENGINE_CREDIT = /^Voices made offline by (Kokoro|flite)\.$/u;
+
+/**
+ * The briefing beside the page, by its file name, with its transcript lines when the transcript is there too. The line
+ * that names the engine is taken out of the lines and shown as the transcript's small print.
+ */
 function voiceOf(runsFolder: string, wav: string, transcript: string): VoiceOnPage | undefined {
   if (!existsSync(safePath(runsFolder, wav))) return undefined;
   const text = safePath(runsFolder, transcript);
-  const lines = existsSync(text) ? readFileSync(text, "utf8").split("\n").filter((line) => line.trim() !== "") : [];
+  const all = existsSync(text) ? readFileSync(text, "utf8").split("\n").filter((line) => line.trim() !== "") : [];
+  const engine = ENGINE_CREDIT.exec(all.at(-1) ?? "")?.[1];
+  const lines = engine === undefined ? all : all.slice(0, -1);
   const seconds = wavSeconds(readFileSync(safePath(runsFolder, wav)));
-  return { wav: basename(wav), lines, ...(seconds === undefined ? {} : { seconds }) };
+  return { wav: basename(wav), lines, ...(engine === undefined ? {} : { credit: `voices made offline by ${engine}` }), ...(seconds === undefined ? {} : { seconds }) };
 }
 
 /** A WAV file's length from its `fmt ` byte rate and its `data` size, or undefined when the header is not a plain RIFF WAVE. */

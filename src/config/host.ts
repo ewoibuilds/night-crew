@@ -13,6 +13,11 @@ export interface HostPaths {
   readonly gitleaks: string;
   /** Made before the night from a lockfile with hashes. Nothing is installed in them during a night. */
   readonly venvs: { readonly py310: string; readonly py314: string; readonly verify: string };
+  /**
+   * The optional voice venv (`<venvs>/voice`) with kokoro-onnx, and the folder that holds the Kokoro model files. When
+   * either is missing, the morning briefing is made with flite.
+   */
+  readonly voice: { readonly venv: string; readonly models: string };
   /** The uv-managed Python builds the venv interpreters link into. */
   readonly uvPython: string;
   /** Tirion's own settings folder, the only Tirion state a child is told about. */
@@ -29,6 +34,7 @@ export const HOST_SETTINGS = {
   tirion: "NIGHTCREW_TIRION",
   gitleaks: "NIGHTCREW_GITLEAKS",
   venvs: "NIGHTCREW_VENVS_DIR",
+  voiceModels: "NIGHTCREW_VOICE_MODELS",
   uvPython: "NIGHTCREW_UV_PYTHON_DIR",
   tirionHome: "NIGHTCREW_TIRION_HOME",
 } as const;
@@ -61,6 +67,7 @@ export function hostPaths(env: Env): HostPaths {
     tirion: absolute(env, HOST_SETTINGS.tirion, join(binDir, "tirion")),
     gitleaks: absolute(env, HOST_SETTINGS.gitleaks, join(binDir, "gitleaks")),
     venvs: { py310: join(venvs, "py310"), py314: join(venvs, "py314"), verify: join(venvs, "verify") },
+    voice: { venv: join(venvs, "voice"), models: absolute(env, HOST_SETTINGS.voiceModels, join(venvs, "voice-models")) },
     uvPython: absolute(env, HOST_SETTINGS.uvPython, join(home, ".local", "share", "uv", "python")),
     tirionHome: absolute(env, HOST_SETTINGS.tirionHome, join(home, ".tirion")),
     childPath: path === "" ? [binDir, "/usr/local/bin", "/usr/bin", "/bin"].join(":") : path,

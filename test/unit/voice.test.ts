@@ -74,16 +74,26 @@ test("a long run of dots and slashes is read fast, as the file at its end or as 
   assert.ok(performance.now() - started < 1000, "read in under a second");
 });
 
-test("the script has 5 to 8 lines and at most 900 characters, however long the sign-offs are", () => {
+test("the script has 5 to 8 lines and at most 900 characters, however busy the night was", () => {
   const facts = reportFacts(cleanNight(), "UTC");
   const counts = (script: ReturnType<typeof voiceScript>): [number, number] => [script.length, script.map(({ text }) => text).join("\n").length];
   const [lines, chars] = counts(voiceScript(facts));
   assert.ok(lines >= 5 && lines <= 8 && chars <= MAX_SCRIPT_CHARS, `${lines} lines, ${chars} characters`);
-  const long: ReportFacts = { ...facts, signOffs: Array.from({ length: 9 }, (_, index) => `Scout: ${"read many issues ".repeat(20)}${index}`) };
-  const [longLines, longChars] = counts(voiceScript(long));
-  assert.ok(longLines >= 5 && longLines <= 8, `${longLines} lines`);
-  assert.ok(longChars <= MAX_SCRIPT_CHARS, `${longChars} characters`);
-  const none: ReportFacts = { ...facts, signOffs: [] };
+  const big = 123_456_789;
+  const crew = {
+    scout: { open: big, picked: big },
+    fixer: { attempts: big, passed: big },
+    reviewer: { reviewed: big, refused: big },
+    breaker: { ran: 0, steps: big },
+    verifier: { commits: big },
+    supervisor: { merged: big, held: big },
+    watchdog: { down: big },
+  };
+  const busy: ReportFacts = { ...facts, headline: `Rough night: ${"the crew worked through a long list, ".repeat(8)}and 1 thing needs you.`, crew };
+  const [busyLines, busyChars] = counts(voiceScript(busy));
+  assert.ok(busyLines >= 5 && busyLines <= 8, `${busyLines} lines`);
+  assert.ok(busyChars <= MAX_SCRIPT_CHARS, `${busyChars} characters`);
+  const none: ReportFacts = { ...facts, crew: {} };
   assert.equal(voiceScript(none).length, 5, "short nights are filled to five lines");
 });
 
@@ -99,13 +109,13 @@ function streakNight(critical = false): ReportFacts {
 
 test("the closing line says what the flags and the headline say: nothing, one serious flag, or a critical item first", () => {
   const closing = (facts: ReportFacts): string => voiceScript(facts).findLast(({ agent }) => agent === "Supervisor")?.text ?? "";
-  assert.equal(closing(reportFacts(cleanNight(), "UTC")), "Nothing needs you. Go get coffee.");
+  assert.equal(closing(reportFacts(cleanNight(), "UTC")), "Nothing needs you this morning. Go get a coffee.");
   const serious = streakNight();
   assert.match(serious.headline, /one thing to check: candidates failed in a row with the same exit code\.$/u);
   assert.equal(closing(serious), "One thing to check: candidates failed in a row with the same exit code.");
   const critical = streakNight(true);
   assert.equal(closing(critical), "2 things to check, first: A critical item.");
-  for (const script of [voiceScript(serious), voiceScript(critical)]) assert.ok(!script.some(({ text }) => text.includes("Go get coffee")));
+  for (const script of [voiceScript(serious), voiceScript(critical)]) assert.ok(!script.some(({ text }) => /go get (?:a )?coffee|nothing needs you/iu.test(text)));
 });
 
 test("a headline over 160 characters is read as its first clause, and the transcript keeps it whole", () => {
@@ -149,7 +159,7 @@ test("ffmpeg is called with an argument array through nice, the flite filter, a 
   const script = voiceScript(reportFacts(cleanNight(), "UTC"));
   const { run, calls } = fakeRunner();
   const result = await writeVoiceNote(folder, script, { run, ffmpeg: FFMPEG, problemWith: always, base: "morning-report-run-clean" });
-  assert.deepEqual(result, { result: "written", wav: "morning-report-run-clean.wav", transcript: "morning-report-run-clean-voice.txt" });
+  assert.deepEqual(result, { result: "written", wav: "morning-report-run-clean.wav", transcript: "morning-report-run-clean-voice.txt", engine: "flite" });
   assert.equal(calls.length, script.length + 2, "a check, one call per line, one join");
   for (const { program, args, options } of calls) {
     assert.equal(program, NICE);
@@ -168,7 +178,9 @@ test("ffmpeg is called with an argument array through nice, the flite filter, a 
   assert.ok(join_.some((arg) => arg.endsWith(`concat=n=${script.length}:v=0:a=1[out]`)));
   assert.deepEqual(join_.slice(-7), ["-ar", "16000", "-ac", "1", "-f", "wav", "morning-report-run-clean-voice-partial.wav"]);
   assert.deepEqual(readdirSync(folder).sort(), ["morning-report-run-clean-voice.txt", "morning-report-run-clean.wav"], "line and partial files are removed");
-  assert.equal(readFileSync(join(folder, "morning-report-run-clean-voice.txt"), "utf8").split("\n")[0], "Reporter: Good morning. This is the Ewoibuilds Night Crew.");
+  const written = readFileSync(join(folder, "morning-report-run-clean-voice.txt"), "utf8").split("\n");
+  assert.equal(written[0], "Reporter: Good morning. This is the Ewoibuilds Night Crew with your handover.");
+  assert.equal(written.at(-2), "Voices made offline by flite.", "the transcript's last line names the engine");
 });
 
 test("a call that times out, a failed call or a missing filter skips the note and leaves no partial file", async (t) => {
@@ -212,7 +224,7 @@ test("a written note is played on the night page, with a download link and the t
   const noted: VoiceResult[] = [];
   const result = await makeVoiceNote({ runsFolder: runs, runId: "run-clean", mask }, { run, ffmpeg: FFMPEG, problemWith: always }, (outcome) => noted.push(outcome));
   assert.deepEqual(noted, [result]);
-  assert.deepEqual(result, { result: "written", wav: files.wav, transcript: files.transcript });
+  assert.deepEqual(result, { result: "written", wav: files.wav, transcript: files.transcript, engine: "flite" });
   const mode = (file: string): number => statSync(join(runs, file)).mode & 0o777;
   for (const file of [files.wav, files.transcript]) assert.equal(mode(file), mode(files.markdown), `${file} has the report files' mode`);
   assert.equal(mode(files.wav), 0o600);
@@ -221,8 +233,12 @@ test("a written note is played on the night page, with a download link and the t
   assert.ok(page.includes('<a href="morning-report-run-clean.wav" rel="noopener noreferrer" download>Download the briefing</a>'));
   assert.ok(page.includes("<h3>The morning briefing</h3>") && page.includes("<summary>Read the briefing</summary>"));
   assert.ok(page.indexOf("<h3>The morning briefing</h3>") > page.indexOf('<figure class="strip"'), "the briefing sits under the strip");
-  assert.ok(page.includes("<li>Reporter: Good morning. This is the Ewoibuilds Night Crew.</li>"));
+  assert.ok(page.includes("<li>Reporter: Good morning. This is the Ewoibuilds Night Crew with your handover.</li>"));
+  assert.ok(page.includes('</ul><p class="muted"><small>voices made offline by flite</small></p></details>'), "the engine is named only in the transcript's small print");
+  assert.ok(!page.includes("<li>Voices made offline"), "the engine line is not a transcript line");
   assert.ok(page.includes("media-src 'self'"));
   const slack = reportContent(reportFacts(lines, "UTC"), "window_closed", files.markdown, files.wav);
-  assert.ok(JSON.stringify(slack.parts.at(-1)).includes(`The voice note of this night: runs/${files.wav}`));
+  const last = JSON.stringify(slack.parts.at(-1));
+  assert.ok(last.includes(`The morning briefing: runs/${files.wav}`), last);
+  assert.ok(!/kokoro|flite/iu.test(last), "Slack does not name the engine");
 });

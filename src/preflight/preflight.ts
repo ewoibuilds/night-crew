@@ -9,6 +9,7 @@ import type { CrewLimits } from "../config/limits.js";
 import { judgeMachine, readMachine, type MachineFacts } from "../doctor/machine.js";
 import { webhookProblem, type Webhooks } from "../notify/slack.js";
 import type { CrewFolders } from "../omega/services.js";
+import { voiceModelWarning } from "../report/kokoro.js";
 import type { Mask } from "../runlog/mask.js";
 import { limitText } from "../util/limit-text.js";
 
@@ -98,6 +99,11 @@ export interface PreflightOptions {
    * outage and the night waits for the model, as it does mid-night. Every other profile's check is still a problem.
    */
   readonly unreachableProfile?: string;
+  /**
+   * The crew's `voice/` folder, with the `SHA256SUMS` of the Kokoro model files. The voice is optional: its check only
+   * warns, and only when the model files are there and do not match, so the night uses flite.
+   */
+  readonly voiceScripts?: string;
   readonly clone: ClonePreflight;
   readonly codeHost: Pick<CodeHost, "mainHead">;
   readonly gate: Pick<QualityGate, "read">;
@@ -246,7 +252,13 @@ export function preflightChecks(options: PreflightOptions): PreflightCheck[] {
       },
     },
     { name: "slack", run: options.slack, warnOnly: true },
+    ...(options.voiceScripts === undefined ? [] : [voiceCheck(host, options.voiceScripts)]),
   ];
+}
+
+function voiceCheck(host: HostPaths, scripts: string): PreflightCheck {
+  const { venv, models } = host.voice;
+  return { name: "voice", run: async () => voiceModelWarning({ python: join(venv, "bin", "python"), models, scripts }), warnOnly: true };
 }
 
 /** Every webhook that is set has the right form, and Slack's host name resolves. Nothing is sent. */

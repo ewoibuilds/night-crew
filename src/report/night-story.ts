@@ -36,6 +36,23 @@ export const NOT_RECORDED = "not recorded";
 /** Lines that say the crew is awake. They never end a wait. */
 const ALIVE = "crew.alive";
 
+/**
+ * What each role did tonight, as figures from the log. The written sign-offs and the spoken morning briefing are both
+ * worded from it. A role with nothing in the log is left out.
+ */
+export interface CrewTally {
+  /** `open` is left out when the count was not recorded, `picked` when no plan step ran. */
+  readonly scout?: { readonly open?: number; readonly picked?: number };
+  readonly fixer?: { readonly attempts: number; readonly passed: number };
+  readonly reviewer?: { readonly reviewed: number; readonly refused: number };
+  /** `ran` counts the candidates a behaviour check ran for, `steps` the break steps that ran at all. */
+  readonly breaker?: { readonly ran: number; readonly steps: number };
+  readonly verifier?: { readonly commits: number };
+  readonly supervisor?: { readonly merged: number; readonly held: number };
+  /** `down` is 0 when the Watchdog only saw the crew alive. */
+  readonly watchdog?: { readonly down: number };
+}
+
 /** Why a job was parked, in plain words. The record type makes a new park reason need its words. */
 const PARK_WORDS: Readonly<Record<ParkReason, string>> = {
   attempts_exhausted: "every candidate failed",
@@ -898,38 +915,52 @@ export class NightStory {
     return [...this.lastStates().values()].filter((line) => ["MERGED", HELD].includes(this.stateOf(line))).length;
   }
 
-  /** One short fixed line per role, from what the log recorded. A role with nothing in the log gets no line. */
-  signOffs(): string[] {
-    const lines: string[] = [];
+  /** What each role did, from what the log recorded. A role with nothing in the log is left out. */
+  crewTally(): CrewTally {
     const open = this.openCount("before");
     const plans = this.stepLines("plan");
     const picked = plans.reduce((sum, { data }) => sum + (typeof data?.["planned"] === "number" ? data["planned"] : 0), 0);
-    if (open !== undefined || plans.length > 0) {
-      const read = open === undefined ? "read the open issues (their count was not recorded)" : `read ${plural(open, "open issue")}`;
-      lines.push(`Scout: ${read}${plans.length > 0 ? `, picked ${picked}` : ""}.`);
-    }
     // Only steps that ran count: a step skipped after an earlier failure did no work.
     const fixes = this.ranSteps("fix").length;
-    const accepted = this.accepted();
-    if (fixes > 0) lines.push(`Fixer (Tirion): ${plural(fixes, "attempt")}, ${plural(accepted, "candidate")} passed every check.`);
     const reviews = this.ranSteps("review");
     const refused = reviews.filter((line) => stepResultOf(line) === "failed").length;
-    if (reviews.length > 0) {
-      const verdict = refused === 0 ? "refused none" : `refused ${plural(refused, "fix", "fixes")} and stands by ${refused === 1 ? "it" : "all of them"}`;
-      lines.push(`Reviewer (Tirion, read-only): reviewed ${plural(reviews.length, "candidate")}, ${verdict}.`);
-    }
     // Only a verdict other than not_run means a behaviour check ran. A break step without one claims nothing.
     const breaks = this.ranSteps("break");
     const ran = breaks.filter(({ data }) => typeof data?.["behaviour"] === "string" && data["behaviour"] !== "not_run").length;
-    if (ran > 0) lines.push(`Breaker: ran the same inputs through the old and the new code for ${plural(ran, "candidate")}.`);
-    else if (breaks.length > 0) lines.push(`Breaker: no behaviour check ran for ${plural(breaks.length, "candidate")}, and the report claims none.`);
     const commits = new Set(this.ranSteps("gate").flatMap(({ data }) => (typeof data?.["sha"] === "string" ? [data["sha"]] : [])));
-    if (commits.size > 0) lines.push(`Verifier: read the SonarQube gate on ${plural(commits.size, "exact commit")}.`);
     const { prs, held } = this.counts();
-    if (prs > 0 || held > 0) lines.push(`Supervisor: merged ${plural(prs, "pull request")}${held > 0 ? `, held ${held} for a person` : ""}.`);
     const down = this.named("crew.down").length;
-    if (down > 0) lines.push(`Watchdog: found the crew down ${down === 1 ? "once" : `${down} times`} and wrote it in the log.`);
-    else if (this.named(ALIVE).length > 0) lines.push("Watchdog: nothing to report, which is the point.");
+    return {
+      ...(open !== undefined || plans.length > 0 ? { scout: { ...(open === undefined ? {} : { open }), ...(plans.length > 0 ? { picked } : {}) } } : {}),
+      ...(fixes > 0 ? { fixer: { attempts: fixes, passed: this.accepted() } } : {}),
+      ...(reviews.length > 0 ? { reviewer: { reviewed: reviews.length, refused } } : {}),
+      ...(breaks.length > 0 ? { breaker: { ran, steps: breaks.length } } : {}),
+      ...(commits.size > 0 ? { verifier: { commits: commits.size } } : {}),
+      ...(prs > 0 || held > 0 ? { supervisor: { merged: prs, held } } : {}),
+      ...(down > 0 || this.named(ALIVE).length > 0 ? { watchdog: { down } } : {}),
+    };
+  }
+
+  /** One short fixed line per role, worded from `crewTally`. A role with nothing in the log gets no line. */
+  signOffs(): string[] {
+    const { scout, fixer, reviewer, breaker, verifier, supervisor, watchdog } = this.crewTally();
+    const lines: string[] = [];
+    if (scout !== undefined) {
+      const read = scout.open === undefined ? "read the open issues (their count was not recorded)" : `read ${plural(scout.open, "open issue")}`;
+      lines.push(`Scout: ${read}${scout.picked === undefined ? "" : `, picked ${scout.picked}`}.`);
+    }
+    if (fixer !== undefined) lines.push(`Fixer (Tirion): ${plural(fixer.attempts, "attempt")}, ${plural(fixer.passed, "candidate")} passed every check.`);
+    if (reviewer !== undefined) {
+      const { refused } = reviewer;
+      const verdict = refused === 0 ? "refused none" : `refused ${plural(refused, "fix", "fixes")} and stands by ${refused === 1 ? "it" : "all of them"}`;
+      lines.push(`Reviewer (Tirion, read-only): reviewed ${plural(reviewer.reviewed, "candidate")}, ${verdict}.`);
+    }
+    if (breaker !== undefined && breaker.ran > 0) lines.push(`Breaker: ran the same inputs through the old and the new code for ${plural(breaker.ran, "candidate")}.`);
+    else if (breaker !== undefined) lines.push(`Breaker: no behaviour check ran for ${plural(breaker.steps, "candidate")}, and the report claims none.`);
+    if (verifier !== undefined) lines.push(`Verifier: read the SonarQube gate on ${plural(verifier.commits, "exact commit")}.`);
+    if (supervisor !== undefined) lines.push(`Supervisor: merged ${plural(supervisor.merged, "pull request")}${supervisor.held > 0 ? `, held ${supervisor.held} for a person` : ""}.`);
+    if (watchdog !== undefined && watchdog.down > 0) lines.push(`Watchdog: found the crew down ${watchdog.down === 1 ? "once" : `${watchdog.down} times`} and wrote it in the log.`);
+    else if (watchdog !== undefined) lines.push("Watchdog: nothing to report, which is the point.");
     return lines;
   }
 

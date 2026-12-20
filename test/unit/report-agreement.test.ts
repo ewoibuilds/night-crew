@@ -25,7 +25,7 @@ test("a calm night: every view says nothing needs you", () => {
   const { facts, comicEnd, voiceClosing } = assertReportsAgree(cleanNight(), false);
   assert.match(facts.headline, /nothing needs you urgently\.$/u);
   assert.match(comicEnd, /Nothing needs you\. Go get coffee\.$/u);
-  assert.equal(voiceClosing, "Nothing needs you. Go get coffee.");
+  assert.equal(voiceClosing, "Nothing needs you this morning. Go get a coffee.");
 });
 
 test("a critical issue not fixed needs you in every view", () => {
