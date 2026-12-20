@@ -6,13 +6,20 @@ import type { PullRequest } from "./types.js";
 /** An outside service gave no usable answer. That is unknown, and never read as a no. */
 export class NoAnswerError extends Error {
   override readonly name = "NoAnswerError";
+  /**
+   * The service that gave no answer at all, at the network level or with a 5xx, so an outage of it may have begun.
+   * Undefined when it answered, with a refusal or an answer the crew could not use. A cause that names one passes it on.
+   */
+  readonly outage: string | undefined;
 
   constructor(
     readonly what: string,
     readonly park: ParkReason,
     cause: unknown,
+    outage?: string,
   ) {
     super(`No usable answer about ${what}: ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
+    this.outage = outage ?? (cause instanceof NoAnswerError ? cause.outage : undefined);
   }
 }
 

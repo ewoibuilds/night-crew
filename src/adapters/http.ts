@@ -6,7 +6,8 @@ import { CredentialError, NoAnswerError } from "./ask.js";
 export type Query = Readonly<Record<string, string | number | boolean | undefined>>;
 
 export interface HttpRequest {
-  readonly method?: "GET" | "POST" | "PUT";
+  /** Only a GET or a HEAD is ever sent again: a POST or a PUT may have changed something already. */
+  readonly method?: "GET" | "HEAD" | "POST" | "PUT";
   /** Starts with `/`. It is always read against the client's own origin. */
   readonly path: string;
   readonly query?: Query;
@@ -16,7 +17,46 @@ export interface HttpRequest {
   /** Named in error texts instead of the path, when the path is itself a secret, as a webhook's is. */
   readonly label?: string;
   readonly timeoutMs?: number;
+  /** False sends a GET or a HEAD once, with no retry, as a probe does. */
+  readonly retry?: boolean;
+  /** The longest time from the first try to the end of the last one, retries included. */
+  readonly deadlineMs?: number;
 }
+
+/** One retry of a GET or a HEAD, for one line of the log. It names no query and no header. */
+export interface HttpRetry {
+  readonly service: string;
+  readonly method: string;
+  /** The path without its query, or the request's label. */
+  readonly label: string;
+  /** 1 for the first retry. */
+  readonly retry: number;
+  readonly of: number;
+  readonly waitMs: number;
+  /** The first line of the failure, masked. */
+  readonly error: string;
+}
+
+/**
+ * Hands each retry on to the run log once the crew has opened it. Before that, a retry goes to stderr, which systemd
+ * keeps in the journal.
+ */
+export class RetryRelay {
+  private sink: ((retry: HttpRetry) => void) | undefined;
+
+  readonly onRetry = (retry: HttpRetry): void => {
+    if (this.sink !== undefined) this.sink(retry);
+    else process.stderr.write(`${retryText(retry)}\n`);
+  };
+
+  attach(sink: (retry: HttpRetry) => void): void {
+    this.sink = sink;
+  }
+}
+
+/** The crew's words for one retry: the service, the method, the path and the masked error. */
+export const retryText = ({ service, method, label, retry, of, waitMs, error }: HttpRetry): string =>
+  `${service}: ${method} ${label} is tried again (${retry} of ${of}) in ${Math.ceil(waitMs / 1_000)} s after: ${error}`;
 
 export interface HttpAnswer {
   readonly status: number;
@@ -48,10 +88,25 @@ export interface HttpClientOptions {
   readonly maxBodyBytes?: number;
   /** False returns a limited answer to the caller, which schedules its own retry. Slack's sender uses this. */
   readonly waitForLimits?: boolean;
+  /** The cap of the pause before each retry of a GET or a HEAD. Each pause is a random part of its cap (full jitter). */
+  readonly retryCapsMs?: readonly number[];
+  /** A number from 0 up to 1. Tests pass a fixed one. */
+  readonly random?: () => number;
+  /** Called once before each retry, to write its line. */
+  readonly onRetry?: (retry: HttpRetry) => void;
+  /** The deadline of a request that names none. */
+  readonly deadlineMs?: number;
 }
 
 const SECOND = 1_000;
 export const API_TIMEOUT_MS = 30 * SECOND;
+/** Three retries at most, after pauses of up to 2 s, 8 s and 20 s. */
+export const RETRY_CAPS_MS: readonly number[] = [2 * SECOND, 8 * SECOND, 20 * SECOND];
+export const REQUEST_DEADLINE_MS = 2 * 60 * SECOND;
+/** The methods without side effects. Nothing else is ever sent twice. */
+const SAFE_METHODS: ReadonlySet<string> = new Set(["GET", "HEAD"]);
+/** The answers of a gateway or a service that is down for a moment. */
+const RETRY_STATUSES: ReadonlySet<number> = new Set([502, 503, 504]);
 export const MAX_WAIT_MS = 5 * 60 * SECOND;
 const MAX_BODY_BYTES = 5 * 1024 * 1024;
 const MAX_REDIRECTS = 3;
@@ -75,6 +130,8 @@ export const arrayOf =
 
 const ERROR_TEXT_BYTES = 512;
 const MAX_INNER_ERRORS = 4;
+
+const firstLine = (text: string): string => text.split("\n", 1)[0] ?? "";
 
 const codeOf = (error: Error): string => {
   const code = (error as { code?: unknown }).code;
@@ -111,10 +168,14 @@ export function describeError(error: unknown): string {
 /**
  * The one way the crew talks to an outside service. Every request has a timeout and stops with the crew, never
  * leaves its origin, and turns anything it cannot read into `NoAnswerError`. A refused token is a `CredentialError`.
+ * A GET or a HEAD that failed at the network level or with a 502, 503 or 504 is tried again, never past its deadline
+ * and never after a stop. A failure at the network level or with a 5xx names the service as out (`outage`).
  */
 export class HttpClient {
   readonly origin: string;
   private blockedUntil = 0;
+  /** The failures that a GET or a HEAD may be tried again after. */
+  private readonly retryable = new WeakSet<object>();
 
   constructor(private readonly options: HttpClientOptions) {
     const url = new URL(options.origin);
@@ -132,12 +193,35 @@ export class HttpClient {
   async request(request: HttpRequest): Promise<HttpAnswer> {
     const method = request.method ?? "GET";
     const label = request.label ?? request.path;
-    let url = this.urlOf(request);
+    const { clock, signal, service } = this.options;
+    const url = this.urlOf(request);
+    const deadline = clock.now().getTime() + (request.deadlineMs ?? this.options.deadlineMs ?? REQUEST_DEADLINE_MS);
+    const caps = request.retry === false || !SAFE_METHODS.has(method) ? [] : (this.options.retryCapsMs ?? RETRY_CAPS_MS);
+    for (let retry = 0; ; retry += 1) {
+      try {
+        return await this.requestOnce(method, label, request, url, deadline);
+      } catch (error) {
+        const cap = caps[retry];
+        if (cap === undefined || !(error instanceof NoAnswerError) || !this.retryable.has(error)) throw error;
+        signal.throwIfAborted();
+        const waitMs = Math.floor(Math.min(1, Math.max(0, (this.options.random ?? Math.random)())) * cap);
+        // The pause and at least a second of the next try must end before the deadline.
+        if (clock.now().getTime() + waitMs + SECOND > deadline) throw error;
+        const text = firstLine(error.cause instanceof Error ? error.cause.message : error.message);
+        this.options.onRetry?.({ service, method, label, retry: retry + 1, of: caps.length, waitMs, error: this.mask(text) });
+        await clock.sleep(waitMs, signal);
+        signal.throwIfAborted();
+      }
+    }
+  }
+
+  private async requestOnce(method: string, label: string, request: HttpRequest, first: URL, deadline: number): Promise<HttpAnswer> {
+    let url = first;
     let redirects = 0;
     let waits = 0;
     for (;;) {
       await this.waitForReset(method, label);
-      const answer = await this.send(method, url, request, label);
+      const answer = await this.send(method, url, request, label, deadline);
       if (REDIRECTS.has(answer.status)) {
         redirects += 1;
         url = this.redirectTarget(answer, url, method, label, redirects);
@@ -147,8 +231,9 @@ export class HttpClient {
       if (pause !== undefined) {
         waits += 1;
         const maxWaitMs = this.options.maxWaitMs ?? MAX_WAIT_MS;
-        if (pause > maxWaitMs) throw this.noAnswer(`${method} ${label} asked for a wait of ${Math.ceil(pause / SECOND)} s, longer than ${maxWaitMs / SECOND} s`);
-        if (waits > MAX_WAITS) throw this.noAnswer(`${method} ${label} was still limited after ${MAX_WAITS} waits`);
+        const limited = (text: string): NoAnswerError => (answer.status >= 500 ? this.unreachable(text, false) : this.noAnswer(text));
+        if (pause > maxWaitMs) throw limited(`${method} ${label} asked for a wait of ${Math.ceil(pause / SECOND)} s, longer than ${maxWaitMs / SECOND} s`);
+        if (waits > MAX_WAITS) throw limited(`${method} ${label} was still limited after ${MAX_WAITS} waits`);
         await this.options.clock.sleep(pause, this.options.signal);
         continue;
       }
@@ -158,7 +243,9 @@ export class HttpClient {
       if ((answer.status === 401 || answer.status === 403) && credential !== undefined) {
         throw new CredentialError({ variable: credential.variable, host: new URL(this.origin).host, method, path: label, status: answer.status });
       }
-      throw this.noAnswer(`${method} ${label} answered ${answer.status}: ${this.bodyText(answer.text)}`);
+      const text = `${method} ${label} answered ${answer.status}: ${this.bodyText(answer.text)}`;
+      if (answer.status >= 500) throw this.unreachable(text, RETRY_STATUSES.has(answer.status));
+      throw this.noAnswer(text);
     }
   }
 
@@ -185,6 +272,13 @@ export class HttpClient {
     return new NoAnswerError(this.options.service, "unexplained", new Error(this.mask(text)));
   }
 
+  /** No answer at all: the network failed or the service answered 5xx. `retry` lets a GET or a HEAD try again. */
+  private unreachable(text: string, retry: boolean): NoAnswerError {
+    const error = new NoAnswerError(this.options.service, "unexplained", new Error(this.mask(text)), this.options.service);
+    if (retry) this.retryable.add(error);
+    return error;
+  }
+
   private bodyText(text: string): string {
     return limitText(this.mask(text).replace(/\s+/gu, " ").trim(), ERROR_BODY_BYTES);
   }
@@ -208,10 +302,11 @@ export class HttpClient {
     };
   }
 
-  private async send(method: string, url: URL, request: HttpRequest, label: string): Promise<HttpAnswer> {
-    const { signal } = this.options;
+  private async send(method: string, url: URL, request: HttpRequest, label: string, deadline: number): Promise<HttpAnswer> {
+    const { signal, clock } = this.options;
     signal.throwIfAborted();
-    const timeoutMs = request.timeoutMs ?? this.options.timeoutMs ?? API_TIMEOUT_MS;
+    const own = request.timeoutMs ?? this.options.timeoutMs ?? API_TIMEOUT_MS;
+    const timeoutMs = Math.min(own, Math.max(SECOND, deadline - clock.now().getTime()));
     const timeout = AbortSignal.timeout(timeoutMs);
     const both = AbortSignal.any([timeout, signal]);
     try {
@@ -227,8 +322,8 @@ export class HttpClient {
     } catch (error) {
       if (signal.aborted) throw signal.reason;
       if (error instanceof NoAnswerError) throw error;
-      if (timeout.aborted) throw this.noAnswer(`${method} ${label} took longer than ${timeoutMs} ms`);
-      throw this.noAnswer(`${method} ${label} failed: ${describeError(error)}`);
+      if (timeout.aborted) throw this.unreachable(`${method} ${label} took longer than ${timeoutMs} ms`, true);
+      throw this.unreachable(`${method} ${label} failed: ${describeError(error)}`, true);
     }
   }
 

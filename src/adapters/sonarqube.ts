@@ -1,7 +1,7 @@
 import type { GateReading } from "../domain/gate.js";
 import type { Mask } from "../runlog/mask.js";
 import type { Clock } from "../util/clock.js";
-import { arrayOf, HttpClient, isCount, isObject, isString, type Query } from "./http.js";
+import { arrayOf, HttpClient, isCount, isObject, isString, type HttpRetry, type Query } from "./http.js";
 import type { AnalysedIssues, FoundIssue, GateTarget, IssueSource, NewIssue, QualityGate } from "./types.js";
 
 export interface SonarSettings {
@@ -19,6 +19,8 @@ export interface SonarOptions {
   readonly signal: AbortSignal;
   readonly mask: Mask;
   readonly timeoutMs?: number;
+  /** One call per retry of a read, for its log line. */
+  readonly onRetry?: (retry: HttpRetry) => void;
 }
 
 const PAGE_SIZE = 500;
@@ -130,7 +132,7 @@ export class SonarQube implements IssueSource, QualityGate {
   private readonly http: HttpClient;
   private readonly project: string;
 
-  constructor({ settings, clock, signal, mask, timeoutMs }: SonarOptions) {
+  constructor({ settings, clock, signal, mask, timeoutMs, onRetry }: SonarOptions) {
     this.project = settings.project;
     this.http = new HttpClient({
       origin: settings.url,
@@ -140,7 +142,13 @@ export class SonarQube implements IssueSource, QualityGate {
       signal,
       mask,
       ...(timeoutMs === undefined ? {} : { timeoutMs }),
+      ...(onRetry === undefined ? {} : { onRetry }),
     });
+  }
+
+  /** One read of the project's quality gate, with no retry: the probe while SonarQube is out. */
+  async ping(): Promise<void> {
+    await this.http.request({ path: "/api/qualitygates/project_status", query: { projectKey: this.project }, accept: [404], retry: false });
   }
 
   /**

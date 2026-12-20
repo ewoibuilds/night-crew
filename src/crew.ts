@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { CredentialError } from "./adapters/ask.js";
+import { retryText, type RetryRelay } from "./adapters/http.js";
 import type { CrewAdapters } from "./adapters/types.js";
 import { report } from "./agents/reporter.js";
 import { startSentinel } from "./agents/sentinel.js";
@@ -70,6 +71,8 @@ export interface CrewOptions {
   readonly preflight?: (start: PreflightStart) => PreflightAnswer | Promise<PreflightAnswer>;
   /** Sends critical messages and reports to Slack beside the crew. Without it, nothing is sent. */
   readonly slack?: NotifierOptions["slack"];
+  /** Takes the retries of SonarQube's and GitHub's reads; each becomes one `http.retry` line of the run log. */
+  readonly httpRetries?: RetryRelay;
   /** Stops the crew at the first push, before anything is sent. Its folders must be its own. */
   readonly dryRun?: boolean;
   /** The instance lock. By default the state folder's; a dry run takes the real crew's, so only one of them runs. */
@@ -145,6 +148,10 @@ function openCrew(
     // Listens before the catch-up, so a line a crash left out still becomes its message.
     const notifier = options.slack === undefined ? undefined : new Notifier({ store, mask, clock, runId, limits, slack: options.slack, autonomy: options.autonomy ?? AUTONOMY });
     if (notifier !== undefined) journal.observe((line) => notifier.take(line));
+    options.httpRetries?.attach((retry) => {
+      const { service, method, label, retry: number, of, waitMs, error } = retry;
+      journal.write({ agent: "supervisor", event: "http.retry", result: retryText(retry), data: { service, method, path: label, retry: number, of, wait_ms: waitMs, error } });
+    });
     const missing = journal.catchUp();
     const last = lastStop(store, log, unfinished);
     const recent = store.runs.recent(CRASH_LOOP);
