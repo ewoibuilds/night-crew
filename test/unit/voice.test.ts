@@ -168,7 +168,7 @@ test("ffmpeg is called with an argument array through nice, the flite filter, a 
   assert.ok(join_.some((arg) => arg.endsWith(`concat=n=${script.length}:v=0:a=1[out]`)));
   assert.deepEqual(join_.slice(-7), ["-ar", "16000", "-ac", "1", "-f", "wav", "morning-report-run-clean-voice-partial.wav"]);
   assert.deepEqual(readdirSync(folder).sort(), ["morning-report-run-clean-voice.txt", "morning-report-run-clean.wav"], "line and partial files are removed");
-  assert.equal(readFileSync(join(folder, "morning-report-run-clean-voice.txt"), "utf8").split("\n")[0], "Reporter: Good morning. This is the Night Crew.");
+  assert.equal(readFileSync(join(folder, "morning-report-run-clean-voice.txt"), "utf8").split("\n")[0], "Reporter: Good morning. This is the Ewoibuilds Night Crew.");
 });
 
 test("a call that times out, a failed call or a missing filter skips the note and leaves no partial file", async (t) => {
@@ -218,8 +218,10 @@ test("a written note is played on the night page, with a download link and the t
   assert.equal(mode(files.wav), 0o600);
   const page = readFileSync(join(runs, files.html), "utf8");
   assert.ok(page.includes('<audio controls preload="none" src="morning-report-run-clean.wav">'));
-  assert.ok(page.includes('<a href="morning-report-run-clean.wav" rel="noopener noreferrer" download>Download the voice note</a>'));
-  assert.ok(page.includes("<li>Reporter: Good morning. This is the Night Crew.</li>"));
+  assert.ok(page.includes('<a href="morning-report-run-clean.wav" rel="noopener noreferrer" download>Download the briefing</a>'));
+  assert.ok(page.includes("<h3>The morning briefing</h3>") && page.includes("<summary>Read the briefing</summary>"));
+  assert.ok(page.indexOf("<h3>The morning briefing</h3>") > page.indexOf('<figure class="strip"'), "the briefing sits under the strip");
+  assert.ok(page.includes("<li>Reporter: Good morning. This is the Ewoibuilds Night Crew.</li>"));
   assert.ok(page.includes("media-src 'self'"));
   const slack = reportContent(reportFacts(lines, "UTC"), "window_closed", files.markdown, files.wav);
   assert.ok(JSON.stringify(slack.parts.at(-1)).includes(`The voice note of this night: runs/${files.wav}`));

@@ -49,7 +49,7 @@ test("the report has its sections in order and takes every number from the log",
     "## 8. SonarQube before and after",
     "## 9. Follow-ups",
   ]);
-  assert.match(report, /^# Morning Report\n\nCritical first: /u);
+  assert.match(report, /^# Ewoibuilds Night Crew: Morning Report\n\nCritical first: /u);
   assert.match(report, /03:12 the process crashed\. 03:13 picked up again from step 9 of 15\./);
   assert.match(report, /The dashboard of this night is `runs\/2026-12-17\/morning-report-night-1\.html`\. Check the log chain with `node dist\/src\/main\.js verify-log`\.\n$/u);
   assert.match(report, /crashed at 03:12 EAT, picked up at 03:13 EAT from step 9 of 15 \(review\) in round 2\n/);

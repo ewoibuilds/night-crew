@@ -173,14 +173,17 @@ test("long words are cut and long text is capped", () => {
   assert.deepEqual(wrapWords("aa bb cc dd", 2, 2), ["aa", "b…"]);
 });
 
-test("the night page shows the strip inline under the headline, with a text version, and the file is written", (t) => {
+test("the night page shows the strip as a storyboard in its Story section, with a text version, and the file is written", (t) => {
   const lines = goodNight().lines;
   const html = buildDashboard(facts(lines), { timeZone: "UTC", links: {}, mask: createMask(), markdownFile: "x.md" });
   const headline = html.indexOf('class="headline"');
+  const story = html.indexOf('<section class="group" id="story">');
   const strip = html.indexOf('<figure class="strip"');
-  assert.ok(headline > 0 && strip > headline && strip < html.indexOf("</header>"));
-  assert.ok(html.includes('<div class="comic n4">'));
-  assert.ok(html.includes("<summary>The comic as text</summary>"));
+  assert.ok(headline > 0 && story > headline && strip > story && strip < html.indexOf('id="timeline"'));
+  assert.ok(html.includes('<h3>Last night, in four frames</h3><figure class="strip"'));
+  assert.ok(html.includes('<ol class="frames n4">'));
+  assert.ok(html.includes("<summary>Read the frames</summary>"));
+  assert.ok(!html.includes('class="cap"'), "no caption row under the frames: each frame holds its own title");
   assert.equal([...html.matchAll(/<svg viewBox="0 0 190 340" role="img" aria-label="/gu)].length, 4);
   assert.ok(!html.includes("<img"));
   const runs = runsFolderWith(lines, "comic-");

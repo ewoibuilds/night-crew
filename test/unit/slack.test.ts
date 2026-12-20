@@ -187,7 +187,7 @@ test("a critical issue that is not fixed is sent to critical with @here, and the
   // that nothing needs you.
   const morning = reports.filter((text) => text.includes("Morning Report"));
   assert.equal(morning.length, 1, reports.join(" | "));
-  assert.match(morning[0] ?? "", /^:rotating_light: Morning Report: Critical first: A CRITICAL issue was not fixed for python:S1481 in library\/module_1\.py at /u);
+  assert.match(morning[0] ?? "", /^:rotating_light: Ewoibuilds Night Crew: Morning Report: Critical first: A CRITICAL issue was not fixed for python:S1481 in library\/module_1\.py at /u);
   assert.ok(!(morning[0] ?? "").includes("nothing needs you"), morning[0]);
   assert.ok(received.every(({ body }) => !JSON.stringify(body).includes(night.root)), "no local path reaches Slack");
 });

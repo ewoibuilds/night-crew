@@ -1,11 +1,21 @@
 import { isAllowedLink, type LinkSettings } from "../domain/links.js";
 import type { Mask } from "../runlog/mask.js";
-import { escapeHtml, shortId } from "./html.js";
+import { escapeHtml, shortId, type Level } from "./html.js";
 import { localTime } from "./local-time.js";
 import type { ReportFacts, ReportList } from "./morning-report.js";
-import { NOT_RECORDED, type ReportLink } from "./night-story.js";
+import { NOT_RECORDED, type NightTone, type ReportLink } from "./night-story.js";
 
 export const HOUR = 3_600_000;
+
+/** The night's status in the headline voice's fixed outcome words. */
+export const TONE_CHIP: Readonly<Record<NightTone, { readonly level: Level; readonly word: string }>> = {
+  clean: { level: "good", word: "clean" },
+  rough: { level: "warning", word: "rough" },
+  did_nothing: { level: "warning", word: "nothing merged" },
+  recovered: { level: "warning", word: "crashed and recovered" },
+  cut_short: { level: "serious", word: "cut short" },
+  critical: { level: "critical", word: "critical" },
+};
 
 export interface DashboardOptions {
   readonly timeZone: string | undefined;
@@ -23,6 +33,8 @@ export interface DashboardOptions {
 export interface VoiceOnPage {
   readonly wav: string;
   readonly lines: readonly string[];
+  /** The note's length, from its WAV header, when the header can be read. */
+  readonly seconds?: number;
 }
 
 /** A chart's drawing width in SVG units. At its 720 px minimum, a 16-unit label is 12 px. */
@@ -100,8 +112,14 @@ export class PageParts {
     return localTime(new Date(ms).toISOString(), this.options.timeZone).split(" ", 1)[0] ?? "";
   }
 
+  /** One part of a group, under its own heading. */
   protected section(title: string, body: string, status = ""): string {
-    return `<section><h2>${title}${status}</h2>${body}</section>`;
+    return `<section class="part"><h3>${title}${status}</h3>${body}</section>`;
+  }
+
+  /** A group of parts under a heading the navigation links to by `id`. */
+  protected group(id: string, title: string, parts: readonly string[]): string {
+    return `<section class="group" id="${escapeHtml(id)}"><h2>${escapeHtml(title)}</h2>${parts.join("")}</section>`;
   }
 
   /** Hour ticks in local time between `top` and `bottom`, a light grid, and the axis line. */

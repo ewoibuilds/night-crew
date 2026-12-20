@@ -102,7 +102,9 @@ test("flags: most urgent first, in fixed words, and one good flag on a night wit
     why: "python:S1481 in arrow/h.py: by policy, library changes are pr-only",
     suggestion: "review it and merge or close it",
     link: { label: "pull request 21", url: "https://github.com/owner/fork/pull/21" },
+    need: rough[0]?.need,
   });
+  assert.match(rough[0]?.need ?? "", /^Held for a person, /u, "the first flag of a Needs-you line names it");
   assert.equal(rough[1]?.suggestion, "sign in again before tonight's start");
   assert.ok(rough.some(({ title, suggestion }) => title === "A rule keeps parking in one file" && suggestion.startsWith("suggest pr-only for python:S125 in arrow/parser.py")));
   assert.deepEqual(charts(cleanNight()).flags, [
@@ -119,7 +121,7 @@ const page = (lines: readonly LogLine[]): string =>
   buildDashboard(reportFacts(lines, "UTC", { links: LINKS }), { timeZone: "UTC", links: LINKS, mask: createMask(), markdownFile: "x/morning-report.md" });
 
 const sectionOf = (html: string, title: string): string => {
-  const start = html.indexOf(`<h2>${title}`);
+  const start = html.indexOf(`<h3>${title}`);
   assert.ok(start >= 0, `section ${title}`);
   const end = html.indexOf("</section>", start);
   return html.slice(start, end);
@@ -127,10 +129,11 @@ const sectionOf = (html: string, title: string): string => {
 
 test("the night page: Decide this morning under the headline, one card per flag with an icon and the level word", () => {
   const html = page(roughNight());
-  const decide = html.indexOf("<h2>Decide this morning");
-  assert.ok(html.indexOf('class="headline"') < decide && decide < html.indexOf("<h2>At a glance"));
+  const decide = html.indexOf("<h3>Decide this morning");
+  assert.ok(html.indexOf('class="headline"') < decide && decide < html.indexOf("<h3>At a glance"));
   const panel = sectionOf(html, "Decide this morning");
-  assert.equal([...panel.matchAll(/<div class="card flag">/gu)].length, 6);
+  assert.equal([...panel.matchAll(/<div class="card flag (critical|serious|warning|good)">/gu)].length, 6);
+  assert.match(panel, /<div class="card flag serious"><div><span class="chip serious">/u, "the card's edge colour follows its level");
   assert.match(panel, /<span class="chip serious"><span class="icon" aria-hidden="true">!<\/span>serious<\/span>/u);
   assert.match(panel, /Pull request 21 waits for you.*review it and merge or close it.*<a href="https:\/\/github\.com\/owner\/fork\/pull\/21" rel="noopener noreferrer">pull request 21<\/a>/u);
   assert.match(sectionOf(page(cleanNight()), "Decide this morning"), /<span class="chip good">.*good<\/span>.*Nothing needs you\. Go get coffee\./u);
@@ -152,7 +155,8 @@ test("the charts: lanes, outcomes, park reasons, scorecard and SonarQube, each w
   const card = sectionOf(html, "Rule scorecard");
   assert.match(card, /commented-out code.*python:S125.*suggest pr-only for python:S125 in arrow\/parser\.py/su);
   assert.match(card, /<span class="meter" aria-hidden="true"><span style="width:50%"><\/span><\/span>50%/u);
-  assert.match(sectionOf(html, "SonarQube before and after"), /Open before<\/div><div class="value">27<\/div>.*Open after<\/div><div class="value">26<\/div>.*Change<\/div><div class="value">1 fewer<\/div>/su);
+  assert.ok(!html.includes("<h3>SonarQube before and after"), "the hero holds the before and after counts");
+  assert.match(html, /<dt>SonarQube open, before to after<\/dt><dd class="value">27&nbsp;&rarr;&nbsp;26<\/dd><dd class="note">1 fewer<\/dd>/u);
   assert.ok(sectionOf(page(restartNight()), "Agent lanes").includes('stroke="var(--fg)" stroke-width="2"><title>'), "the restart line crosses the lanes");
 });
 

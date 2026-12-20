@@ -191,23 +191,29 @@ The limits:
 ### The Morning Report
 
 The Reporter writes the Morning Report from the run log alone, never from the store or a service, at every stop.
-The stop also writes the comic strip, the voice note and the crew dashboard `runs/index.html`. Each
+The stop also writes the story strip, the morning briefing and the crew dashboard `runs/index.html`. Each
 run has its own two files, `runs/<date>/morning-report-<run id>.md` and `runs/<date>/morning-report-<run id>.html`,
 the date being the UTC date the run started, so two runs on one date no longer overwrite each other.
 `node dist/src/main.js report --run <run id>` writes both again from the log.
 
-Each night also gets a comic strip and a short voice note. The strip, `runs/<date>/comic-<run id>.svg`, has 4 to 6
+Each night also gets a story strip and a short spoken morning briefing. The strip, `runs/<date>/comic-<run id>.svg`, has 4 to 6
 panels in time order (the start, the first merge, the worst moment if there was one, a long pacing wait, the end with
 the totals), chosen by fixed rules from the report's facts. Every time, number and name comes from the log and every
 other word is a fixed phrase, picked by the run id, so one night is always drawn the same. It is plain shapes and
-escaped text, with no script and no link, shown inline under the headline of the night page and of `runs/index.html`,
-with a text version below it. The voice note, `runs/<date>/morning-report-<run id>.wav` with its transcript
+escaped text, with no script and no link, shown as a storyboard titled "Last night, in five frames" (with the real
+frame count) on the night page and on `runs/index.html`, a caption under each frame and a text version, "Read the
+frames", below it. The voice note, `runs/<date>/morning-report-<run id>.wav` with its transcript
 `morning-report-<run id>-voice.txt`, is 5 to 8 short lines read by the agents in different flite voices: the
 headline, the sign-offs and the needs-you line, at most 900 characters, reduced to letters, digits and plain
 punctuation. ffmpeg (`/usr/bin/ffmpeg`, or `NIGHTCREW_FFMPEG`) is run without a shell, through `nice`, with a
 60-second limit per call and only `PATH` and `LANG` set. The note is best effort: when ffmpeg or its flite filter is
 missing, or a call fails, the log gets one `report.voice` line with the result `skipped` and the reason, and the report
-and the stop go on. The night page plays the note and links to it; the Slack report names it.
+and the stop go on. The night page shows it as "The morning briefing" right under the strip: its length when the WAV header gives it, the
+player, a download link and the transcript under "Read the briefing"; the Slack report names it.
+
+Both pages open with a night-blue band holding the title, the opening sentence, one status chip and four key figures,
+then a sticky row of anchor links (no script) and a skip link to the content. The night page reads Summary, Story,
+Timeline, Agents, Jobs, Rules, Controls, Changes; the crew dashboard reads Tonight, Trends, History, Rules, Controls.
 
 The report opens with one plain sentence about the night: how many fixes merged, how many jobs were parked and
 whether anything needs you. It says "fixed <n> SonarQube issues" only when SonarQube's after count was read and shows at

@@ -124,6 +124,8 @@ export interface Flag {
   readonly why: string;
   readonly suggestion: string;
   readonly link?: ReportLink;
+  /** The Needs-you line this flag was made from, on the first flag made from it, so a page shows the line once. */
+  readonly need?: string;
 }
 
 export interface NightCharts {
@@ -433,7 +435,7 @@ export class ChartFacts {
    */
   flags(v: ValueText, suggestions: readonly RuleSuggestion[]): Flag[] {
     const needs = this.story.needs(v);
-    const flags: Flag[] = needs.flatMap((item) => this.needFlags(item, v));
+    const flags: Flag[] = needs.flatMap((item) => this.needFlags(item, v).map((flag, index) => (index === 0 ? { ...flag, need: item.text } : flag)));
     const stop = this.story.stop();
     if (stop !== undefined && stop.result !== "window_closed") {
       flags.push({ level: "critical", title: "The crew stopped early", why: `it stopped with ${v(stop.result)} at ${this.story.time(stop.time)}`, suggestion: "read the incident file in runs/ and the last lines of the log before tonight's start" });
