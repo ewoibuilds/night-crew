@@ -540,7 +540,7 @@ ends as `fatal`, with a critical Slack message.
 
 | Route | Messages |
 |---|---|
-| `critical` | A BLOCKER or CRITICAL issue over the limits or not fixed, a job of any severity parked for a critical reason (`conflict`, `orphan_alive`, `permission_denied`, `review_changed_files`, `unexplained`, `worktree_tampered`) or quarantined, led by the reason, a broken invariant, a job that stopped moving (`job.stalled`, once per job and step), a stop for `crash_loop`, `circuit_open`, `fatal` or `preflight_failed` (with its problems, masked), safe mode (not built yet), crew down |
+| `critical` | A BLOCKER or CRITICAL issue over the limits or not fixed, a job of any severity parked for a critical reason (`conflict`, `git_failed`, `orphan_alive`, `permission_denied`, `review_changed_files`, `unexplained`, `worktree_tampered`) or quarantined, led by the reason, a broken invariant, a job that stopped moving (`job.stalled`, once per job and step), a stop for `crash_loop`, `circuit_open`, `fatal` or `preflight_failed` (with its problems, masked), safe mode (not built yet), crew down |
 | `report` | The hourly summary, the report at every stop (the Morning Report when the window closed, else `Stop report: <reason>`), the probe message, the previews |
 
 When the model cannot be reached, `critical` gets "The model is not reachable" once per outage, with the sign-in fix

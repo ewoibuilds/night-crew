@@ -1,7 +1,7 @@
 import type { ParkReason } from "../domain/states.js";
 import { FatalError } from "../domain/stop-reasons.js";
 import type { Clock } from "../util/clock.js";
-import type { PullRequest } from "./types.js";
+import { GitError, type PullRequest } from "./types.js";
 
 /** An outside service gave no usable answer. That is unknown, and never read as a no. */
 export class NoAnswerError extends Error {
@@ -61,7 +61,8 @@ export async function ask<T>(question: Question<T>, options: AskOptions): Promis
       if (question.accept(answer)) return answer;
       problem = new Error("the answer was not recognised");
     } catch (error) {
-      if (error instanceof CredentialError) throw error;
+      // Asking again cannot fix a refused token, nor a git failure such as a stale lock file.
+      if (error instanceof CredentialError || error instanceof GitError) throw error;
       problem = error;
     }
   }

@@ -90,6 +90,7 @@ const PARK_WORDS: Readonly<Record<ParkReason, string>> = {
   fixer_runs_used: "no Fixer run was left tonight",
   gate_not_ok: "the SonarQube gate did not pass",
   gate_unavailable: "the SonarQube gate could not be read",
+  git_failed: "a git command failed",
   head_changed: "the branch was not at the commit the crew expected",
   main_moved: "main moved and the branch could not follow",
   model_refused: "the model could not be reached for this job twice in a row",

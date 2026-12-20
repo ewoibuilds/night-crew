@@ -41,6 +41,8 @@ export const PARK_REASONS = [
   "fixer_runs_used",
   "gate_not_ok",
   "gate_unavailable",
+  // A git command failed for a reason that is neither a refusal nor the network, such as a stale lock file. Critical.
+  "git_failed",
   "head_changed",
   "main_moved",
   // The model answered the probe but not this job, twice in a row. Not critical: the night goes on.
@@ -60,6 +62,7 @@ export type ParkReason = (typeof PARK_REASONS)[number];
 
 const CRITICAL_PARKS: ReadonlySet<ParkReason> = new Set<ParkReason>([
   "conflict",
+  "git_failed",
   "orphan_alive",
   "permission_denied",
   "review_changed_files",

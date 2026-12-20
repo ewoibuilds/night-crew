@@ -13,6 +13,24 @@ export class WorktreeTamperedError extends Error {
   }
 }
 
+/**
+ * A git command failed for a reason that is neither a refused token nor the network, such as a stale `.lock` file that a
+ * killed git left. Waiting cannot fix it, so a job step that meets it parks its job as `git_failed`; the night goes on.
+ * `firstLine` is the first line of git's own message, masked and cut.
+ */
+export class GitError extends Error {
+  override readonly name = "GitError";
+
+  constructor(
+    readonly command: string,
+    readonly exitCode: number,
+    readonly firstLine: string,
+    detail: string,
+  ) {
+    super(`${command} ended with exit code ${exitCode}: ${detail}`);
+  }
+}
+
 export interface AttemptCommand {
   readonly command: string;
   readonly args: readonly string[];

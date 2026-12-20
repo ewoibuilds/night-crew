@@ -5,6 +5,7 @@ import {
   type DurableRunRecord,
 } from "@future-agi/omega-core";
 import { NoAnswerError } from "../adapters/ask.js";
+import { GitError } from "../adapters/types.js";
 import { countOpenIssues } from "../agents/scout.js";
 import { autonomyOfJob, autonomyReason } from "../config/autonomy.js";
 import { isActive, type ParkReason } from "../domain/states.js";
@@ -125,18 +126,22 @@ async function scoutOrWait(services: CrewServices, round: number, tries: number)
     await scoutAndPlan(services, round);
     return 0;
   } catch (error) {
-    if (!(error instanceof NoAnswerError)) throw error;
+    // A git failure of the clone, such as a stale lock file, is waited on as no answer is: it never ends the night.
+    const gitFailed = error instanceof GitError && services.stop.request === undefined;
+    if (!gitFailed && !(error instanceof NoAnswerError)) throw error;
     // A stop is under way, so there is no next try to name.
     if (services.stop.drain.aborted) return tries + 1;
     // No answer at all: the outage is waited out with probes, and the next pass scouts again.
     const service = outageOf(error);
-    if (service !== undefined) {
+    if (service !== undefined && error instanceof NoAnswerError) {
       beginServiceOutage(services, service, error.message, null);
       return tries + 1;
     }
+    const what = error instanceof NoAnswerError ? error.what : "the fork clone";
+    const message = error instanceof GitError ? `git failed: ${error.firstLine}` : error instanceof Error ? error.message : String(error);
     const until = isoTime(nowMs(services) + retryPause(services, tries));
-    const data = { round, what: error.what, error: error.message, try: tries + 1, until };
-    services.journal.write({ agent: "scout", event: "scout.wait", result: `no answer about ${error.what}, the next try is at ${until}`, data });
+    const data = { round, what, error: message, try: tries + 1, until };
+    services.journal.write({ agent: "scout", event: "scout.wait", result: `no answer about ${what}, the next try is at ${until}`, data });
     services.journal.flush();
     await waitUntil(services, Date.parse(until));
     return tries + 1;
