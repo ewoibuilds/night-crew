@@ -15,9 +15,11 @@ export const TRANSITIONS: Readonly<Record<JobState, readonly JobState[]>> = {
   CANDIDATE: ["VERIFYING", "FIXING", ...STOPPED],
   VERIFYING: ["BREAKING", "FIXING", ...STOPPED],
   BREAKING: ["ANALYSING", "FIXING", ...STOPPED],
-  ANALYSING: ["REVIEWING", "FIXING", ...STOPPED],
+  // SUPERSEDED from ANALYSING (before the push) or GATE_OK (before the pull request opens) only when another job's pull
+  // request already covers the issue.
+  ANALYSING: ["REVIEWING", "FIXING", "SUPERSEDED", ...STOPPED],
   REVIEWING: ["GATE_OK", "FIXING", "PLANNED", ...STOPPED],
-  GATE_OK: ["PR_OPEN", ...STOPPED],
+  GATE_OK: ["PR_OPEN", "SUPERSEDED", ...STOPPED],
   PR_OPEN: ["MERGED", "HELD_FOR_PERSON", ...STOPPED],
   MERGED: [],
   HELD_FOR_PERSON: [],

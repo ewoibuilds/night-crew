@@ -6,8 +6,8 @@ import { CredentialError, NoAnswerError } from "./ask.js";
 export type Query = Readonly<Record<string, string | number | boolean | undefined>>;
 
 export interface HttpRequest {
-  /** Only a GET or a HEAD is ever sent again: a POST or a PUT may have changed something already. */
-  readonly method?: "GET" | "HEAD" | "POST" | "PUT";
+  /** Only a GET or a HEAD is ever sent again: a POST, a PUT or a DELETE may have changed something already. */
+  readonly method?: "GET" | "HEAD" | "POST" | "PUT" | "DELETE";
   /** Starts with `/`. It is always read against the client's own origin. */
   readonly path: string;
   readonly query?: Query;

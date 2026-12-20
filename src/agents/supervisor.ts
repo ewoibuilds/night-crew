@@ -1,6 +1,8 @@
 import { once } from "node:events";
-import { isFlag, isText, orMissing } from "../adapters/ask.js";
+import { isFlag, isText, NoAnswerError, orMissing } from "../adapters/ask.js";
 import { createAttemptId } from "../domain/attempt-id.js";
+import { COVERED_NOTE } from "../domain/job-key.js";
+import { coveringJob } from "../omega/issue-cover.js";
 import { autonomyOfJob, autonomyReason } from "../config/autonomy.js";
 import { held, parked, passed, skipped, type StepResult } from "../domain/step-result.js";
 import { HOLD_MERGES_NOTE, holdMergesIsOn } from "../process/hold-merges.js";
@@ -120,9 +122,37 @@ async function stopDryRun(run: JobRun): Promise<never> {
   throw new Error("The dry run was not stopped.");
 }
 
+/** Best effort: a branch GitHub does not delete stays, and the job still ends. True when GitHub answered. */
+async function deleteBranch(services: CrewServices, branch: string): Promise<boolean> {
+  try {
+    await askAdapter(services, { what: "the deletion of the branch", call: () => services.adapters.codeHost.deleteBranch(branch), accept: () => true });
+    return true;
+  } catch (error) {
+    if (error instanceof NoAnswerError) return false;
+    throw error;
+  }
+}
+
+/**
+ * Another job's open pull request, or one merged in the last day, already covers this job's issue: the job ends
+ * SUPERSEDED and nothing of it is pushed or opened. A branch it already pushed is deleted; its worktree goes with the
+ * next tidy, as every finished job's does.
+ */
+async function supersededByCover(run: JobRun, pushed: boolean): Promise<StepResult | undefined> {
+  const { services, job, branch } = run;
+  const cover = await coveringJob(services, job.issueKey, job.key);
+  if (cover === undefined) return undefined;
+  const onFork = pushed || services.store.intents.ofJob(job.key, "push").length > 0;
+  const deleted = onFork ? await deleteBranch(services, branch) : false;
+  const data = { covered_by: cover.job.key, pr: cover.prNumber, ...(cover.asked === undefined ? {} : { github: cover.asked }), branch_deleted: deleted };
+  return { ...passed(COVERED_NOTE, { data }), result: "superseded" };
+}
+
 /** Pushes the candidate to its attempt branch. The push starts the analysis in the fork's CI. */
 export async function push(run: JobRun): Promise<StepResult> {
   if (run.attemptIsOver) return skipped(run.attempt.detail);
+  const covered = await supersededByCover(run, false);
+  if (covered !== undefined) return covered;
   if (run.services.dryRun) return stopDryRun(run);
   const settled = await settle(run, sideEffect(run, "push"));
   if ("refused" in settled) return parked(settled.refused.reason, settled.refused.note);
@@ -130,6 +160,10 @@ export async function push(run: JobRun): Promise<StepResult> {
 }
 
 export async function openPr(run: JobRun): Promise<StepResult> {
+  // A pull request already opened for this job (a crash after the call) is settled as before, never superseded.
+  const opened = run.services.store.intents.find(run.job.key, "open_pr", run.candidateSha);
+  const covered = opened === undefined ? await supersededByCover(run, true) : undefined;
+  if (covered !== undefined) return covered;
   const settled = await settle(run, sideEffect(run, "open_pr"));
   if ("refused" in settled) return parked(settled.refused.reason, settled.refused.note);
   // Best effort: the comment never changes what this step decides.
