@@ -5,7 +5,7 @@ import { localDate, localTime } from "./local-time.js";
 import type { ReportFacts } from "./morning-report.js";
 import { NOT_RECORDED, type TimelinePoint } from "./night-story.js";
 import { NightPanels } from "./night-panels.js";
-import { hours, LABEL, money, TONE_CHIP, W, type DashboardOptions } from "./page-parts.js";
+import { hours, LABEL, money, TONE_CHIP, W, windowAndWorking, type DashboardOptions } from "./page-parts.js";
 
 export { DASHBOARD_CSP, escapeHtml } from "./html.js";
 export { PageParts, type DashboardOptions } from "./page-parts.js";
@@ -129,7 +129,7 @@ class Page extends NightPanels {
       `<div class="tiles">${[
         this.tile("Held for a person", String(held), held > 0 ? "waits for a decision" : ""),
         this.tile("Critical", String(critical), critical > 0 ? "see Decide this morning" : "none"),
-        this.tile("Time on jobs", workedMs === undefined ? this.notRecorded() : hours(workedMs), span === undefined ? "" : `of an ${hours(span)} window`),
+        this.tile("Time on jobs", workedMs === undefined ? this.notRecorded() : `${hours(workedMs)} working`, windowAndWorking(span, workedMs)),
         this.tile("Cost", cost.value, cost.note),
         ...(behaviour === undefined
           ? []

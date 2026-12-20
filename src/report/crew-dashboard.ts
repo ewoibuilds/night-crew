@@ -15,7 +15,7 @@ import { reportFacts, reportFiles, type ReportFacts } from "./morning-report.js"
 import { scoreSuggestions, type RuleScore } from "./night-charts.js";
 import { NightPanels } from "./night-panels.js";
 import { NOT_RECORDED } from "./night-story.js";
-import { HOUR, hours, LABEL, money, n, TONE_CHIP, vbarPath } from "./page-parts.js";
+import { HOUR, LABEL, money, n, TONE_CHIP, vbarPath, windowAndWorking } from "./page-parts.js";
 
 /** The dry run's own folder below `runs/` (src/main.ts `foldersFor`), and a kept copy of it such as `dry-run.1`. */
 export const DRY_RUN_FOLDER = "dry-run";
@@ -411,7 +411,7 @@ class CrewPage extends NightPanels {
       String(critical),
       count(openBefore),
       count(openAfter),
-      span === undefined ? count(undefined) : hours(span),
+      span === undefined && run.facts.workedMs === undefined ? count(undefined) : windowAndWorking(span, run.facts.workedMs),
       spend.runsWithUsd === 0 ? count(undefined) : money(spend.usdMicros),
     ];
     return `<tr>${head.join("")}${cells.map((cell, index) => `<td${index === 0 ? "" : ' class="num"'}>${cell}</td>`).join("")}<td>${reportCell}</td></tr>`;
@@ -434,7 +434,7 @@ class CrewPage extends NightPanels {
     const days = [...byDay]
       .sort(([a], [b]) => (a === "" ? 1 : b === "" ? -1 : b.localeCompare(a, "en")))
       .map(([day, runs]) => [day, [...runs].sort(newest)] as const);
-    const names = ["Started", "Run", "Kind", "Status", "Merged", "Held", "Parked", "Critical", "Open before", "Open after", "Hours", "Cost", "Reports"];
+    const names = ["Started", "Run", "Kind", "Status", "Merged", "Held", "Parked", "Critical", "Open before", "Open after", "Window and working", "Cost", "Reports"];
     const numeric = new Set([4, 5, 6, 7, 8, 9, 10, 11]);
     const head = names.map((name, index) => `<th scope="col"${numeric.has(index) ? ' class="num"' : ""}>${name}</th>`).join("");
     const blocks = days.map(([, runs], index) => {

@@ -5,6 +5,7 @@ import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
 import { buildCrewDashboard, crewRuns, DASHBOARD_FILE, TREND, writeCrewDashboard } from "../../src/report/crew-dashboard.js";
 import { DASHBOARD_CSP } from "../../src/report/html.js";
+import { HOUR, windowAndWorking } from "../../src/report/page-parts.js";
 import { reportFiles, writeMorningReport } from "../../src/report/morning-report.js";
 import { hashLine, FIRST_HASH, type LogLine } from "../../src/runlog/chain.js";
 import { hourFile } from "../../src/runlog/log-files.js";
@@ -145,6 +146,8 @@ test("the crew page: latest headline and flags, tiles across nights, trends, his
       /title="run-clean">-clean<\/code>.*?<span class="chip good">[^]*?clean<\/span>.*?<a href="2026-12-15\/morning-report-run-clean\.html" rel="noopener noreferrer" title="night page of run run-clean">night page<\/a> <a href="2026-12-15\/morning-report-run-clean\.md"/su,
     );
     assert.match(history, /title="run-rough">-rough<\/code>.*?no report yet/su, "a run with no report still shows its log figures");
+    assert.match(history, /<th[^>]*>Window and working<\/th>/u);
+    assert.match(history, /title="run-clean">-clean<\/code>.*?<td class="num">\d+\.\d h window, \d+\.\d h working<\/td>/su, "the window and the working time apart");
     assert.match(history, /2 runs, 0 merged, 0 parked, 0 critical, 1 without figures/u);
 
     const rules = sectionOf(html, "Rules across all nights");
@@ -287,6 +290,12 @@ test("a suggestion stricter than the table's mode carries the warning chip", () 
   } finally {
     rmSync(runs, { recursive: true, force: true });
   }
+});
+
+test("the window and the working time are shown apart, and a missing one says not recorded", () => {
+  assert.equal(windowAndWorking(8 * HOUR, 1.2 * HOUR), "8.0 h window, 1.2 h working");
+  assert.equal(windowAndWorking(8 * HOUR, undefined), "8.0 h window, working not recorded");
+  assert.equal(windowAndWorking(undefined, undefined), "window not recorded, working not recorded");
 });
 
 test("a crafted rule, file and run id are escaped on the crew page", () => {

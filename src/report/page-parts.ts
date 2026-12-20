@@ -45,6 +45,9 @@ export const LABEL = 16;
 
 export const money = (micros: number): string => `$${(micros / 1_000_000).toFixed(2)}`;
 export const hours = (ms: number): string => `${(ms / HOUR).toFixed(1)} h`;
+/** "8.0 h window, 1.2 h working": the window and the time on jobs apart, each from the run's own times. */
+export const windowAndWorking = (windowMs: number | undefined, workedMs: number | undefined): string =>
+  `${windowMs === undefined ? "window not recorded" : `${hours(windowMs)} window`}, ${workedMs === undefined ? "working not recorded" : `${hours(workedMs)} working`}`;
 /** A coordinate with at most one decimal. */
 export const n = (value: number): string => String(Math.round(value * 10) / 10);
 
