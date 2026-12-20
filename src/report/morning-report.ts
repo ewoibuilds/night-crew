@@ -26,7 +26,7 @@ import {
 } from "./night-story.js";
 import { list, oneLine, plain, type ValueText } from "./plain.js";
 import { TokensAndValue, type SpendFacts } from "./tokens-and-value.js";
-import { ChartFacts, type NightCharts } from "./night-charts.js";
+import { ChartFacts, flagsToCheck, type NightCharts } from "./night-charts.js";
 import { DRY_RUN_COPY, writeCrewDashboard } from "./crew-dashboard.js";
 
 export { CONTINUED_RUN, NEW_RUN } from "./night-story.js";
@@ -127,10 +127,9 @@ class Report {
     return this.chartsOnce;
   }
 
-  /** The headline, which names the serious flags of Decide this morning, so the two always agree. */
+  /** The headline, which names the critical and serious flags of Decide this morning, so the two always agree. */
   private headline(): string {
-    const serious = this.charts().flags.filter(({ level }) => level === "serious").map(({ title }) => title);
-    return this.story.headline(this.v, serious);
+    return this.story.headline(this.v, flagsToCheck(this.charts().flags).map(({ title }) => title));
   }
 
   private runId(): string {
@@ -269,7 +268,7 @@ class Report {
     };
   }
 
-  /** The Reviewer's refusals and the restarts, with their times, for the comic strip. */
+  /** The Reviewer's refusals, the restarts and the exit-code streaks, with their times, for the comic strip. */
   private moments(): NightMoments {
     const refusals = this.story
       .named("step.done")
@@ -288,7 +287,8 @@ class Report {
         ...(resumed === undefined ? {} : { resumedAt: resumed.time, step: oneLine(resumed.number), of: oneLine(resumed.of) }),
       };
     });
-    return { refusals, restarts };
+    const streaks = this.story.signInStreaks().map(({ from, count, code }) => ({ time: new Date(from).toISOString(), count, code: code ?? "" }));
+    return { refusals, restarts, streaks };
   }
 
   private health(): string[] {
@@ -423,6 +423,8 @@ export interface NightMoments {
     readonly step?: string;
     readonly of?: string;
   }[];
+  /** Candidates that ended in a row with one exit code, from the first one's time. Left out by older facts. */
+  readonly streaks?: readonly { readonly time: string; readonly count: number; readonly code: string }[];
 }
 
 /** The figures and lines of a report, read from the log only. Part of no Markdown text. Values are on one line, unescaped. */

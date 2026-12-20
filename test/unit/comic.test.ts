@@ -6,7 +6,7 @@ import { buildComic, comicFigure, comicPanels, MAX_PANELS, PANEL, panelText, wra
 import { buildDashboard } from "../../src/report/dashboard.js";
 import { reportFacts, reportFiles, writeMorningReport, type ReportFacts } from "../../src/report/morning-report.js";
 import { createMask } from "../../src/runlog/mask.js";
-import { cleanNight, NightLog, restartNight, roughNight, S1481 } from "../support/night-logs.js";
+import { cleanNight, NightLog, restartNight, roughNight, S1481, signInNight } from "../support/night-logs.js";
 import { runsFolderWith } from "../support/run-folder.js";
 
 const facts = (lines: Parameters<typeof reportFacts>[0]): ReportFacts => reportFacts(lines, "UTC");
@@ -46,7 +46,52 @@ test("a good night: the start, the first merge, a quiet stretch and the end, in 
   assert.match(quiet?.words ?? "", /Nobody merges in a hurry\.$/u);
   assert.match(end?.words ?? "", /^05:00\. .*2 fixed|Fixed 2/u);
   assert.match(end?.words ?? "", /merged 2|2 merged/u);
-  assert.match(end?.words ?? "", /Nothing needs you\.$/u);
+  assert.match(end?.words ?? "", /\. Nothing needs you\. Go get coffee\.$/u);
+});
+
+/** The exit-code streak night, ended in time, with a critical line when `critical` is set. */
+function streakNight(critical = false): ReportFacts {
+  const night = signInNight();
+  if (critical) night.add(100, "supervisor", "crew.incident", "unexpected error", { note: "boom" }, null, true);
+  night.add(240, "supervisor", "crew.stop", "window_closed");
+  return facts(night.lines);
+}
+
+test("the end panel says what the flags and the headline say: nothing, one serious flag, or a critical item first", () => {
+  const endOf = (of: ReportFacts): string => comicPanels(of, { timeZone: "UTC" }).at(-1)?.words ?? "";
+  const calm = facts(goodNight().lines);
+  assert.match(calm.headline, /nothing needs you urgently\.$/u);
+  assert.match(endOf(calm), /\. Nothing needs you\. Go get coffee\.$/u);
+
+  const serious = streakNight();
+  assert.match(serious.headline, /one thing to check: candidates failed in a row with the same exit code\.$/u);
+  assert.match(endOf(serious), /\. One thing to check: candidates failed in a row with the same exit code\.$/u);
+
+  const critical = streakNight(true);
+  assert.equal(critical.charts.flags[0]?.level, "critical");
+  assert.match(endOf(critical), /\. 2 things to check, first: A critical item\.$/u);
+  assert.ok(!endOf(critical).includes("Go get coffee"));
+});
+
+test("an exit-code streak with no refusal, outage or restart is the worst moment, in the Fixer's words, from the facts", () => {
+  const night = streakNight();
+  assert.deepEqual(night.moments?.streaks, [{ time: "2026-12-18T22:42:00.000Z", count: 3, code: "1" }]);
+  const panels = comicPanels(night, { timeZone: "UTC" });
+  assert.deepEqual(panels.map(({ kind }) => kind), ["start", "streak", "merge", "end"]);
+  const streak = panels[1];
+  assert.equal(streak?.speaker, "fixer");
+  assert.deepEqual(streak?.cast, ["fixer", "watchdog"]);
+  assert.match(streak?.words ?? "", /^22:42\. (Three tries in a row came back with exit code 1|Three tries, exit code 1 every time|Exit code 1, 3 times in a row)\. We (did|do) not guess\.$/u);
+  assert.ok(panelText(streak ?? panels[0]!).startsWith("A bad streak. Tirion, the Fixer: "));
+  const phrasings = new Set(
+    ["a", "b", "c", "d", "e", "f", "g", "h"].map((id) => {
+      const lines = signInNight(3, `night-${id}`).add(240, "supervisor", "crew.stop", "window_closed").lines;
+      return comicPanels(facts(lines), { timeZone: "UTC" })[1]?.words;
+    }),
+  );
+  assert.ok(phrasings.size >= 2, [...phrasings].join("\n"));
+  for (const words of phrasings) assert.match(words ?? "", /^22:42\. .*\b(1|3|Three)\b/u);
+  assert.deepEqual(kinds(facts(roughNight())).slice(0, 2), ["start", "outage"], "an outage still comes before a streak");
 });
 
 test("an outage night shows the outage as its worst moment, before a refusal", () => {

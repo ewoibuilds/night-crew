@@ -5,16 +5,16 @@
  * a time limit per call, an environment of PATH and LANG only, and its output discarded.
  */
 import { spawn } from "node:child_process";
-import { renameSync, rmSync } from "node:fs";
+import { chmodSync, renameSync, rmSync } from "node:fs";
 import { basename, dirname } from "node:path";
 import { executableProblem } from "../config/env.js";
 import type { LinkSettings } from "../domain/links.js";
 import { readEvents } from "../runlog/log-files.js";
 import type { Mask } from "../runlog/mask.js";
-import { writeFileAtomic } from "../util/atomic-file.js";
+import { FILE_MODE, writeFileAtomic } from "../util/atomic-file.js";
 import { safePath } from "../util/safe-path.js";
 import { reportFacts, reportFiles, writeNightPage, type ReportFacts } from "./morning-report.js";
-import { NOTHING_NEEDS_YOU } from "./night-story.js";
+import { closingLine } from "./night-charts.js";
 import { ruleWords } from "./rule-words.js";
 
 /** The ffmpeg the crew runs when NIGHTCREW_FFMPEG is not set. It is never looked up through PATH. */
@@ -26,6 +26,8 @@ export const MIN_LINES = 5;
 export const MAX_LINES = 8;
 /** A line longer than this is cut at a word. */
 const MAX_LINE_CHARS = 240;
+/** A spoken headline longer than this is cut to its first clause; the transcript keeps all of it. */
+export const MAX_HEADLINE_CHARS = 160;
 /** The flite voices, one per agent in the order they first speak, reused in turn. */
 export const VOICES = ["kal", "slt", "rms", "awb"] as const;
 export const SAMPLE_RATE = "16000";
@@ -35,6 +37,8 @@ export interface VoiceLine {
   readonly voice: (typeof VOICES)[number];
   /** Letters, digits, spaces and `. , : ' -` only. */
   readonly text: string;
+  /** The line in full for the transcript, when the spoken text was cut short. */
+  readonly full?: string;
 }
 
 export interface RunOptions {
@@ -92,6 +96,21 @@ export function speakable(text: string): string {
 
 const capital = (text: string): string => (text === "" ? text : `${text[0]?.toUpperCase() ?? ""}${text.slice(1)}`);
 
+/**
+ * A headline as it is read out: whole when it is at most 160 characters spoken, else its first clause, which ends at
+ * the first semicolon or, with none, at the first comma. A first clause that is still too long is cut at a word.
+ */
+export function spokenHeadline(headline: string): string {
+  const whole = speakable(headline);
+  if (whole.length <= MAX_HEADLINE_CHARS) return whole;
+  const at = [";", ","].map((mark) => headline.indexOf(mark)).find((index) => index > 0);
+  const clause = speakable(at === undefined ? headline : headline.slice(0, at));
+  if (clause.length <= MAX_HEADLINE_CHARS) return `${clause.replace(/[ .,:'-]+$/u, "")}.`;
+  const cut = clause.slice(0, MAX_HEADLINE_CHARS);
+  const space = cut.lastIndexOf(" ");
+  return `${(space > 40 ? cut.slice(0, space) : cut).replace(/[ .,:'-]+$/u, "")}.`;
+}
+
 /** "Fixer (Tirion): 3 attempts" as its speaker and words. */
 const SIGN_OFF = /^([A-Za-z]+)(?: \([^)]*\))?: (.+)$/u;
 const SPEAKERS: Readonly<Record<string, string>> = { Fixer: "Tirion" };
@@ -99,14 +118,16 @@ const SPEAKERS: Readonly<Record<string, string>> = { Fixer: "Tirion" };
 const total = (lines: readonly { readonly text: string }[]): number => lines.map(({ text }) => text).join("\n").length;
 
 /**
- * 5 to 8 short lines, each read by one agent: a greeting, the headline, the sign-offs and the needs-you line, at most
- * 900 characters in all. Sign-offs are dropped from the end until it fits. Values are masked before they are reduced.
+ * 5 to 8 short lines, each read by one agent: a greeting, the headline, the sign-offs and the closing line (the same
+ * flags as the headline), at most 900 characters in all. Sign-offs are dropped from the end until it fits. Values are
+ * masked before they are reduced. A long headline is read as its first clause and kept whole in the transcript.
  */
 export function voiceScript(facts: ReportFacts, mask: (text: string) => string = (text) => text): VoiceLine[] {
-  const line = (agent: string, text: string): { agent: string; text: string } => ({ agent, text: capital(speakable(mask(text))) });
-  const urgent = facts.needsYou.empty ? 0 : facts.needsYou.items.length;
-  const first = facts.needsYou.items[0]?.text ?? "";
-  const needs = urgent === 0 ? NOTHING_NEEDS_YOU : `${urgent} ${urgent === 1 ? "thing needs" : "things need"} you. First: ${first}`;
+  const line = (agent: string, text: string): { agent: string; text: string; full?: string } => ({ agent, text: capital(speakable(mask(text))) });
+  const headline = mask(facts.headline).replace(/\s+/gu, " ").trim();
+  const spoken = capital(spokenHeadline(headline));
+  const headlineLine = spoken === capital(speakable(headline)) ? line("Reporter", facts.headline) : { agent: "Reporter", text: spoken, full: capital(headline) };
+  const needs = closingLine(facts);
   const signOffs = facts.signOffs.flatMap((text) => {
     const found = SIGN_OFF.exec(text);
     if (found === null) return [];
@@ -114,8 +135,8 @@ export function voiceScript(facts: ReportFacts, mask: (text: string) => string =
     return [line(SPEAKERS[role] ?? role, words)];
   });
   const fillers = [line("Reporter", "The full report is on the night page."), line("Watchdog", "That is all from the night. Sleep well.")];
-  const build = (kept: number): { agent: string; text: string }[] => {
-    const lines = [line("Reporter", "Good morning. This is the Night Crew."), line("Reporter", facts.headline), ...signOffs.slice(0, kept), line("Supervisor", needs)];
+  const build = (kept: number): { agent: string; text: string; full?: string }[] => {
+    const lines = [line("Reporter", "Good morning. This is the Night Crew."), headlineLine, ...signOffs.slice(0, kept), line("Supervisor", needs)];
     return [...lines, ...fillers.slice(0, Math.max(0, MIN_LINES - lines.length))].filter(({ text }) => text !== "");
   };
   let kept = Math.min(signOffs.length, MAX_LINES - 3);
@@ -125,15 +146,15 @@ export function voiceScript(facts: ReportFacts, mask: (text: string) => string =
     lines = build(kept);
   }
   const voices = new Map<string, (typeof VOICES)[number]>();
-  return lines.map(({ agent, text }) => {
+  return lines.map(({ agent, text, full }) => {
     const voice = voices.get(agent) ?? VOICES[voices.size % VOICES.length] ?? "kal";
     voices.set(agent, voice);
-    return { agent, voice, text };
+    return { agent, voice, text, ...(full === undefined ? {} : { full }) };
   });
 }
 
-/** The transcript as it is written and shown: one `Agent: words` line each. */
-export const transcriptOf = (script: readonly VoiceLine[]): string => `${script.map(({ agent, text }) => `${agent}: ${text}`).join("\n")}\n`;
+/** The transcript as it is written and shown: one `Agent: words` line each, a line cut short for speech in full. */
+export const transcriptOf = (script: readonly VoiceLine[]): string => `${script.map(({ agent, text, full }) => `${agent}: ${full ?? text}`).join("\n")}\n`;
 
 const QUIET = ["-hide_banner", "-nostdin", "-loglevel", "error", "-y"] as const;
 const MONO_16K = ["-ar", SAMPLE_RATE, "-ac", "1"] as const;
@@ -196,6 +217,8 @@ export async function writeVoiceNote(folder: string, script: readonly VoiceLine[
     made.push(partial);
     const joined = await call(concatArgs(parts, partial));
     if (!joined.ok) return { result: "skipped", reason: why(joined, "the ffmpeg call that joins the lines") };
+    // ffmpeg creates its file with the umask's mode; the note gets the mode of every other report file.
+    chmodSync(safePath(folder, partial), FILE_MODE);
     renameSync(safePath(folder, partial), safePath(folder, wav));
     return { result: "written", wav, transcript };
   } catch (error) {

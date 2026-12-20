@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { reportContent } from "../../src/notify/messages.js";
@@ -7,9 +7,12 @@ import { reportFacts, reportFiles, writeMorningReport, type ReportFacts } from "
 import {
   CALL_TIMEOUT_MS,
   makeVoiceNote,
+  MAX_HEADLINE_CHARS,
   MAX_SCRIPT_CHARS,
   NICE,
   speakable,
+  spokenHeadline,
+  transcriptOf,
   voiceScript,
   writeVoiceNote,
   type ProgramRunner,
@@ -20,7 +23,7 @@ import {
 import { readEvents } from "../../src/runlog/log-files.js";
 import { createMask } from "../../src/runlog/mask.js";
 import { TestNight } from "../support/night.js";
-import { cleanNight, roughNight } from "../support/night-logs.js";
+import { cleanNight, roughNight, signInNight } from "../support/night-logs.js";
 import { runsFolderWith } from "../support/run-folder.js";
 import { tempFolder } from "../support/files.js";
 
@@ -74,6 +77,40 @@ test("the script has 5 to 8 lines and at most 900 characters, however long the s
   assert.ok(longChars <= MAX_SCRIPT_CHARS, `${longChars} characters`);
   const none: ReportFacts = { ...facts, signOffs: [] };
   assert.equal(voiceScript(none).length, 5, "short nights are filled to five lines");
+});
+
+/** The exit-code streak night, ended in time, with a critical line when `critical` is set. */
+function streakNight(critical = false): ReportFacts {
+  const night = signInNight();
+  if (critical) night.add(100, "supervisor", "crew.incident", "unexpected error", { note: "boom" }, null, true);
+  night.add(240, "supervisor", "crew.stop", "window_closed");
+  return reportFacts(night.lines, "UTC");
+}
+
+test("the closing line says what the flags and the headline say: nothing, one serious flag, or a critical item first", () => {
+  const closing = (facts: ReportFacts): string => voiceScript(facts).findLast(({ agent }) => agent === "Supervisor")?.text ?? "";
+  assert.equal(closing(reportFacts(cleanNight(), "UTC")), "Nothing needs you. Go get coffee.");
+  const serious = streakNight();
+  assert.match(serious.headline, /one thing to check: candidates failed in a row with the same exit code\.$/u);
+  assert.equal(closing(serious), "One thing to check: candidates failed in a row with the same exit code.");
+  const critical = streakNight(true);
+  assert.equal(closing(critical), "2 things to check, first: A critical item.");
+  for (const script of [voiceScript(serious), voiceScript(critical)]) assert.ok(!script.some(({ text }) => text.includes("Go get coffee")));
+});
+
+test("a headline over 160 characters is read as its first clause, and the transcript keeps it whole", () => {
+  const short = "Quiet night, nobody woken: while you slept the crew fixed 1 SonarQube issue and merged 1 pull request; 0 jobs were parked.";
+  assert.equal(spokenHeadline(short), speakable(short), "a short headline is read whole");
+  const facts = streakNight();
+  assert.ok(facts.headline.length > MAX_HEADLINE_CHARS && !facts.headline.includes(";"), facts.headline);
+  assert.equal(spokenHeadline(facts.headline), "Rough night: the crew fixed 3 SonarQube issues and merged 3 pull requests.");
+  const long = `Critical first: ${"a very long account of the night ".repeat(3)}at 00:30 UTC; the crew also fixed 1 SonarQube issue and merged 1 pull request, 0 jobs were parked, and 1 thing needs you.`;
+  assert.equal(spokenHeadline(long), `Critical first: ${"a very long account of the night ".repeat(3)}at 00:30 UTC.`);
+  const script = voiceScript(facts);
+  assert.equal(script[1]?.text, "Rough night: the crew fixed 3 SonarQube issues and merged 3 pull requests.");
+  assert.equal(script[1]?.full, facts.headline);
+  assert.ok(transcriptOf(script).split("\n").includes(`Reporter: ${facts.headline}`), "the transcript has the full headline");
+  assert.equal(voiceScript(reportFacts(cleanNight(), "UTC"))[1]?.full, undefined, "a headline read whole is not repeated");
 });
 
 test("each agent keeps one voice, kal, slt, rms and awb in turn", () => {
@@ -155,6 +192,9 @@ test("a written note is played on the night page, with a download link and the t
   const result = await makeVoiceNote({ runsFolder: runs, runId: "run-clean", mask }, { run, ffmpeg: FFMPEG, problemWith: always }, (outcome) => noted.push(outcome));
   assert.deepEqual(noted, [result]);
   assert.deepEqual(result, { result: "written", wav: files.wav, transcript: files.transcript });
+  const mode = (file: string): number => statSync(join(runs, file)).mode & 0o777;
+  for (const file of [files.wav, files.transcript]) assert.equal(mode(file), mode(files.markdown), `${file} has the report files' mode`);
+  assert.equal(mode(files.wav), 0o600);
   const page = readFileSync(join(runs, files.html), "utf8");
   assert.ok(page.includes('<audio controls preload="none" src="morning-report-run-clean.wav">'));
   assert.ok(page.includes('<a href="morning-report-run-clean.wav" rel="noopener noreferrer" download>Download the voice note</a>'));

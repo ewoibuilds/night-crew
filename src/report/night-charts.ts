@@ -171,6 +171,33 @@ export const PARK_ADVICE: Readonly<Record<ParkReason, { readonly level: FlagLeve
 };
 
 const LEVEL_RANK: Readonly<Record<FlagLevel, number>> = { critical: 0, serious: 1, warning: 2, good: 3 };
+
+/**
+ * The flags a person checks this morning, most urgent first: every critical and serious one. The headline, the comic's
+ * end panel and the voice note's closing line all read them from here, so they never disagree.
+ */
+export const flagsToCheck = (flags: readonly Flag[]): Flag[] => flags.filter(({ level }) => level === "critical" || level === "serious");
+
+/** The facts the closing line is made from: the flags of Decide this morning and the Needs-you list. */
+export interface ClosingFacts {
+  readonly charts: { readonly flags: readonly Flag[] };
+  readonly needsYou: { readonly empty: boolean; readonly items: readonly { readonly text: string }[] };
+}
+
+/**
+ * The night's last word, from the same flags as the headline: "Nothing needs you. Go get coffee." with none, else the
+ * count and the first, which is a critical one when there is one. Without flags (a report made by hand), the Needs-you
+ * count says it.
+ */
+export function closingLine({ charts, needsYou }: ClosingFacts): string {
+  const check = flagsToCheck(charts.flags);
+  const [first] = check;
+  if (first === undefined) {
+    const urgent = needsYou.empty ? 0 : needsYou.items.length;
+    return urgent === 0 ? NOTHING_NEEDS_YOU : `${plural(urgent, "thing")} ${urgent === 1 ? "needs" : "need"} you.`;
+  }
+  return check.length === 1 ? `One thing to check: ${first.title.toLowerCase()}.` : `${check.length} things to check, first: ${first.title}.`;
+}
 const STEP = /^[a-z_]{1,30}$/u;
 const isLane = (agent: string): agent is LaneRole => (LANE_ORDER as readonly string[]).includes(agent);
 

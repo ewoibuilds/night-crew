@@ -7,10 +7,11 @@
 import { escapeHtml } from "./html.js";
 import { localTime } from "./local-time.js";
 import type { ReportFacts } from "./morning-report.js";
+import { closingLine } from "./night-charts.js";
 
 export type ComicAgent = "scout" | "planner" | "fixer" | "verifier" | "gate" | "reviewer" | "watchdog";
 
-export type PanelKind = "start" | "plan" | "merge" | "refusal" | "outage" | "restart" | "quiet" | "nothing_merged" | "end";
+export type PanelKind = "start" | "plan" | "merge" | "refusal" | "outage" | "restart" | "streak" | "quiet" | "nothing_merged" | "end";
 
 /** One panel, its words unescaped. */
 export interface ComicPanel {
@@ -184,8 +185,8 @@ export function comicPanels(facts: ReportFacts, options: ComicOptions = {}): Com
   }
 
   const merged = new Set(facts.changes.map(({ prText }) => prText)).size;
-  const urgent = facts.needsYou.empty ? 0 : facts.needsYou.items.length;
-  const needs = urgent === 0 ? "Nothing needs you." : `${plural(urgent, "thing")} ${urgent === 1 ? "needs" : "need"} you.`;
+  // The same flags as the headline: a flag title can hold a value from the log, so it is masked like one.
+  const needs = v(closingLine(facts));
   const totals = { fixed: facts.fixed, merged, parked: facts.parked };
   placed.push({
     at: Number.POSITIVE_INFINITY,
@@ -240,7 +241,11 @@ const order = ({ panel }: Placed): number => (panel.kind === "start" ? 0 : panel
 
 type Say = <T>(bank: readonly ((value: T) => string)[], kind: string, value: T) => string;
 
-/** The worst moment, if there was one: a restart first, then an outage, then a refusal. */
+/** Small counts as words, for a sentence that starts with one; larger ones stay digits. */
+const NUMBER_WORDS = ["Zero", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten", "Eleven", "Twelve"] as const;
+const countWord = (count: number): string => NUMBER_WORDS[count] ?? String(count);
+
+/** The worst moment, if there was one: a restart first, then an outage, then a refusal, then an exit-code streak. */
 function worstMoment(
   facts: ReportFacts,
   v: (value: unknown) => string,
@@ -307,6 +312,31 @@ function worstMoment(
         speaker: "reviewer",
         ...(refusal.file === undefined ? {} : { note: v(refusal.file) }),
         words: say([() => `${t}. No. Try again.`, () => `${t}. Not this one. Try again.`, () => `${t}. No. Another candidate, please.`], "refusal", undefined),
+      },
+    };
+  }
+  const streak = facts.moments?.streaks?.[0];
+  if (streak !== undefined && Number.isInteger(streak.count) && streak.count > 0) {
+    const t = clock(streak.time, "Later");
+    const code = v(streak.code);
+    const tries = countWord(streak.count);
+    const at = Date.parse(streak.time);
+    return {
+      at: Number.isNaN(at) ? 0 : at,
+      panel: {
+        kind: "streak",
+        title: "A bad streak",
+        cast: ["fixer", "watchdog"],
+        speaker: "fixer",
+        words: say(
+          [
+            () => `${t}. ${tries} tries in a row came back with exit code ${code}. We did not guess.`,
+            () => `${t}. ${tries} tries, exit code ${code} every time. We do not guess.`,
+            () => `${t}. Exit code ${code}, ${streak.count} times in a row. We did not guess.`,
+          ],
+          "streak",
+          undefined,
+        ),
       },
     };
   }
