@@ -9,7 +9,7 @@ Report says what happened, including what went wrong.
 adapters for SonarQube Cloud, GitHub, Slack, Tirion, the checks in a bubblewrap sandbox and git worktrees are built
 and tested against local fakes, and `night-crew probe` checks the services against the live ones. `run` checks the
 host in a preflight and starts the night; `run --dry-run` does the same and stops before the first push. The Breaker
-is not built yet: it reports that it did not run, and never claims a proof.
+runs the base's own tests against the changed library, and a test that passed before and fails now fails the attempt.
 
 ## See it working
 
@@ -24,6 +24,7 @@ flowchart TD
   planner["Planner<br/>(Omega agent)"]
   fixer["Fixer<br/>(Tirion, headless, own worktree)"]
   verify["Verifier: guards and tests in a sandbox<br/>(Omega agent)"]
+  breaker["Breaker: the base's tests against the change<br/>(Omega agent, sandbox)"]
   push["Push the candidate<br/>(Omega agent: Supervisor)"]
   analyse["Fork workflow analyses the exact commit<br/>(SonarQube Cloud)"]
   gate["Verifier reads the gate<br/>(Omega agent)"]
@@ -33,8 +34,9 @@ flowchart TD
   sentinel["Sentinel<br/>(Omega agent)"]
   watchdog["Watchdog<br/>(separate process)"]
 
-  sonar --> scout --> planner --> fixer --> verify --> push --> analyse --> gate --> reviewer --> merge --> reporter
+  sonar --> scout --> planner --> fixer --> verify --> breaker --> push --> analyse --> gate --> reviewer --> merge --> reporter
   verify -. "a check fails: candidate 2 with the findings" .-> fixer
+  breaker -. "a base test that passed now fails" .-> fixer
   gate -. "the gate fails" .-> fixer
   reviewer -. "veto" .-> fixer
   sentinel -. "watches" .-> merge
@@ -43,7 +45,7 @@ flowchart TD
   classDef omega fill:#e8f0fe,stroke:#3b6fd8,color:#000
   classDef tirion fill:#fdeee0,stroke:#d9822b,color:#000
   classDef sonarqube fill:#e6f4ea,stroke:#2e8b57,color:#000
-  class scout,planner,verify,push,gate,merge,reporter,sentinel,watchdog omega
+  class scout,planner,verify,breaker,push,gate,merge,reporter,sentinel,watchdog omega
   class fixer,reviewer tirion
   class sonar,analyse sonarqube
 ```
@@ -118,8 +120,8 @@ is expected.
 
 1. The **Scout** reads the open issues, and the **Planner** ranks them by safety and picks this round's jobs.
 2. For each job, the **Fixer** gets its own worktree and a narrow brief.
-3. The **Verifier** runs the guards and the tests. The **Breaker** records that no behaviour proof was run and never
-   claims one; comparing the old and the new code on the same inputs is a planned check. The candidate is then pushed
+3. The **Verifier** runs the guards and the tests. The **Breaker** runs the base's own tests against the base and
+   against the change; a test that passed on the base and fails on the change fails the attempt. The candidate is then pushed
    to a branch of its own, the fork's workflow analyses it, the Verifier reads the quality gate for that exact commit,
    and the **Reviewer** can veto.
 4. When candidate 1 fails a check or the Reviewer refuses it, and the night's Fixer runs allow one more, candidate 2
@@ -611,9 +613,13 @@ worktree. The script refuses a wrong call with exit 125 before anything starts, 
 resolved, is the home folder or holds it, holds `~/.config/night-crew`, or lies inside it. A refused check stops the
 night as `fatal`.
 
-**The Breaker.** Until it is built, it says that it did not run. A pull request without a behaviour proof shows it as a
-warning row in its decision card, and the Morning Report's sign-off says that no behaviour check ran and that the
-report claims none. Comparing the old and the new code on the same inputs is a planned check.
+**The Breaker.** It runs the base commit's `tests` folder twice on Python 3.10 in the same sandbox, once importing the
+library from the base and once from the candidate's worktree, and measures which changed library lines the second run
+executed. Each run first proves where it imported the library from. A test that passed on the base and fails on the
+change is `broken`, which fails the attempt and names at most five test ids as the reason. Otherwise the verdict is
+`held` when the tests ran a changed line, `not_covered` when they ran none or no library code changed, and `not_run`
+when no verdict could be reached; these pass, and a pull request without `held` shows a warning row in its decision
+card. The base's own run is kept for the night by base commit, so a later attempt on the same base runs pytest once.
 
 **The decision card.** Each pull request is titled `fix(sonar): <rule> in <file>`, for example
 `fix(sonar): python:S1192 in arrow/locales.py`, in at most 72 characters (a long path is shortened from the left with
