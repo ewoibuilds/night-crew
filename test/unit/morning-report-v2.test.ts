@@ -270,6 +270,38 @@ test("a CRITICAL issue that is not fixed is a critical item: it leads the headli
   assert.equal(facts.needsYou.items.length, 1, "the MINOR one is only in what went wrong");
 });
 
+test("CRITICAL issues skipped by our rule table are one skipped line, never Needs you or the headline; an over-limit one still leads", () => {
+  const locales = { ...WHERE, rule: "python:S1192", file: "arrow/locales.py" };
+  const skipped = Array.from({ length: 12 }, (_, index) => [
+    discovered(`P${index}`, "CRITICAL", locales),
+    line("00:02", "job.state", "SKIPPED", { ...locales, state: "SKIPPED", severity: "CRITICAL", mode: "skip", note: "python:S1192 is skipped by policy" }, `P${index}`),
+  ]).flat();
+  const quietNight = [line("00:00", "crew.start", "new run"), ...skipped, ...merged("A", "00:10", 7), line("01:00", "crew.stop", "window_closed")];
+  assert.equal(criticalJob("SKIPPED", null, "CRITICAL", "skip"), undefined);
+  assert.equal(criticalJob("SKIPPED", null, "CRITICAL", "automerge")?.kind, "over_limits");
+  const expected = "Left alone on purpose: 12 critical issues skipped by our rule table (python:S1192 in arrow/locales.py).";
+  const quiet = reportFacts(quietNight, "UTC", { links: LINKS });
+  assert.equal(quiet.critical, 0);
+  assert.notEqual(quiet.tone, "critical");
+  assert.deepEqual(quiet.needsYou, { empty: true, items: [{ text: "Nothing needs you. Go get coffee." }] });
+  assert.ok(!/critical|S1192|locales/iu.test(quiet.headline), quiet.headline);
+  assert.deepEqual(quiet.alsoHappened, [expected]);
+  assert.ok(buildReport(quietNight, "UTC").includes(`- ${expected}`), "the Markdown report");
+  const well = slackLines(slackBody(quiet));
+  assert.ok(well.includes(`• ${expected}`), well.join("\n"));
+  assert.ok(!well.slice(well.indexOf("*Needs you*"), well.indexOf("*What went wrong*")).some((text) => text.includes("S1192")), "never under Needs you");
+  assert.ok(dashboard(quiet).includes(`<li>${expected}</li>`), "the night page");
+
+  const risky = { ...WHERE, file: "arrow/risky.py" };
+  const overLimit = [discovered("R", "CRITICAL", risky), line("00:03", "job.state", "SKIPPED", { ...risky, state: "SKIPPED", severity: "CRITICAL", mode: "automerge", note: "risk 9 is over the limit of 6" }, "R")];
+  const loud = reportFacts([...quietNight.slice(0, -1), ...overLimit, line("01:00", "crew.stop", "window_closed")], "UTC");
+  assert.equal(loud.critical, 1);
+  assert.match(loud.headline, /^Critical first: A CRITICAL issue is over the limits for python:S1481 in arrow\/risky\.py at 00:03 UTC; /u);
+  assert.equal(loud.needsYou.items.length, 1);
+  assert.ok(!loud.needsYou.items.some(({ text }) => text.includes("S1192")), JSON.stringify(loud.needsYou));
+  assert.equal(loud.alsoHappened[0], expected);
+});
+
 test("what went wrong folds a job's failed candidates into one line, names a streak, and holds no skip and no raw state", () => {
   const fail = (job: string, time: string, candidate: number): LogLine =>
     line(time, "step.done", "decide: passed", { step: "decide", candidate, candidate_failed: "the Fixer ended with exit code 1" }, job);

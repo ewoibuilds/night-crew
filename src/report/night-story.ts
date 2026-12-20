@@ -1,6 +1,6 @@
 import { BEHAVIOUR_VERDICTS, type BehaviourVerdict } from "../adapters/types.js";
 import { behaviourWords } from "../domain/behaviour.js";
-import { criticalJob, type CriticalJob } from "../domain/critical-jobs.js";
+import { criticalJob, isPolicySkippedCritical, type CriticalJob } from "../domain/critical-jobs.js";
 import { commitUrl, issueUrl, prNumberOf, pullRequestUrl, rulePageUrl, shortShaOf, type LinkSettings } from "../domain/links.js";
 import { redThenGreenLine } from "../domain/red-attempt.js";
 import { isCriticalPark, PARK_REASONS, type ParkReason } from "../domain/states.js";
@@ -927,17 +927,36 @@ export class NightStory {
     return [...merged].every((job) => green.has(job));
   }
 
-  /** Jobs left alone on purpose, one line per kind with its count. Never a failure. */
+  /**
+   * Jobs left alone on purpose, one line per kind with its count. Never a failure. BLOCKER and CRITICAL issues the
+   * team's own table skipped have a line of their own, first, and are not counted again in the skipped line.
+   */
   alsoHappened(v: ValueText): string[] {
     const ends = [...this.lastStates().values()];
+    const policy = new Set(ends.filter((line) => isPolicySkippedCritical(this.stateOf(line), line.data?.["mode"], this.severityOf(line.job_id))));
     const lineOf = (state: string, words: string): string[] => {
-      const found = ends.filter((line) => this.stateOf(line) === state);
+      const found = ends.filter((line) => this.stateOf(line) === state && !policy.has(line));
       if (found.length === 0) return [];
       const rules = [...new Set(found.map(({ data }) => oneLine(data?.["rule"])))];
       const files = [...new Set(found.map(({ data }) => oneLine(data?.["file"])))];
       return [`Left alone on purpose: ${plural(found.length, "job")} ${words}, in ${plural(files.length, "file")} (${v(shortList(files, 3))}), rules ${v(shortList(sharedPrefix(rules), 5))}.`];
     };
-    return [...lineOf("SKIPPED", "skipped by policy or over the limits"), ...lineOf("SUPERSEDED", "superseded by newer work on the same issue")];
+    return [...this.policySkipLine([...policy], v), ...lineOf("SKIPPED", "skipped by policy or over the limits"), ...lineOf("SUPERSEDED", "superseded by newer work on the same issue")];
+  }
+
+  /** "12 critical issues skipped by our rule table (python:S1192 in arrow/locales.py)", or nothing when there are none. */
+  private policySkipLine(found: readonly LogLine[], v: ValueText): string[] {
+    if (found.length === 0) return [];
+    const byRule = new Map<string, string[]>();
+    for (const { data } of found) {
+      const rule = oneLine(data?.["rule"]);
+      const files = byRule.get(rule) ?? [];
+      const file = oneLine(data?.["file"]);
+      if (!files.includes(file)) files.push(file);
+      byRule.set(rule, files);
+    }
+    const where = [...byRule].map(([rule, files]) => `${v(rule)} in ${files.length === 1 ? v(files[0]) : plural(files.length, "file")}`);
+    return [`Left alone on purpose: ${plural(found.length, "critical issue")} skipped by our rule table (${shortList(where, 3)}).`];
   }
 
   wentWell(): string[] {
