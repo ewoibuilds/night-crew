@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { AUTONOMY, type AutonomyTable } from "../config/autonomy.js";
 import type { CrewLimits } from "../config/limits.js";
 import { criticalJob } from "../domain/critical-jobs.js";
+import { COVERED_NOTE } from "../domain/job-key.js";
 import { CREW_NAME } from "../report/crew-name.js";
 import { NEW_RUN } from "../report/morning-report.js";
 import type { EventFacts } from "../runlog/journal.js";
@@ -192,6 +193,10 @@ export interface NotifierOptions {
  * Turns log lines into Slack messages and sends them beside the crew. Job work never waits for it: a message is
  * saved first, and a failing Slack only makes the messages wait. Nothing here throws into the crew.
  */
+/** A `scout.known` line, or a job that ended SUPERSEDED because another pull request already covers its issue. */
+const isAlreadyCovered = ({ event, data }: CrewEvent): boolean =>
+  event === "scout.known" || (event === "job.state" && data?.["state"] === "SUPERSEDED" && data["note"] === COVERED_NOTE);
+
 export class Notifier {
   private readonly abort = new AbortController();
   private readonly sender: OutboxSender;
@@ -203,6 +208,8 @@ export class Notifier {
   private hour: string | undefined;
   private criticalLines = 0;
   private dropped = 0;
+  /** The issues of this run that already had a pull request: `scout.known` lines and jobs superseded for it. */
+  private readonly alreadyHadPr = new Set<string>();
   /** Job alerts that came due since the last pass; the next pass saves them, grouped by kind. */
   private pending: JobAlert[] = [];
 
@@ -216,6 +223,7 @@ export class Notifier {
   take(line: CrewEvent): void {
     try {
       if (line.critical === true) this.criticalLines += 1;
+      if (isAlreadyCovered(line)) this.alreadyHadPr.add(String(line.data?.["issue"]));
       const message = this.messageFor(line);
       if (message === undefined) return;
       if (isJobAlert(message)) {
@@ -423,6 +431,7 @@ export class Notifier {
       backlog: store.slack.backlog(),
       heldBack: this.dropped,
       mergesHeld: store.rounds.mergesHeld(runId),
+      alreadyHadPr: this.alreadyHadPr.size,
     };
   }
 

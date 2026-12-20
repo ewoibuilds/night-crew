@@ -209,3 +209,12 @@ test("the hourly summary is a fields section, coloured by what the hour held", (
   assert.ok(held.parts[0]?.type === "fields" && held.parts[0].fields.some(({ label, value }) => label === "Merges held" && value === "2 (switch on)"));
   assert.equal(build("summary", summaryContent(facts)).text, ":white_check_mark: Hourly summary: round 2, 1 merged, 0 parked, 0 critical lines");
 });
+
+test("the hourly summary names the issues that already had a pull request only when there are some, and they colour nothing", () => {
+  const facts: SummaryFacts = { round: 2, jobs: {}, pullRequests: 0, merges: 0, usedUp: [], criticalLines: 0, backlog: 0, heldBack: 0, mergesHeld: 0 };
+  const fields = (content: SlackContent) => (content.parts[0]?.type === "fields" ? content.parts[0].fields : []);
+  assert.ok(!fields(summaryContent({ ...facts, alreadyHadPr: 0 })).some(({ label }) => label === "Already had a pull request"));
+  const some = summaryContent({ ...facts, alreadyHadPr: 2 });
+  assert.deepEqual(fields(some).find(({ label }) => label === "Already had a pull request")?.value, "2");
+  assert.equal(some.severity, "ok", "neither parked nor failed");
+});

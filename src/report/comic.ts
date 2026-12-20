@@ -225,8 +225,8 @@ export function comicPanels(facts: ReportFacts, options: ComicOptions = {}): Com
   });
 
   if (placed.length < 4) {
-    const { merged: m, held, parked, skipped, superseded, open: left } = facts.charts.outcomes;
-    const jobs = m + held + parked + skipped + superseded + left;
+    const { merged: m, held, parked, skipped, superseded, alreadyHadPr, open: left } = facts.charts.outcomes;
+    const jobs = m + held + parked + skipped + superseded + alreadyHadPr + left;
     placed.push({
       at: startMs + 0.5,
       panel: {

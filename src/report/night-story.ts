@@ -1,6 +1,7 @@
 import { BEHAVIOUR_VERDICTS, type BehaviourVerdict } from "../adapters/types.js";
 import { behaviourWords } from "../domain/behaviour.js";
 import { criticalJob, isPolicySkippedCritical, type CriticalJob } from "../domain/critical-jobs.js";
+import { COVERED_NOTE } from "../domain/job-key.js";
 import { commitUrl, issueUrl, prNumberOf, pullRequestUrl, rulePageUrl, shortShaOf, type LinkSettings } from "../domain/links.js";
 import { redThenGreenLine } from "../domain/red-attempt.js";
 import { fittingReason } from "../domain/shown-reason.js";
@@ -26,6 +27,9 @@ export const NEW_RUN = "new run";
 
 /** The result of a `crew.start` line that goes on with an interrupted run. */
 export const CONTINUED_RUN = "continued run";
+
+/** A job that ended SUPERSEDED because another job's pull request already covers its issue. */
+export const isCoveredEnd = (line: LogLine): boolean => line.data?.["state"] === "SUPERSEDED" && line.data["note"] === COVERED_NOTE;
 
 export const NOT_FINISHED: ReadonlySet<string> = new Set(["PARKED", "QUARANTINED", "SUPERSEDED", "SKIPPED"]);
 
@@ -1025,13 +1029,40 @@ export class NightStory {
     const ends = [...this.lastStates().values()];
     const policy = new Set(ends.filter((line) => isPolicySkippedCritical(this.stateOf(line), line.data?.["mode"], this.severityOf(line.job_id))));
     const lineOf = (state: string, words: string): string[] => {
-      const found = ends.filter((line) => this.stateOf(line) === state && !policy.has(line));
+      const found = ends.filter((line) => this.stateOf(line) === state && !policy.has(line) && !isCoveredEnd(line));
       if (found.length === 0) return [];
       const rules = [...new Set(found.map(({ data }) => oneLine(data?.["rule"])))];
       const files = [...new Set(found.map(({ data }) => oneLine(data?.["file"])))];
       return [`Left alone on purpose: ${plural(found.length, "job")} ${words}, in ${plural(files.length, "file")} (${v(shortList(files, 3))}), rules ${v(shortList(sharedPrefix(rules), 5))}.`];
     };
-    return [...this.policySkipLine([...policy], v), ...lineOf("SKIPPED", "skipped by policy or over the limits"), ...lineOf("SUPERSEDED", "superseded by newer work on the same issue")];
+    return [
+      ...this.policySkipLine([...policy], v),
+      ...lineOf("SKIPPED", "skipped by policy or over the limits"),
+      ...lineOf("SUPERSEDED", "superseded by newer work on the same issue"),
+      ...this.alreadyHadLine(v),
+    ];
+  }
+
+  /**
+   * The issues the scout found again while an earlier pull request still covered them (`scout.known`), and those of
+   * jobs superseded for it before their push or pull request. Neither parked nor failed: no second pull request opened.
+   */
+  alreadyHadPullRequest(): { readonly issues: readonly string[]; readonly jobs: number; readonly pullRequests: readonly number[] } {
+    const covered = [...this.lastStates().values()].filter(isCoveredEnd);
+    const known = this.named("scout.known");
+    const issues = new Set([...known, ...covered].map(({ data }) => oneLine(data?.["issue"])));
+    const supersededSteps = this.named("step.done").filter(({ data }) => typeof data?.["covered_by"] === "string");
+    const numbers = [...known, ...supersededSteps].map(({ data }) => data?.["pr"]);
+    const pullRequests = [...new Set(numbers.filter((pr): pr is number => Number.isInteger(pr)))].sort((a, b) => a - b);
+    return { issues: [...issues].sort(), jobs: covered.length, pullRequests };
+  }
+
+  /** "Already had a pull request: 1 issue (AZ-1), pull request 25.", or nothing when there is none. */
+  private alreadyHadLine(v: ValueText): string[] {
+    const { issues, pullRequests } = this.alreadyHadPullRequest();
+    if (issues.length === 0) return [];
+    const prs = pullRequests.length === 0 ? "" : `, ${pullRequests.length === 1 ? "pull request" : "pull requests"} ${v(shortList(pullRequests.map(String), 5))}`;
+    return [`Already had a pull request: ${plural(issues.length, "issue")} (${v(shortList(issues, 3))}) found again while an earlier pull request still covers it${prs}; no second one was opened.`];
   }
 
   /** "12 critical issues skipped by our rule table (python:S1192 in arrow/locales.py)", or nothing when there are none. */

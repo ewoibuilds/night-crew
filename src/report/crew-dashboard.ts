@@ -388,8 +388,9 @@ class CrewPage extends NightPanels {
       return `<li><div class="run critical"><div class="when">${this.v(when)}</div><div class="chips">${kindChip(run.kind)}${chip("critical", "log does not verify")}</div><div class="counts">no figures</div>${link}</div></li>`;
     }
     const tone = TONE_CHIP[run.facts.tone];
-    const { merged, parked } = run.facts.charts.outcomes;
-    return `<li><div class="run ${tone.level}"><div class="when">${this.v(when)}</div><div class="chips">${kindChip(run.kind)}${chip(tone.level, tone.word)}</div><div class="counts">${merged} merged, ${parked} parked</div>${link}</div></li>`;
+    const { merged, parked, alreadyHadPr } = run.facts.charts.outcomes;
+    const already = alreadyHadPr === 0 ? "" : `, ${alreadyHadPr} already had a pull request`;
+    return `<li><div class="run ${tone.level}"><div class="when">${this.v(when)}</div><div class="chips">${kindChip(run.kind)}${chip(tone.level, tone.word)}</div><div class="counts">${merged} merged, ${parked} parked${already}</div>${link}</div></li>`;
   }
 
   private runRow(run: RunEntry): string {
@@ -448,6 +449,7 @@ class CrewPage extends NightPanels {
         `${runs.length} ${runs.length === 1 ? "run" : "runs"}`,
         `${sum(({ charts }) => charts.outcomes.merged)} merged`,
         `${sum(({ charts }) => charts.outcomes.parked)} parked`,
+        ...(sum(({ charts }) => charts.outcomes.alreadyHadPr) === 0 ? [] : [`${sum(({ charts }) => charts.outcomes.alreadyHadPr)} already had a pull request`]),
         `${sum(({ critical }) => critical)} critical`,
         ...(unchecked === 0 ? [] : [`${unchecked} without figures`]),
       ].join(", ");

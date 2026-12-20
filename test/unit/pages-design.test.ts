@@ -44,6 +44,24 @@ const entry = (lines: readonly LogLine[]): RunEntry => {
   } as RunEntry;
 };
 
+/** One night whose only news is an issue found again while its earlier pull request is still open. */
+const coveredLine = (hour: number, event: string, result: string, data: NonNullable<LogLine["data"]> = {}): LogLine => ({
+  time: `2026-12-20T0${hour}:00:00.000Z`,
+  mono_ms: hour,
+  run_id: "covered-night",
+  job_id: null,
+  agent: "scout",
+  event,
+  result,
+  data,
+  prev_hash: "",
+});
+const coveredNight = (): LogLine[] => [
+  coveredLine(0, "crew.start", "new run", { max_jobs: 5 }),
+  coveredLine(1, "scout.known", "issue AZ-1 already has pull request 25", { issue: "AZ-1", job: "AZ-1.old", state: "HELD_FOR_PERSON", pr: 25, round: 1 }),
+  coveredLine(2, "crew.stop", "window_closed"),
+];
+
 const crewPage = (): string => buildCrewDashboard(NIGHTS.map(entry), { mask: createMask(), timeZone: "UTC", links: LINKS });
 
 /** The text a person can see or hear: every text node (the style sheet left out) and the aria labels, alt text and titles. */
@@ -62,6 +80,15 @@ function assertNavigation(html: string, items: readonly NavItem[]): void {
   assert.ok(html.indexOf('<a class="skip" href="#main">') < html.indexOf("<header") && html.includes('<main id="main">'), "a skip link to the main content");
   assert.ok(html.indexOf('<header class="hero">') < html.indexOf("<nav") && html.indexOf("</nav>") < html.indexOf("<main"), "the hero, then the navigation, then the content");
 }
+
+test("both pages count an issue that already had a pull request as such, never as parked or failed", () => {
+  const night = visibleText(nightPage(coveredNight()));
+  assert.match(night, /already had a pull request/u, "a segment of How the jobs ended");
+  assert.match(night, /Already had a pull request: 1 issue \(AZ-1\)/u, "a line of Also happened");
+  const crew = visibleText(buildCrewDashboard([entry(coveredNight())], { mask: createMask(), timeZone: "UTC", links: LINKS }));
+  assert.match(crew, /0 merged, 0 parked, 1 already had a pull request/u);
+  assert.doesNotMatch(visibleText(crewPage()), /already had a pull request/u, "nights without one do not mention it");
+});
 
 test("both pages carry the section navigation and the matching section ids", () => {
   assert.deepEqual(NIGHT_SECTIONS.map(({ label }) => label), ["Summary", "Story", "Timeline", "Agents", "Jobs", "Rules", "Controls", "Changes"]);
