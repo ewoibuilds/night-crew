@@ -1,5 +1,5 @@
 import { existsSync, readFileSync } from "node:fs";
-import { basename, dirname } from "node:path";
+import { basename } from "node:path";
 import { isAllowedLink, type LinkSettings } from "../domain/links.js";
 import { hashLine, type LogLine } from "../runlog/chain.js";
 import { listLogFiles, readCompleteLines, readEvents } from "../runlog/log-files.js";
@@ -27,7 +27,7 @@ import {
 import { list, oneLine, plain, type ValueText } from "./plain.js";
 import { TokensAndValue, type SpendFacts } from "./tokens-and-value.js";
 import { ChartFacts, flagsToCheck, type NightCharts } from "./night-charts.js";
-import { DRY_RUN_COPY, writeCrewDashboard } from "./crew-dashboard.js";
+import { dashboardFolderOf, writeCrewDashboard } from "./crew-dashboard.js";
 
 export { CONTINUED_RUN, NEW_RUN } from "./night-story.js";
 
@@ -503,9 +503,8 @@ export function writeMorningReport({ runsFolder, runId, mask, timeZone, links, w
   writeFileAtomic(safePath(runsFolder, comic), mask(buildComic(facts, { ...(timeZone === undefined ? {} : { timeZone }), mask })));
   writeNightPage({ runsFolder, runId, mask, ...(timeZone === undefined ? {} : { timeZone }), ...(links === undefined ? {} : { links }) }, events, facts);
   // Best effort: the crew dashboard is derived, so a failure is a warning and the night's report stands.
-  const top = DRY_RUN_COPY.test(basename(runsFolder)) ? dirname(runsFolder) : runsFolder;
   try {
-    writeCrewDashboard({ runsFolder: top, mask, ...(timeZone === undefined ? {} : { timeZone }), ...(links === undefined ? {} : { links }) });
+    writeCrewDashboard({ runsFolder: dashboardFolderOf(runsFolder), mask, ...(timeZone === undefined ? {} : { timeZone }), ...(links === undefined ? {} : { links }) });
   } catch (error) {
     const why = error instanceof Error ? error.message : String(error);
     (warn ?? warnOnStderr)(`the crew dashboard runs/index.html was not written: ${mask(why).split("\n", 1)[0] ?? ""}`);

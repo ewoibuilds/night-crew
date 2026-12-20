@@ -189,7 +189,8 @@ The limits:
 
 ### The Morning Report
 
-The Reporter writes the Morning Report from the run log alone, never from the store or a service, at every stop. Each
+The Reporter writes the Morning Report from the run log alone, never from the store or a service, at every stop.
+The stop also writes the comic strip, the voice note and the crew dashboard `runs/index.html`. Each
 run has its own two files, `runs/<date>/morning-report-<run id>.md` and `runs/<date>/morning-report-<run id>.html`,
 the date being the UTC date the run started, so two runs on one date no longer overwrite each other.
 `node dist/src/main.js report --run <run id>` writes both again from the log.
@@ -274,7 +275,8 @@ scorecard summed over nights beside the mode the rule table gives
 each rule now, so a person sees where the table and the evidence differ. Each log is checked with the same hash chain
 check as `verify-log`; a night whose log does not verify is listed with a red "log does not verify" chip and no
 figures. The Reporter rewrites the crew dashboard after every Morning Report; if that fails, the crew logs a warning
-and the night's report stands. `node dist/src/main.js dashboard` rebuilds it at any time. It is derived, so neither
+and the night's report stands. At every stop, after the run log is closed, the crew writes `runs/index.html` once more
+from the whole log, dry runs included; if that write fails, the old page stays and one line goes to stderr. `node dist/src/main.js dashboard` rebuilds it at any time. It is derived, so neither
 the hash chain nor the manifest holds it, and `verify-log` does not read it.
 
 Open the dashboard: https://ewoibuilds.github.io/night-crew/runs/
