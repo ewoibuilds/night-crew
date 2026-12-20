@@ -272,7 +272,7 @@ class Page extends NightPanels {
       ...NIGHT_SECTIONS.map(({ id, label }) => this.group(id, label, parts[id] ?? [])),
       `<footer><p>Run <code>${this.v(runId)}</code>. Newest log hash when this page was written: <code>${hash}</code>.</p><p>Check the log chain with <code>${VERIFY}</code>. The same night in Markdown: <code>runs/${this.v(this.options.markdownFile)}</code>.</p></footer>`,
     ].join("\n");
-    return pageShell(this.title(), body, `${this.header()}${sectionNav(NIGHT_SECTIONS)}`);
+    return pageShell(this.title(), body, `${this.header()}${sectionNav(NIGHT_SECTIONS)}`, NIGHT_SECTIONS);
   }
 }
 

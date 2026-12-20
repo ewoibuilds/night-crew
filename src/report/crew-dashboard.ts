@@ -522,7 +522,7 @@ class CrewPage extends NightPanels {
       this.group("controls", "Controls", [latestSwitches]),
       `<footer><p>Built from the run logs only. Rebuild with <code>${DASHBOARD_COMMAND}</code>; check the logs with <code>${VERIFY_COMMAND}</code>.</p></footer>`,
     ].join("\n");
-    return pageShell(CREW_NAME, body, `${this.header()}${sectionNav(CREW_SECTIONS)}`);
+    return pageShell(CREW_NAME, body, `${this.header()}${sectionNav(CREW_SECTIONS)}`, CREW_SECTIONS);
   }
 }
 

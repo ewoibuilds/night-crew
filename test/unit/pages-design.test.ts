@@ -1,11 +1,15 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
+import { BRAND_FOLDER, brandFile, FAVICON, LOGO, MARK } from "../../src/report/brand.js";
 import { reportContent } from "../../src/notify/messages.js";
 import { comicPanels, framesHeading } from "../../src/report/comic.js";
 import { buildCrewDashboard, CREW_SECTIONS, type RunEntry } from "../../src/report/crew-dashboard.js";
 import { CREW_NAME } from "../../src/report/crew-name.js";
 import { buildDashboard, NIGHT_SECTIONS } from "../../src/report/dashboard.js";
-import { DASHBOARD_CSP, escapeHtml, PAGE_CSS, type NavItem } from "../../src/report/html.js";
+import { activeTabCss, DASHBOARD_CSP, escapeHtml, markKeyNumber, PAGE_CSS, type NavItem } from "../../src/report/html.js";
 import { buildReport, reportFacts, wavSeconds, type ReportFacts } from "../../src/report/morning-report.js";
 import { CHAR, LABEL, W } from "../../src/report/page-parts.js";
 import { voiceScript } from "../../src/report/voice.js";
@@ -95,9 +99,18 @@ test("no visible text calls the strip a comic, and the heading counts its real f
   assert.deepEqual([4, 5, 6].map(framesHeading), ["Last night, in four frames", "Last night, in five frames", "Last night, in six frames"]);
 });
 
+/** The tab icon, the one element that names a source: a data: SVG, which the CSP's img-src allows. */
+const ICON_LINK = /<link rel="icon" type="image\/svg\+xml" href="data:image\/svg\+xml,[^"]*">/u;
+const withoutIcon = (html: string): string => {
+  assert.equal([...html.matchAll(/<link\b/gu)].length, 1, "one link element");
+  assert.match(html, ICON_LINK, "the one link element is the data: icon");
+  return html.replace(ICON_LINK, "");
+};
+
 test("the CSP line is unchanged, no script, and links go only to the three allowed hosts", () => {
   assert.equal(DASHBOARD_CSP, `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; media-src 'self'">`);
-  for (const html of [...NIGHTS.map((lines) => nightPage(lines)), crewPage()]) {
+  for (const page of [...NIGHTS.map((lines) => nightPage(lines)), crewPage()]) {
+    const html = withoutIcon(page);
     assert.equal(html.split(DASHBOARD_CSP).length, 2, "the CSP line, once");
     assert.ok(!/<script|<link\b|@import|url\(/iu.test(html), "no script and nothing loaded from elsewhere");
     for (const [, href] of html.matchAll(/href="([^"]*)"/gu)) {
@@ -275,4 +288,129 @@ test("timeline labels never overlap and stay readable at 1280 and 390 px wide, h
   assert.ok(shown.includes("PR 100"), "the first pull request keeps its label");
   assert.ok(!shown.includes("PR 101"), "a label too close to the one before it is left out");
   assert.match(crowded, /<title>[^<]*merged: PR 101<\/title>/u, "a label left out keeps its mark's title");
+});
+
+/** A brand file exactly as the owner gave it. */
+const brandAsGiven = (name: string): string => readFileSync(join(BRAND_FOLDER, name), "utf8").trim();
+
+test("both pages inline the owner's logo as given: the logo above the kicker, the mark in the footer, the favicon as data", () => {
+  const logo = brandAsGiven("horizontal-dark.svg");
+  const mark = brandAsGiven("mark-dark.svg");
+  assert.ok(logo.startsWith("<svg ") && mark.startsWith("<svg "));
+  assert.deepEqual([LOGO, MARK, FAVICON], [logo, mark, brandAsGiven("favicon.svg")], "read whole, never redrawn");
+  for (const html of [nightPage(roughNight()), crewPage()]) {
+    assert.ok(bandOf(html).includes(`<div class="wrap"><div class="brand">${logo}</div><h1>`), "the logo first, at the top left, above the kicker");
+    assert.equal(html.split(logo).length, 2, "the logo once");
+    assert.ok(!/<img\b/iu.test(html), "inlined, never an img");
+    const footer = `<footer class="brand-footer"><span class="mark" aria-hidden="true">${mark}</span><p>${CREW_NAME}, by Ewoi Builds</p><p class="motto">Learn. Build. Ship.</p></footer>`;
+    assert.ok(html.includes(`</main>\n${footer}\n</body>`), "the brand footer closes the page");
+    const icon = `<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,${encodeURIComponent(brandAsGiven("favicon.svg"))}">`;
+    assert.ok(html.indexOf(icon) > html.indexOf(DASHBOARD_CSP) && html.indexOf(icon) < html.indexOf("</head>"), "the favicon as a data: icon in the head");
+  }
+  // At least 120 px wide at every width, with clear space of a fifth of the mark's height (the 100-unit-high viewBox) on every side.
+  const widths = [...PAGE_CSS.matchAll(/\.brand svg\{[^}]*?width:(\d+)px/gu)].map(([, width]) => Number(width));
+  assert.ok(widths.length >= 2 && widths.every((width) => width >= 120), widths.join(" "));
+  const padding = Number(/\.brand\{[^}]*?padding:(\d+)px/u.exec(PAGE_CSS)?.[1]);
+  for (const width of widths) assert.ok(padding >= ((width * 100) / 477.05) / 5, `clear space ${padding} px at ${width} px`);
+});
+
+test("a brand file that is missing or holds anything but plain shapes is left out", () => {
+  const folder = mkdtempSync(join(tmpdir(), "brand-"));
+  try {
+    writeFileSync(join(folder, "ok.svg"), '<svg xmlns="http://www.w3.org/2000/svg"><rect width="1" height="1"/></svg>\n');
+    writeFileSync(join(folder, "script.svg"), '<svg><script>alert(1)</script></svg>');
+    writeFileSync(join(folder, "link.svg"), '<svg><a href="https://example.com"><rect/></a></svg>');
+    writeFileSync(join(folder, "handler.svg"), '<svg onload="alert(1)"></svg>');
+    writeFileSync(join(folder, "two.svg"), "<p>x</p><svg></svg>");
+    assert.equal(brandFile("ok.svg", folder), '<svg xmlns="http://www.w3.org/2000/svg"><rect width="1" height="1"/></svg>');
+    for (const name of ["script.svg", "link.svg", "handler.svg", "two.svg", "missing.svg"]) assert.equal(brandFile(name, folder), "", name);
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
+});
+
+test("no external address appears in either page apart from the GitHub and SonarQube links", () => {
+  let links = 0;
+  for (const html of [...NIGHTS.map((lines) => nightPage(lines)), crewPage()]) {
+    // An SVG's namespace names a format, not a place: nothing is fetched from it.
+    const text = html.replaceAll('xmlns="http://www.w3.org/2000/svg"', "");
+    const found = [...text.matchAll(/(?:https?:)?\/\/[a-z0-9.-]+\.[a-z]{2,}[^\s"'<>)]*/giu)].map(([url]) => url);
+    links += found.length;
+    for (const url of found) assert.match(url, /^https:\/\/(github\.com\/owner\/fork\/|sonarcloud\.io\/|rules\.sonarsource\.com\/)/u, url);
+    assert.ok(!/@font-face|@import|url\(/iu.test(html), "no font or file is loaded");
+  }
+  assert.ok(links > 0, "the pages still link to their hosts");
+});
+
+test("the stylesheet keeps to the palette: one lime accent never behind text, calm status tones, the brand fonts, no glow", () => {
+  const brandColours = ["#0B0F19", "#1F2937", "#F8FAF4", "#C6FF00", "#94A3B8"];
+  const chartTints = ["#C9CBBE", "#64748B"];
+  const statusTones = ["#6CC59A", "#E2B866", "#E3976F", "#E07070"];
+  const allowed = new Set([...brandColours, ...chartTints, ...statusTones]);
+  const css = `${PAGE_CSS}${activeTabCss(NIGHT_SECTIONS)}`;
+  for (const [hex] of css.matchAll(/#[0-9a-f]{3,8}\b/giu)) assert.ok(allowed.has(hex.toUpperCase()), `${hex} is outside the palette`);
+  for (const [, r, g, b] of css.matchAll(/rgba?\((\d+),\s*(\d+),\s*(\d+)/gu)) {
+    const hex = `#${[r, g, b].map((part) => Number(part).toString(16).padStart(2, "0")).join("")}`.toUpperCase();
+    assert.ok(hex === "#F8FAF4" || hex === "#0B0F19", `rgba of ${hex}: only cream or charcoal tints`);
+  }
+  assert.ok(!/(?<![\w-])(white|black|red|green|blue|orange|purple|yellow|gr[ae]y)(?![\w-])|hsla?\(|oklch\(/iu.test(css), "no named or other colour");
+  assert.ok(css.includes("--accent:#C6FF00") && css.includes("--bg:#0B0F19") && css.includes("--card:#1F2937") && css.includes("--fg:#F8FAF4"));
+  for (const tone of ["good", "warning", "serious", "critical"]) assert.match(css, new RegExp(`--${tone}:#(?!C6FF00)[0-9A-F]{6}`, "u"), `${tone} is a calm tone, never lime`);
+  // Lime behind something only where there is no text: the shards, the small square markers and the empty meter bar.
+  for (const [, selectors = "", body = ""] of css.matchAll(/([^{}]+)\{([^{}]*)\}/gu)) {
+    if (!/background[^;:]*:[^;}]*(var\(--accent\)|var\(--c3\)|#C6FF00)/iu.test(body)) continue;
+    for (const selector of selectors.split(",")) assert.match(selector.trim(), /::before$|^\.shard\.s[23]$|^\.meter span$/u, `lime behind ${selector.trim()}`);
+  }
+  assert.equal([...css.matchAll(/gradient\(/gu)].length, 1, "one gradient: the shard fading lime to charcoal");
+  assert.match(css, /\.shard\.s2\{[^}]*linear-gradient\(200deg,var\(--accent\)[^,]*,var\(--bg\)/u);
+  assert.match(css, /\.shard\{[^}]*clip-path:polygon\(/u, "diagonal shards cut with clip-path");
+  assert.ok(!/radial-gradient|text-shadow|drop-shadow/u.test(css), "no star dots and no glow");
+  assert.match(css, /:focus-visible\{outline:3px solid var\(--accent\);outline-offset:2px;box-shadow:0 0 0 2px var\(--bg\)/u, "a 3 px lime focus ring with charcoal around it");
+  assert.match(css, /@media \(prefers-reduced-motion:reduce\)\{html\{scroll-behavior:auto\}/u);
+  assert.ok(css.includes("--display:'Space Grotesk', 'Inter', system-ui, sans-serif;--sans:'Inter', system-ui, sans-serif;--mono:'JetBrains Mono', ui-monospace, monospace"));
+  assert.ok(!/ui-serif|Georgia|Cambria|Times/u.test(css), "the serif headline is gone");
+  assert.match(css, /\.hero \.headline\{font:700 [^}]*var\(--display\);letter-spacing:-\.02em/u);
+  assert.match(css, /\.figures \.value\{font:700 [^}]*var\(--display\);letter-spacing:-\.02em/u);
+  assert.match(css, /\.figures>div\{background:var\(--card\);border-radius:16px/u, "the figures on graphite cards");
+  assert.match(css, /\.hero h1\{[^}]*var\(--mono\)[^}]*text-transform:uppercase/u, "the kicker in mono capitals");
+  for (const [, radius] of css.matchAll(/\.(?:card|tile|run|tablecard|figures>div)\{[^}]*border-radius:(\d+)px/gu)) assert.ok(Number(radius) >= 14 && Number(radius) <= 16, radius);
+  assert.match(css, /\.chip\{[^}]*border-radius:999px/u, "pill chips");
+});
+
+test("the hero reads kicker, run line, headline with its key number in lime, status pill and figures; the tabs mark the active section", () => {
+  for (const [html, sections] of [[nightPage(roughNight()), NIGHT_SECTIONS], [crewPage(), CREW_SECTIONS]] as const) {
+    const band = bandOf(html);
+    const at = ['class="brand"', "<h1>", '<p class="sub">', '<p class="headline">', '<p class="status">', '<dl class="figures">'].map((part) => band.indexOf(part));
+    assert.ok(at.every((place, index) => place > 0 && (index === 0 || place > (at[index - 1] ?? 0))), at.join(" "));
+    assert.ok(band.startsWith('<header class="hero"><div class="shards" aria-hidden="true"><span class="shard s1"></span><span class="shard s2"></span><span class="shard s3"></span></div>'), "three empty shards, hidden from screen readers");
+    const headline = /<p class="headline">(.*?)<\/p>/u.exec(band)?.[1] ?? "";
+    assert.equal([...headline.matchAll(/<span class="key">/gu)].length, 1, headline);
+    assert.match(headline, /<span class="key">\d+(?:\.\d+)?<\/span>/u);
+    const style = /<style>([\s\S]*?)<\/style>/u.exec(html)?.[1] ?? "";
+    const [first] = sections;
+    assert.ok(style.includes(`body:not(:has(.group:target)) .sections a[href='#${first?.id}']`), "the first tab is active until a section is chosen");
+    for (const { id } of sections) assert.ok(style.includes(`body:has(#${id}:target) .sections a[href='#${id}']`), id);
+    assert.match(style, /\]\{border-bottom-color:var\(--accent\)\}/u, "a lime underline");
+  }
+  const words = escapeHtml("Critical first: the crew hit an error at 00:30 UTC on python:S1481 for $1.20 in run-7; it's fixed 3 issues and merged 2.");
+  assert.equal(markKeyNumber(words), words.replace("fixed 3", 'fixed <span class="key">3</span>'), "not a time, a rule id, money, an id or an entity");
+  assert.equal(markKeyNumber("Nothing merged tonight."), "Nothing merged tonight.");
+  assert.equal(markKeyNumber("The crew merged 12.5 fixes"), 'The crew merged <span class="key">12.5</span> fixes');
+  assert.equal(activeTabCss([{ id: "a b{", label: "x" }]), "", "an id that is not a plain name writes no CSS");
+  assert.equal(activeTabCss([]), "");
+});
+
+test("the layout holds at 390, 768 and 1280 px: only the tab row scrolls sideways, the shards stay clear of text", () => {
+  assert.match(PAGE_CSS, /body\{[^}]*overflow-x:hidden/u, "the page never scrolls sideways");
+  assert.match(PAGE_CSS, /\.sections ul\{[^}]*overflow-x:auto/u, "the tabs scroll sideways on a phone");
+  assert.match(PAGE_CSS, /\.hero\{[^}]*overflow:hidden/u, "the shards never widen the page");
+  assert.match(PAGE_CSS, /\.hero h1,\.hero \.sub\{padding-right:var\(--shards\)\}/u, "the kicker and the run line keep clear of the shards");
+  const shardHeight = Number(/\.shards\{[^}]*height:(\d+)px/u.exec(PAGE_CSS)?.[1]);
+  const wrapTop = Number(/\.hero \.wrap\{[^}]*padding:(\d+)px/u.exec(PAGE_CSS)?.[1]);
+  // The headline starts below the logo (168 px wide, 100/477.05 of that high, 8 px clear space each side), the kicker and the run line.
+  const headlineTop = wrapTop + (168 * 100) / 477.05 + 16 + 16 + 18 + 8 + 21 + 28;
+  assert.ok(shardHeight < headlineTop, `the shards (${shardHeight} px) end above the headline (${headlineTop.toFixed(0)} px)`);
+  const phone = /@media \(max-width:600px\)\{([^\n]*)/u.exec(PAGE_CSS)?.[1] ?? "";
+  assert.match(phone, /--shards:132px\}\.shards\{height:72px\}/u, "small shards on a phone, above the kicker");
+  assert.match(PAGE_CSS, /@media \(max-width:720px\)\{\.figures\{grid-template-columns:repeat\(2,minmax\(0,1fr\)\)\}/u, "two figures to a row on a tablet or phone");
 });
