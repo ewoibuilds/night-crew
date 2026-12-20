@@ -93,15 +93,16 @@ async function run(): Promise<number> {
   const [repo, token, mainBranch, git] = ["NIGHTCREW_GITHUB_REPO", "NIGHTCREW_GITHUB_TOKEN", "NIGHTCREW_MAIN_BRANCH", "NIGHTCREW_GIT"].map(setting) as [string, string, string, string];
   // Each retry of a read is one line of the run log, once the crew has opened it.
   const httpRetries = new RetryRelay();
-  const { onRetry } = httpRetries;
+  const { onRetry, onLimited } = httpRetries;
   const sonar = new SonarQube({
     settings: { url: setting("NIGHTCREW_SONAR_URL"), project: setting("NIGHTCREW_SONAR_PROJECT"), token: setting("NIGHTCREW_SONAR_TOKEN") },
     clock,
     signal: stop.cancel,
     mask,
     onRetry,
+    onLimited,
   });
-  const github = new GitHub({ settings: { repo, token, mainBranch, git }, clock, signal: stop.cancel, mask, onRetry });
+  const github = new GitHub({ settings: { repo, token, mainBranch, git }, clock, signal: stop.cancel, mask, onRetry, onLimited });
   const worktrees = new GitWorktrees({ git, clone: host.arrow, remote: { repo }, token, mainBranch, mask });
   const tirionResults = join(folders.state, "tirion");
   const sandbox = join(SCRIPTS, "sandbox.sh");

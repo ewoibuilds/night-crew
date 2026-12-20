@@ -281,6 +281,7 @@ const WAIT_KINDS: Readonly<Record<string, WaitSpan["kind"]>> = {
   "scout.wait": "scout",
   "model.wait": "model",
   "outage.wait": "service",
+  "http.limited": "service",
   "crew.idle": "idle",
 };
 

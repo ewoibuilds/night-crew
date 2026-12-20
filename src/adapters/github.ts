@@ -3,7 +3,7 @@ import type { Mask } from "../runlog/mask.js";
 import type { Clock } from "../util/clock.js";
 import { limitText } from "../util/limit-text.js";
 import { CredentialError, NoAnswerError } from "./ask.js";
-import { arrayOf, HttpClient, isCount, isObject, isString, type HttpRetry } from "./http.js";
+import { arrayOf, HttpClient, isCount, isObject, isString, type HttpLimited, type HttpRetry } from "./http.js";
 import {
   GitError,
   HeadChangedError,
@@ -66,6 +66,8 @@ export interface GitHubOptions {
   readonly timeoutMs?: number;
   /** One call per retry of a read, for its log line. */
   readonly onRetry?: (retry: HttpRetry) => void;
+  /** One call per wait for a rate limit, for its log line. */
+  readonly onLimited?: (limited: HttpLimited) => void;
 }
 
 export interface GitInvocation {
@@ -245,7 +247,7 @@ export class GitHub implements CodeHost {
   private login: string | undefined;
 
   constructor(private readonly options: GitHubOptions) {
-    const { settings, clock, signal, mask, timeoutMs, onRetry } = options;
+    const { settings, clock, signal, mask, timeoutMs, onRetry, onLimited } = options;
     const custom = (settings.apiOrigin ?? GITHUB_API) !== GITHUB_API || (settings.gitOrigin ?? GITHUB_GIT) !== GITHUB_GIT;
     const local = [settings.apiOrigin, settings.gitOrigin].every((origin) => origin === undefined || /^http:\/\/127\.0\.0\.1:\d+$/u.test(origin));
     if (custom && !(settings.allowPlainHttp === true && local)) throw new Error("GitHub is only reached at api.github.com and github.com.");
@@ -262,6 +264,7 @@ export class GitHub implements CodeHost {
       mask,
       ...(timeoutMs === undefined ? {} : { timeoutMs }),
       ...(onRetry === undefined ? {} : { onRetry }),
+      ...(onLimited === undefined ? {} : { onLimited }),
     });
   }
 

@@ -11,15 +11,22 @@ export class NoAnswerError extends Error {
    * Undefined when it answered, with a refusal or an answer the crew could not use. A cause that names one passes it on.
    */
   readonly outage: string | undefined;
+  /**
+   * Set when the service limited the crew's requests and still did after the waits: an outage that is never parked and
+   * never counts toward the circuit. `until` is the time in ms its headers named for the reset, when they named one.
+   */
+  readonly limited: { readonly until: number | undefined } | undefined;
 
   constructor(
     readonly what: string,
     readonly park: ParkReason,
     cause: unknown,
     outage?: string,
+    limited?: { readonly until: number | undefined },
   ) {
     super(`No usable answer about ${what}: ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
     this.outage = outage ?? (cause instanceof NoAnswerError ? cause.outage : undefined);
+    this.limited = limited ?? (cause instanceof NoAnswerError ? cause.limited : undefined);
   }
 }
 

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 import { CredentialError, NoAnswerError } from "../../src/adapters/ask.js";
 import { createServer } from "node:net";
-import { describeError, HttpClient, isObject, type HttpClientOptions, type HttpRetry } from "../../src/adapters/http.js";
+import { describeError, HttpClient, isObject, limitedText, type HttpClientOptions, type HttpLimited, type HttpRetry } from "../../src/adapters/http.js";
 import { createMask } from "../../src/runlog/mask.js";
 import { ManualClock } from "../support/clock.js";
 import { FakeHttp, sendJson, TEST_TOKEN, type Handler } from "../support/fake-http.js";
@@ -275,6 +275,62 @@ test("Retry-After is waited for, and a wait that is too long is no answer", asyn
   await assert.rejects(client.request({ path: "/x" }), (error: unknown) => error instanceof NoAnswerError && /longer than 300 s/.test(error.message));
   assert.equal(fake.requests.length, 3);
   assert.equal(clock.monoMs(), 30_000);
+});
+
+test("each wait for a rate limit is one http.limited call with its status, seconds and header, and no query, token or header value", async (t) => {
+  let clock: ManualClock | undefined;
+  const limited: HttpLimited[] = [];
+  const { client, fake, clock: own } = await setUp(
+    t,
+    (_request, response) => {
+      const reset = Math.floor((clock?.now().getTime() ?? 0) / 1000) + 90;
+      if (fake.requests.length === 1) return sendJson(response, 403, { message: "API rate limit exceeded" }, { "x-ratelimit-remaining": "0", "x-ratelimit-reset": String(reset) });
+      if (fake.requests.length === 2) return sendJson(response, 429, { message: "slow down" }, { "Retry-After": "30" });
+      if (fake.requests.length === 3) return sendJson(response, 403, { message: "You have exceeded a secondary rate limit." });
+      sendJson(response, 200, { ok: true });
+    },
+    { onLimited: (line) => limited.push(line) },
+  );
+  clock = own;
+  assert.equal((await client.request({ path: "/x", query: { secret: "q" } })).status, 200);
+  assert.deepEqual(
+    limited.map(({ status, waitMs, header, label }) => [status, Math.ceil(waitMs / 1000), header, label]),
+    [
+      [403, 91, "x-ratelimit-reset", "/x"],
+      [429, 30, "retry-after", "/x"],
+      [403, 60, "none", "/x"],
+    ],
+  );
+  const words = limited.map(limitedText).join("\n");
+  assert.doesNotMatch(words, /secret|\?/u);
+  assertNoToken(words);
+});
+
+test("a service still limited after the waits, or asking for a wait past the ceiling, is an outage of it with the reset time", async (t) => {
+  let clock: ManualClock | undefined;
+  let resetIn = 60;
+  const { client, clock: own } = await setUp(t, (_request, response) => {
+    const reset = Math.floor((clock?.now().getTime() ?? 0) / 1000) + resetIn;
+    sendJson(response, 403, { message: "API rate limit exceeded" }, { "x-ratelimit-remaining": "0", "x-ratelimit-reset": String(reset) });
+  });
+  clock = own;
+  const still = await client.request({ path: "/x" }).then(
+    () => undefined,
+    (error: unknown) => error,
+  );
+  assert.ok(still instanceof NoAnswerError, String(still));
+  assert.match(still.message, /still limited after 3 waits/u);
+  assert.equal(still.outage, "the test service");
+  assert.ok(still.limited?.until !== undefined && still.limited.until > own.now().getTime(), "the reset time is named");
+
+  resetIn = 3_600;
+  const long = await client.request({ path: "/x" }).then(
+    () => undefined,
+    (error: unknown) => error,
+  );
+  assert.ok(long instanceof NoAnswerError && long.outage === "the test service" && long.limited !== undefined, String(long));
+  assert.match(long.message, /longer than 300 s/u);
+  assert.ok((long.limited.until ?? 0) - own.now().getTime() > 3_000_000, "about an hour from now");
 });
 
 test("an answer that used up the rate limit makes the next request wait for the reset", async (t) => {

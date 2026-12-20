@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { CredentialError } from "./adapters/ask.js";
-import { retryText, type RetryRelay } from "./adapters/http.js";
+import { limitedText, retryText, type RetryRelay } from "./adapters/http.js";
 import type { CrewAdapters } from "./adapters/types.js";
 import { report } from "./agents/reporter.js";
 import { startSentinel } from "./agents/sentinel.js";
@@ -148,10 +148,17 @@ function openCrew(
     // Listens before the catch-up, so a line a crash left out still becomes its message.
     const notifier = options.slack === undefined ? undefined : new Notifier({ store, mask, clock, runId, limits, slack: options.slack, autonomy: options.autonomy ?? AUTONOMY });
     if (notifier !== undefined) journal.observe((line) => notifier.take(line));
-    options.httpRetries?.attach((retry) => {
-      const { service, method, label, retry: number, of, waitMs, error } = retry;
-      journal.write({ agent: "supervisor", event: "http.retry", result: retryText(retry), data: { service, method, path: label, retry: number, of, wait_ms: waitMs, error } });
-    });
+    options.httpRetries?.attach(
+      (retry) => {
+        const { service, method, label, retry: number, of, waitMs, error } = retry;
+        journal.write({ agent: "supervisor", event: "http.retry", result: retryText(retry), data: { service, method, path: label, retry: number, of, wait_ms: waitMs, error } });
+      },
+      (limited) => {
+        const { service, method, label, status, waitMs, header } = limited;
+        const data = { service, method, path: label, status, wait_s: Math.ceil(waitMs / 1_000), header };
+        journal.write({ agent: "supervisor", event: "http.limited", result: limitedText(limited), data });
+      },
+    );
     const missing = journal.catchUp();
     const last = lastStop(store, log, unfinished);
     const recent = store.runs.recent(CRASH_LOOP);

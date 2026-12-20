@@ -151,6 +151,43 @@ test("three jobs in a row that came back for an outage never open the circuit", 
   assert.deepEqual(night.jobs().map(({ state }) => state), ["MERGED", "MERGED", "MERGED"]);
 });
 
+test("a GitHub rate limit is an outage that waits for the named reset, is never parked, and the job merges after it, also when it comes back", async (t) => {
+  const night = TestNight.with(t, { 1: {} });
+  const host: CodeHost = night.adapters.codeHost;
+  const pullRequest = host.pullRequest.bind(host);
+  const resets: number[] = [];
+  let calls = 0;
+  let limited = false;
+  let episodes = 0;
+  Object.assign(host, {
+    pullRequest: async (number: number) => {
+      calls += 1;
+      // Limited twice for the same job, each time until a probe: a limit is never "answered the probes, then no answer again".
+      if (!limited && episodes < 2) {
+        limited = true;
+        episodes += 1;
+        resets.push(night.adapters.clock.now().getTime() + 40 * MINUTE);
+      }
+      if (limited) {
+        throw new NoAnswerError("GitHub", "unexplained", new Error("GET /repos/o/r/pulls/1 was still limited after 3 waits"), "GitHub", { until: resets.at(-1) });
+      }
+      return pullRequest(number);
+    },
+    ping: async () => {
+      limited = false;
+    },
+  });
+  assert.equal(await night.run(), "window_closed");
+  assert.deepEqual(night.jobs().map(({ state, park }) => [state, park]), [["MERGED", null]]);
+  const started = night.events("outage.started");
+  assert.equal(started.length, 2, `outage.started lines, after ${calls} pull request reads`);
+  assert.match(String(started[0]?.result), /^GitHub limits the crew's requests; the crew is waiting until /u);
+  assert.equal(started[0]?.data?.["limited"], true);
+  const waits = night.events("outage.wait").filter(({ data }) => data?.["reset"] === true);
+  assert.equal(waits.length, 2, "each wait goes to the named reset");
+  assert.ok(Date.parse(String(waits[0]?.data?.["until"])) >= (resets[0] ?? 0), "never before the reset");
+});
+
 test("a refusal or an answer that cannot be used parks the job as today, with no outage", async (t) => {
   const night = TestNight.with(t, { 1: {} });
   const gate: QualityGate = {

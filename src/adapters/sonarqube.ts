@@ -1,7 +1,7 @@
 import type { GateReading } from "../domain/gate.js";
 import type { Mask } from "../runlog/mask.js";
 import type { Clock } from "../util/clock.js";
-import { arrayOf, HttpClient, isCount, isObject, isString, type HttpRetry, type Query } from "./http.js";
+import { arrayOf, HttpClient, isCount, isObject, isString, type HttpLimited, type HttpRetry, type Query } from "./http.js";
 import type { AnalysedIssues, FoundIssue, GateTarget, IssueSource, NewIssue, QualityGate } from "./types.js";
 
 export interface SonarSettings {
@@ -21,6 +21,8 @@ export interface SonarOptions {
   readonly timeoutMs?: number;
   /** One call per retry of a read, for its log line. */
   readonly onRetry?: (retry: HttpRetry) => void;
+  /** One call per wait for a rate limit, for its log line. */
+  readonly onLimited?: (limited: HttpLimited) => void;
 }
 
 const PAGE_SIZE = 500;
@@ -132,7 +134,7 @@ export class SonarQube implements IssueSource, QualityGate {
   private readonly http: HttpClient;
   private readonly project: string;
 
-  constructor({ settings, clock, signal, mask, timeoutMs, onRetry }: SonarOptions) {
+  constructor({ settings, clock, signal, mask, timeoutMs, onRetry, onLimited }: SonarOptions) {
     this.project = settings.project;
     this.http = new HttpClient({
       origin: settings.url,
@@ -143,6 +145,7 @@ export class SonarQube implements IssueSource, QualityGate {
       mask,
       ...(timeoutMs === undefined ? {} : { timeoutMs }),
       ...(onRetry === undefined ? {} : { onRetry }),
+      ...(onLimited === undefined ? {} : { onLimited }),
     });
   }
 

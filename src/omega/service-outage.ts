@@ -4,6 +4,7 @@ import { isoTime, nowMs, windowEnd } from "./rounds.js";
 import { pause, timeOf, type CrewServices } from "./services.js";
 
 const MINUTE = 60_000;
+const SECOND = 1_000;
 
 /** The service an error says gave no answer at all, at the network level or with a 5xx. A refusal names none. */
 export function outageOf(error: unknown): OutageService | undefined {
@@ -25,6 +26,10 @@ export class ServiceOutageError extends Error {
 /** The words of the Slack message and the log at the start of an outage. */
 export const outageStartWords = (service: OutageService): string => `${service} is not answering; the crew is waiting and will carry on by itself`;
 
+/** The words at the start of an outage that is a rate limit. */
+export const limitStartWords = (service: OutageService, until: string | undefined): string =>
+  `${service} limits the crew's requests; the crew is waiting ${until === undefined ? "with probes" : `until ${until}`} and will carry on by itself`;
+
 /** The words at the end of an outage. */
 export const outageEndWords = (service: OutageService, minutes: number): string =>
   `${service} did not answer for ${minutes} min; the crew waited and carried on`;
@@ -32,19 +37,34 @@ export const outageEndWords = (service: OutageService, minutes: number): string 
 /** True while SonarQube or GitHub gives no answer: no new job starts and no merge happens. */
 export const serviceIsOut = ({ store, runId }: Pick<CrewServices, "store" | "runId">): boolean => store.serviceOutages.current(runId) !== undefined;
 
-/** Starts an outage of the service unless one lasts already, with one `outage.started` line. */
-export function beginServiceOutage(services: CrewServices, service: OutageService, error: string, jobKey: string | null): void {
+/**
+ * Starts an outage of the service unless one lasts already, with one `outage.started` line. A rate limit names the reset
+ * time its headers gave, if any: the wait lasts until then before the first probe. A later reset of an outage that lasts
+ * moves its time on.
+ */
+export function beginServiceOutage(
+  services: CrewServices,
+  service: OutageService,
+  error: string,
+  jobKey: string | null,
+  limited?: { readonly until: number | undefined },
+): void {
   const { store, journal, runId, mask } = services;
   const at = timeOf(services);
+  const resumeAt = limited?.until === undefined ? null : isoTime(limited.until);
   store.transaction(() => {
-    const outage = store.serviceOutages.begin(runId, service, at, jobKey);
-    if (outage === undefined) return;
+    const outage = store.serviceOutages.begin(runId, service, at, jobKey, resumeAt);
+    if (outage === undefined) {
+      const lasting = store.serviceOutages.current(runId, service);
+      if (resumeAt !== null && (lasting?.resumeAt === null || (lasting?.resumeAt ?? "") < resumeAt)) store.serviceOutages.setResumeAt(runId, service, resumeAt);
+      return;
+    }
     journal.save({
       ...(jobKey === null ? {} : { jobId: jobKey }),
       agent: "supervisor",
       event: "outage.started",
-      result: outageStartWords(service),
-      data: { service, since: at, error: mask(error.split("\n", 1)[0] ?? "") },
+      result: limited === undefined ? outageStartWords(service) : limitStartWords(service, resumeAt ?? undefined),
+      data: { service, since: at, error: mask(error.split("\n", 1)[0] ?? ""), ...(limited === undefined ? {} : { limited: true, resume_at: resumeAt }) },
     });
   });
   journal.publish();
@@ -108,11 +128,17 @@ export async function waitForService(services: CrewServices): Promise<void> {
   const outage = store.serviceOutages.current(runId);
   if (outage === undefined) return;
   const { service } = outage;
-  const until = nowMs(services) + probePause(services, outage.probes);
-  const data = { service, until: isoTime(until), probe: outage.probes + 1 };
-  journal.write({ agent: "supervisor", event: "outage.wait", result: `${service} is not answering, the next probe is at ${data.until}`, data });
+  // A rate limit's reset time, a second after it, comes before the growing probe pauses; it is used once.
+  const reset = outage.resumeAt === null ? Number.NaN : Date.parse(outage.resumeAt) + SECOND;
+  const byReset = reset > nowMs(services);
+  const until = byReset ? reset : nowMs(services) + probePause(services, outage.probes);
+  const data = { service, until: isoTime(until), probe: outage.probes + 1, ...(byReset ? { reset: true } : {}) };
+  const result = byReset ? `${service} limits the crew's requests, the next probe is at its reset, ${data.until}` : `${service} is not answering, the next probe is at ${data.until}`;
+  journal.write({ agent: "supervisor", event: "outage.wait", result, data });
   journal.flush();
   const waited = await pause(services, Math.min(until, windowEnd(services)) - nowMs(services));
+  // Cleared once waited for, so a restart during the wait still waits for the reset.
+  if (waited && outage.resumeAt !== null) store.serviceOutages.setResumeAt(runId, service, null);
   // The window closed first: the night loop ends the night, with no probe.
   if (!waited || stop.request !== undefined || nowMs(services) >= windowEnd(services)) return;
   const answered = await probe(services, service);

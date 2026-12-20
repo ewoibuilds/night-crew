@@ -174,8 +174,8 @@ const tablesOf = (store: CrewStore): unknown[] =>
 
 const NEW_TABLES = ["base_test_runs", "merge_holds", "round_rankings", "service_outages", "slack_message_keys"];
 
-test("a database of schema version 11 reaches version 15 in one start, with the rankings, the base's test runs, the Slack keys, the outages and the merge holds", (t) => {
-  assert.equal(SCHEMA_VERSION, 15);
+test("a database of schema version 11 reaches version 16 in one start, with the rankings, the base's test runs, the Slack keys, the outages, their reset time and the merge holds", (t) => {
+  assert.equal(SCHEMA_VERSION, 16);
   const file = join(tempFolder(t, "schema"), "crew.sqlite");
   const old = new DatabaseSync(file);
   old.exec(SCHEMA);
@@ -185,15 +185,17 @@ test("a database of schema version 11 reaches version 15 in one start, with the 
   old.close();
   const store = CrewStore.open(file);
   t.after(() => store.close());
-  assert.equal(store.db.prepare("SELECT value FROM meta WHERE name = 'schema_version'").get()?.["value"], "15");
+  assert.equal(store.db.prepare("SELECT value FROM meta WHERE name = 'schema_version'").get()?.["value"], "16");
   assert.deepEqual(tablesOf(store), NEW_TABLES);
   assert.equal(store.jobs.require(JOB_KEY).state, "DISCOVERED");
+  const columns = store.db.prepare("SELECT name FROM pragma_table_info('service_outages')").all().map((row) => row["name"]);
+  assert.ok(columns.includes("resume_at"), "migration 16 adds the reset time");
 });
 
-test("a new state folder starts on schema version 15, with the rankings, the base's test runs, the Slack keys, the outages and the merge holds", (t) => {
+test("a new state folder starts on schema version 16, with the rankings, the base's test runs, the Slack keys, the outages and the merge holds", (t) => {
   const store = CrewStore.open(join(tempFolder(t, "schema"), "crew.sqlite"));
   t.after(() => store.close());
-  assert.equal(store.db.prepare("SELECT value FROM meta WHERE name = 'schema_version'").get()?.["value"], "15");
+  assert.equal(store.db.prepare("SELECT value FROM meta WHERE name = 'schema_version'").get()?.["value"], "16");
   assert.deepEqual(tablesOf(store), NEW_TABLES);
 });
 

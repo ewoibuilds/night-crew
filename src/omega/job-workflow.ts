@@ -93,10 +93,11 @@ export const workflowHash = (workflow: AgentWorkflow): string =>
  */
 function outageResult(run: JobRun, service: OutageService, error: NoAnswerError): StepResult {
   const { services, job } = run;
-  if (answeredProbesNotJob(services, service, job.key)) {
+  // A rate limit is waited out every time, never parked: the next reset lets the job go on.
+  if (error.limited === undefined && answeredProbesNotJob(services, service, job.key)) {
     return parked(error.park, `${service} answered the probes but gave this job no answer again: ${error.message}`, { data: { service } });
   }
-  beginServiceOutage(services, service, error.message, job.key);
+  beginServiceOutage(services, service, error.message, job.key, error.limited);
   throw new ServiceOutageError(service);
 }
 

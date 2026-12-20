@@ -16,6 +16,8 @@ export interface ServiceOutage {
   readonly probes: number;
   /** The job whose step found the outage, or null when the scout or a merge check found it. */
   readonly jobKey: string | null;
+  /** The reset time a rate limit named: the crew waits until then before its probe. Null for an outage with no reset time. */
+  readonly resumeAt: string | null;
 }
 
 const toOutage = (row: Record<string, unknown>): ServiceOutage => ({
@@ -24,6 +26,7 @@ const toOutage = (row: Record<string, unknown>): ServiceOutage => ({
   endedAt: typeof row["ended_at"] === "string" ? row["ended_at"] : null,
   probes: Number(row["probes"]),
   jobKey: typeof row["job_key"] === "string" ? row["job_key"] : null,
+  resumeAt: typeof row["resume_at"] === "string" ? row["resume_at"] : null,
 });
 
 /** The outages of SonarQube and GitHub, per run, so a restart of the same night still waits for them. */
@@ -40,10 +43,17 @@ export class ServiceOutages {
   }
 
   /** Starts an outage of the service unless one lasts already. Returns the new one, or undefined when one lasted. */
-  begin(runId: string, service: OutageService, at: string, jobKey: string | null): ServiceOutage | undefined {
+  begin(runId: string, service: OutageService, at: string, jobKey: string | null, resumeAt: string | null = null): ServiceOutage | undefined {
     if (this.current(runId, service) !== undefined) return undefined;
-    this.db.prepare("INSERT INTO service_outages (run_id, service, started_at, job_key) VALUES (?, ?, ?, ?)").run(runId, service, at, jobKey);
-    return { service, startedAt: at, endedAt: null, probes: 0, jobKey };
+    this.db
+      .prepare("INSERT INTO service_outages (run_id, service, started_at, job_key, resume_at) VALUES (?, ?, ?, ?, ?)")
+      .run(runId, service, at, jobKey, resumeAt);
+    return { service, startedAt: at, endedAt: null, probes: 0, jobKey, resumeAt };
+  }
+
+  /** Sets the reset time of the outage of the service that lasts, or clears it with null. */
+  setResumeAt(runId: string, service: OutageService, resumeAt: string | null): void {
+    this.db.prepare("UPDATE service_outages SET resume_at = ? WHERE run_id = ? AND service = ? AND ended_at IS NULL").run(resumeAt, runId, service);
   }
 
   /** Counts one probe of the outage that lasts. */

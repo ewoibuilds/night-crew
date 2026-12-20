@@ -1,4 +1,4 @@
-export const SCHEMA_VERSION = 15;
+export const SCHEMA_VERSION = 16;
 
 /** The tables of version 1. A new database gets them and then every migration, so it is the same as a migrated one. */
 export const SCHEMA = `
@@ -292,5 +292,8 @@ CREATE TABLE merge_holds (
   at TEXT NOT NULL,
   released_at TEXT
 ) STRICT;
+`,
+  16: `
+ALTER TABLE service_outages ADD COLUMN resume_at TEXT;
 `,
 };

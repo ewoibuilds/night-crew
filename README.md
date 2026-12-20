@@ -197,6 +197,12 @@ end it, and neither does an outage of SonarQube or GitHub.
   crew holds merges with its own text in `state/HOLD_MERGES`; after an outage it reads main's gate again and lifts only
   that hold, with `merges.released_by_crew`, when the reading is complete and OK for main's current head. A red hold,
   the start-of-night hold and a file a person wrote stay.
+- **A rate limit.** Each wait for a rate limit (403 or 429 with `Retry-After` or `x-ratelimit-reset`, or GitHub's
+  minute for a secondary limit) is one `http.limited` line: service, method, path without its query, status, wait in
+  seconds and the header that set it. A service still limited after 3 waits, or asking for a wait over 300 s, is an
+  outage of that service as above, except that the first probe waits for the reset time the headers named. The job
+  keeps its state and is never parked for a limit, however often it comes back, and a limit never counts toward
+  `circuit_open`.
 - **Limits.** Once a limit is used up, no new job starts and the crew watches until the window closes. The stop note
   names every used-up limit and when it was reached. The counts come from the database, so a restart resets nothing.
   The window also counts from the start of the run in the database.

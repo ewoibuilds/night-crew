@@ -51,7 +51,7 @@ export async function checkMainAfterMerge(
       if (!(error instanceof NoAnswerError)) throw error;
       problems = [mask(errorText(error))];
       const service = outageOf(error);
-      if (service !== undefined) beginServiceOutage(services, service, error.message, null);
+      if (service !== undefined) beginServiceOutage(services, service, error.message, null, error.limited);
     }
   }
   const { verdict, reading } = answer;

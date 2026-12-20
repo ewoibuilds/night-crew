@@ -134,7 +134,7 @@ async function scoutOrWait(services: CrewServices, round: number, tries: number)
     // No answer at all: the outage is waited out with probes, and the next pass scouts again.
     const service = outageOf(error);
     if (service !== undefined && error instanceof NoAnswerError) {
-      beginServiceOutage(services, service, error.message, null);
+      beginServiceOutage(services, service, error.message, null, error.limited);
       return tries + 1;
     }
     const what = error instanceof NoAnswerError ? error.what : "the fork clone";
