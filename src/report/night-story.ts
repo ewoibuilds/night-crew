@@ -5,9 +5,18 @@ import { commitUrl, issueUrl, prNumberOf, pullRequestUrl, rulePageUrl, shortShaO
 import { isCriticalPark, PARK_REASONS, type ParkReason } from "../domain/states.js";
 import { MAIN_RED_FIX } from "../process/hold-merges.js";
 import type { LogLine } from "../runlog/chain.js";
+import { isPickReason, NOTHING_TO_RANK, PICK_REASON_WORDS, type PickReason } from "../store/rankings.js";
 import { localTime } from "./local-time.js";
 import { oneLine, plural, type ValueText } from "./plain.js";
 import { ruleWords } from "./rule-words.js";
+
+/** The Planner's sign-off: what the model ranked and why the first job went first, or why the rules alone ranked. */
+export function plannerSignOff({ ranked, first, rulesOnly }: NonNullable<CrewTally["planner"]>): string {
+  if (first === undefined) return `Planner (Omega): ranked by rules only: ${rulesOnly?.reason ?? NOTHING_TO_RANK}.`;
+  const lead = `Planner (Omega, model-ranked): ranked ${plural(ranked, "job")}; first ${first.rule} in ${first.file} because ${PICK_REASON_WORDS[first.reason]}`;
+  if (rulesOnly === undefined) return `${lead}.`;
+  return `${lead}; ranked by rules only in ${plural(rulesOnly.rounds, "round")}: ${rulesOnly.reason}.`;
+}
 
 /** The result of a `crew.start` line that begins a new run. */
 export const NEW_RUN = "new run";
@@ -43,6 +52,16 @@ const ALIVE = "crew.alive";
 export interface CrewTally {
   /** `open` is left out when the count was not recorded, `picked` when no plan step ran. */
   readonly scout?: { readonly open?: number; readonly picked?: number };
+  /**
+   * From the `planner.rank` lines. `ranked` counts the jobs the model ranked over the night, and `first` is the first
+   * pick of the first model-ranked round. `rulesOnly` names the rounds the rules alone ranked for a reason other than
+   * having nothing to rank, with the newest such reason.
+   */
+  readonly planner?: {
+    readonly ranked: number;
+    readonly first?: { readonly rule: string; readonly file: string; readonly reason: PickReason };
+    readonly rulesOnly?: { readonly rounds: number; readonly reason: string };
+  };
   readonly fixer?: { readonly attempts: number; readonly passed: number };
   readonly reviewer?: { readonly reviewed: number; readonly refused: number };
   /** `ran` counts the candidates a behaviour check ran for, `steps` the break steps that ran at all. */
@@ -915,8 +934,32 @@ export class NightStory {
     return [...this.lastStates().values()].filter((line) => ["MERGED", HELD].includes(this.stateOf(line))).length;
   }
 
+  /** How the Planner ranked the night's rounds, from its `planner.rank` lines. Only codes and the crew's words are read. */
+  private plannerTally(): CrewTally["planner"] {
+    const lines = this.named("planner.rank");
+    if (lines.length === 0) return undefined;
+    const models = lines.filter(({ result }) => result === "model");
+    const picksOf = (line: LogLine): string[] => String(line.data?.["picked"] ?? "").split(",").filter((key) => key !== "");
+    const ranked = models.reduce((sum, line) => sum + picksOf(line).length, 0);
+    const [firstLine] = models;
+    const firstKey = firstLine === undefined ? undefined : picksOf(firstLine)[0];
+    const firstReason = firstLine === undefined ? undefined : String(firstLine.data?.["reasons"] ?? "").split(",")[0];
+    const first = firstKey === undefined ? undefined : { ...this.where(firstKey), reason: isPickReason(firstReason) ? firstReason : ("other" as const) };
+    const nothing = (line: LogLine): boolean => line.data?.["reason"] === NOTHING_TO_RANK;
+    const rules = lines.filter((line) => line.result === "rules_only");
+    const told = rules.filter((line) => !nothing(line));
+    const shown = told.at(-1) ?? rules.at(-1);
+    const rulesOnly = models.length > 0 ? told : rules;
+    return {
+      ranked,
+      ...(first === undefined ? {} : { first }),
+      ...(rulesOnly.length > 0 && shown !== undefined ? { rulesOnly: { rounds: rulesOnly.length, reason: oneLine(shown.data?.["reason"]) } } : {}),
+    };
+  }
+
   /** What each role did, from what the log recorded. A role with nothing in the log is left out. */
   crewTally(): CrewTally {
+    const planner = this.plannerTally();
     const open = this.openCount("before");
     const plans = this.stepLines("plan");
     const picked = plans.reduce((sum, { data }) => sum + (typeof data?.["planned"] === "number" ? data["planned"] : 0), 0);
@@ -932,6 +975,7 @@ export class NightStory {
     const down = this.named("crew.down").length;
     return {
       ...(open !== undefined || plans.length > 0 ? { scout: { ...(open === undefined ? {} : { open }), ...(plans.length > 0 ? { picked } : {}) } } : {}),
+      ...(planner === undefined ? {} : { planner }),
       ...(fixes > 0 ? { fixer: { attempts: fixes, passed: this.accepted() } } : {}),
       ...(reviews.length > 0 ? { reviewer: { reviewed: reviews.length, refused } } : {}),
       ...(breaks.length > 0 ? { breaker: { ran, steps: breaks.length } } : {}),
@@ -943,12 +987,13 @@ export class NightStory {
 
   /** One short fixed line per role, worded from `crewTally`. A role with nothing in the log gets no line. */
   signOffs(): string[] {
-    const { scout, fixer, reviewer, breaker, verifier, supervisor, watchdog } = this.crewTally();
+    const { scout, planner, fixer, reviewer, breaker, verifier, supervisor, watchdog } = this.crewTally();
     const lines: string[] = [];
     if (scout !== undefined) {
       const read = scout.open === undefined ? "read the open issues (their count was not recorded)" : `read ${plural(scout.open, "open issue")}`;
       lines.push(`Scout: ${read}${scout.picked === undefined ? "" : `, picked ${scout.picked}`}.`);
     }
+    if (planner !== undefined) lines.push(plannerSignOff(planner));
     if (fixer !== undefined) lines.push(`Fixer (Tirion): ${plural(fixer.attempts, "attempt")}, ${plural(fixer.passed, "candidate")} passed every check.`);
     if (reviewer !== undefined) {
       const { refused } = reviewer;

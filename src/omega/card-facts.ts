@@ -92,8 +92,12 @@ function storeFacts(run: JobRun): Omit<CardFacts, "guards" | "checks" | "gate"> 
           detail: before.detail,
           findingSources: services.store.findings.ofAttempt(before.id).map(({ source }) => source),
         };
+  const ranking = job.plannedRun === null || job.plannedRound === null ? undefined : services.store.rankings.find(job.plannedRun, job.plannedRound);
+  const reason = ranking?.picks.find(({ key }) => key === job.key)?.reason;
+  const planner = ranking === undefined ? undefined : ranking.result === "model" ? { ranked: "model" as const, ...(reason === undefined ? {} : { reason }) } : { ranked: "rules" as const };
   return {
     ...base,
+    ...(planner === undefined ? {} : { planner }),
     fixerModel: FIXER_MODEL.model,
     ...(attempt === undefined ? {} : { attempt: { number: attempt.number, of: MAX_ATTEMPTS } }),
     ...(earlier === undefined ? {} : { earlier }),

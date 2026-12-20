@@ -4,6 +4,7 @@ import { hidePaths } from "../notify/blocks.js";
 import { mergeSwitchWords } from "../process/hold-merges.js";
 import { plain } from "../report/plain.js";
 import type { Mask } from "../runlog/mask.js";
+import { isPickReason, PICK_REASON_WORDS, type PickReason } from "../store/rankings.js";
 import { limitText } from "../util/limit-text.js";
 import { ISSUE, issueUrl, PROJECT, RULE, rulePageUrl, SHA } from "./links.js";
 
@@ -60,6 +61,11 @@ export interface CardFacts {
     readonly detail: string;
     readonly findingSources: readonly string[];
   };
+  /**
+   * How the Planner ordered the round that planned the job: by its model, with the reason code the job was picked for,
+   * or by the rules alone. Left out for a job planned before rankings were kept.
+   */
+  readonly planner?: { readonly ranked: "model" | "rules"; readonly reason?: PickReason };
   readonly kind: ChangeKind;
   readonly mode: AutonomyMode;
   /** The merge switch as read when the card was built. */
@@ -128,6 +134,14 @@ function reviewerRow(review: CardFacts["review"], v: Value): Row {
   return ["Reviewer", "refused", `refused (${reasons}, in the findings); ${who}`];
 }
 
+/** Only a code from the fixed list reaches the card, with its fixed words. */
+function plannerRows(planner: CardFacts["planner"]): Row[] {
+  if (planner === undefined) return [];
+  if (planner.ranked === "rules") return [["Planner", "rules only", "the round was ranked by the rules alone"]];
+  if (planner.reason === undefined || !isPickReason(planner.reason)) return [["Planner", "model-ranked", "after the model's picks, in rule order"]];
+  return [["Planner", "model-ranked", `picked for ${planner.reason}: ${PICK_REASON_WORDS[planner.reason]}`]];
+}
+
 function rowsOf(facts: CardFacts, v: Value): Row[] {
   const guards: Row =
     facts.guards === undefined
@@ -139,6 +153,7 @@ function rowsOf(facts: CardFacts, v: Value): Row[] {
     behaviourRow(facts.behaviour),
     gateRow(facts.gate, facts.headSha, v),
     reviewerRow(facts.review, v),
+    ...plannerRows(facts.planner),
     ["Autonomy policy", facts.mode, `${facts.kind} changes`],
     ["Merge switch", mergeSwitchWords(facts.holdMerges), `state/HOLD_MERGES ${facts.holdMerges ? "present" : "absent"}`],
   ];

@@ -10,6 +10,7 @@ import { ModelOutages } from "./model-outages.js";
 import { NightCounts } from "./night-counts.js";
 import { NightHolds } from "./night-holds.js";
 import { Outbox } from "./outbox.js";
+import { RankingStore } from "./rankings.js";
 import { ReviewStore } from "./reviews.js";
 import { RoundStore } from "./rounds.js";
 import { RunStore } from "./runs.js";
@@ -28,6 +29,7 @@ export class CrewStore {
   readonly outbox: Outbox;
   readonly runs: RunStore;
   readonly rounds: RoundStore;
+  readonly rankings: RankingStore;
   readonly tokens: TokenStore;
   readonly counts: NightCounts;
   readonly slack: SlackMessageStore;
@@ -46,6 +48,7 @@ export class CrewStore {
     this.outbox = new Outbox(db);
     this.runs = new RunStore(db);
     this.rounds = new RoundStore(db);
+    this.rankings = new RankingStore(db);
     this.tokens = new TokenStore(db);
     this.counts = new NightCounts(db);
     this.slack = new SlackMessageStore(db);

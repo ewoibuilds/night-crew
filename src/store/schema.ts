@@ -1,4 +1,4 @@
-export const SCHEMA_VERSION = 11;
+export const SCHEMA_VERSION = 12;
 
 /** The tables of version 1. A new database gets them and then every migration, so it is the same as a migrated one. */
 export const SCHEMA = `
@@ -239,5 +239,19 @@ ALTER TABLE model_outages ADD COLUMN failed_probes INTEGER NOT NULL DEFAULT 0 CH
 `,
   11: `
 ALTER TABLE jobs ADD COLUMN diff_lines INTEGER CHECK (diff_lines IS NULL OR diff_lines >= 0);
+`,
+  12: `
+CREATE TABLE round_rankings (
+  run_id TEXT NOT NULL REFERENCES runs (run_id),
+  round INTEGER NOT NULL,
+  result TEXT NOT NULL CHECK (result IN ('model', 'rules_only')),
+  picks TEXT NOT NULL,
+  model TEXT,
+  prompt_version TEXT,
+  spend TEXT NOT NULL,
+  reason TEXT,
+  at TEXT NOT NULL,
+  PRIMARY KEY (run_id, round)
+) STRICT;
 `,
 };

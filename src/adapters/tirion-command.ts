@@ -57,6 +57,21 @@ export const fixerArgs = (call: FixerCall): string[] => [
   call.model.effort,
 ];
 
+/**
+ * The Planner's command: the Reviewer's flags in ask mode, but every tool denied, run in an empty throwaway folder. The
+ * model answers from the brief alone and can read, run or change nothing.
+ */
+export const plannerArgs = (call: ReviewerCall): string[] => [
+  ...commonArgs(call),
+  "--mode",
+  "ask",
+  "--access",
+  "workspace",
+  "--deny-tool",
+  "*",
+  ...modelArgs(call.model),
+];
+
 export const reviewerArgs = (call: ReviewerCall): string[] => [
   ...commonArgs(call),
   "--mode",

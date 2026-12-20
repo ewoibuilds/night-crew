@@ -1,7 +1,7 @@
 import type { LogLine } from "../runlog/chain.js";
 import { countOf, percent, plain, plural, type ValueText } from "./plain.js";
 
-type Role = "Fixer" | "Reviewer";
+type Role = "Planner" | "Fixer" | "Reviewer";
 
 const ROLE_OF_STEP: Readonly<Record<string, Role>> = { fix: "Fixer", review: "Reviewer" };
 
@@ -59,7 +59,7 @@ function runsWithUsdOf(data: NonNullable<LogLine["data"]>, runs: number): number
 
 export interface SpendFacts {
   readonly tokens: number;
-  /** Model runs of the Fixer and the Reviewer. */
+  /** Model runs of the Planner, the Fixer and the Reviewer. */
   readonly runs: number;
   readonly runsWithoutTokens: number;
   /** Tirion's estimate at API prices, over `runsWithUsd` runs only. */
@@ -79,8 +79,11 @@ export class TokensAndValue {
     private readonly events: readonly LogLine[],
     private readonly v: ValueText = plain,
   ) {
-    this.spent = this.named("step.done").flatMap((line) => {
-      const role = ROLE_OF_STEP[String(line.data?.["step"])];
+    // The Planner's ranking runs once per round, for no job: its `planner.rank` lines carry the same figures.
+    const plannerLines = this.named("planner.rank").filter(({ data }) => typeof data?.["runs"] === "number" && data["runs"] > 0);
+    const ran = [...plannerLines, ...this.named("step.done")];
+    this.spent = ran.flatMap((line) => {
+      const role = line.event === "planner.rank" ? "Planner" : ROLE_OF_STEP[String(line.data?.["step"])];
       if (role === undefined || typeof line.data?.["runs"] !== "number") return [];
       const { tokens, runs, runs_without_tokens: missing, usd_micros: usdMicros } = line.data;
       const runsWithUsd = runsWithUsdOf(line.data, countOf(runs));
@@ -105,7 +108,10 @@ export class TokensAndValue {
     const total = totalOf(this.spent);
     return [
       `- Verdict: ${this.verdict(total)}`,
-      ...(["Fixer", "Reviewer"] as const).map((role) => this.roleLine(role, totalOf(this.spent.filter((item) => item.role === role)))),
+      // The Planner's line shows only on a night its model ran.
+      ...(["Planner", "Fixer", "Reviewer"] as const)
+        .filter((role) => role !== "Planner" || this.spent.some((item) => item.role === role))
+        .map((role) => this.roleLine(role, totalOf(this.spent.filter((item) => item.role === role)))),
       this.roleLine("Total", total),
       `- Limits used: ${this.limitsUsed()}`,
       `- Tokens per job outcome: ${this.perOutcome()}`,
@@ -156,6 +162,11 @@ export class TokensAndValue {
     return `${count}, estimated $${(usdMicros / 1_000_000).toFixed(2)} at API prices${part}`;
   }
 
+  /** Spend on jobs. The Planner's ranking is for a whole round, so it is no job's outcome and never wasted on one. */
+  private jobSpent(): Spent[] {
+    return this.spent.filter(({ role }) => role !== "Planner");
+  }
+
   private outcomeOf(job: string): Outcome {
     return OUTCOME_OF_STATE[String(this.lastState.get(job)?.data?.["state"])] ?? "still open";
   }
@@ -183,8 +194,8 @@ export class TokensAndValue {
 
   private perOutcome(): string {
     return OUTCOMES.map((outcome) => {
-      const jobs = new Set(this.spent.filter(({ job }) => this.outcomeOf(job) === outcome).map(({ job }) => job));
-      const tokens = totalOf(this.spent.filter(({ job }) => jobs.has(job))).tokens;
+      const jobs = new Set(this.jobSpent().filter(({ job }) => this.outcomeOf(job) === outcome).map(({ job }) => job));
+      const tokens = totalOf(this.jobSpent().filter(({ job }) => jobs.has(job))).tokens;
       return `${outcome} ${tokens} (${plural(jobs.size, "job")})`;
     }).join(", ");
   }
@@ -211,7 +222,7 @@ export class TokensAndValue {
 
   /** A job held for a person did its work: its pull request waits for a decision, so its tokens are not wasted. */
   private wastedTokens(): number {
-    return totalOf(this.spent.filter(({ job }) => !NOT_WASTED.has(this.outcomeOf(job)))).tokens;
+    return totalOf(this.jobSpent().filter(({ job }) => !NOT_WASTED.has(this.outcomeOf(job)))).tokens;
   }
 
   private heldNote(): string {
@@ -221,7 +232,7 @@ export class TokensAndValue {
 
   private costliestParks(): string[] {
     const byReason = new Map<string, { tokens: number; jobs: Set<string> }>();
-    for (const { job, tokens } of this.spent.filter(({ job }) => this.outcomeOf(job) === "parked")) {
+    for (const { job, tokens } of this.jobSpent().filter(({ job }) => this.outcomeOf(job) === "parked")) {
       const reason = String(this.lastState.get(job)?.data?.["park"] ?? "unknown");
       const entry = byReason.get(reason) ?? { tokens: 0, jobs: new Set<string>() };
       entry.tokens += tokens;
@@ -258,6 +269,7 @@ export class TokensAndValue {
     const named = this.spent
       .filter(({ missing }) => missing > 0)
       .map(({ role, missing, line: { data } }) => {
+        if (role === "Planner") return `  - Planner, round ${this.v(data?.["round"])}: ${plural(missing, "run")}`;
         const attempt = data?.["attempt"] === undefined ? "" : `, attempt ${this.v(data["attempt"])}`;
         return `  - ${role}, ${this.v(data?.["rule"])} in ${this.v(data?.["file"])}${attempt}: ${plural(missing, "run")}`;
       });

@@ -61,16 +61,23 @@ function saveJobList({ store, journal, ...services }: CrewServices, { issues, op
   });
 }
 
-async function planRound(services: CrewServices): Promise<StepCounts> {
-  const { decisions, waitingForFile, waitingForRoom, secondCandidates } = await plan(services);
-  const round = services.store.rounds.latest(services.runId)?.number ?? null;
+/** Undefined when the crew was stopped while the model ranked: the step stays open and runs again. */
+async function planRound(services: CrewServices, round: number): Promise<StepCounts | undefined> {
+  const planned = await plan(services, round);
+  if (planned === undefined) return undefined;
+  const { decisions, waitingForFile, waitingForRoom, secondCandidates, ranking } = planned;
   for (const { job, to, rank, note, kind, mode } of decisions) {
     const planned = to === "PLANNED" ? { plannedRun: services.runId, plannedRound: round } : {};
     const result = passed(note, { details: { rank, planNote: note, changeKind: kind, autonomyMode: mode, ...planned } });
     await saveUpdate(services, { job, actor: "planner", result, to });
   }
-  const planned = decisions.filter(({ to }) => to === "PLANNED").length;
-  return { planned, waiting_for_file: waitingForFile, waiting_for_room: waitingForRoom, second_candidate: secondCandidates };
+  return {
+    planned: decisions.filter(({ to }) => to === "PLANNED").length,
+    waiting_for_file: waitingForFile,
+    waiting_for_room: waitingForRoom,
+    second_candidate: secondCandidates,
+    ranked_by: ranking.result,
+  };
 }
 
 export async function scoutAndPlan(services: CrewServices, round: number): Promise<void> {
@@ -88,8 +95,8 @@ export async function scoutAndPlan(services: CrewServices, round: number): Promi
   }
   if (stop.drain.aborted) return;
   const planned = await nightStep(services, { step: "plan", round }, "scout", async () => {
-    const counts = await planRound(services);
-    return () => counts;
+    const counts = await planRound(services, round);
+    return counts === undefined ? undefined : () => counts;
   });
   if (planned) await mailbox.acknowledgeDone();
 }
