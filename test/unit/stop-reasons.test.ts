@@ -84,6 +84,14 @@ test("the kill switch finishes the current step, and the night goes on when it i
   assert.match(reportOf(night), /stopped at \d\d:\d\d \S+, picked up at \d\d:\d\d \S+ from step 5 of 17 \(fingerprint\)/);
 });
 
+test("the preflight learns whether this start continues an open night: a first start is not, a restart after a failed preflight is", async (t) => {
+  const night = TestNight.with(t, { 1: {} });
+  const seen: boolean[] = [];
+  assert.equal(await night.run({ preflight: ({ continuedNight }) => (seen.push(continuedNight), ["github: no answer"]) }), "preflight_failed");
+  assert.equal(await night.run({ preflight: ({ continuedNight }) => (seen.push(continuedNight), []) }), "window_closed");
+  assert.deepEqual(seen, [false, true]);
+});
+
 test("a failed preflight starts no work", async (t) => {
   const night = TestNight.with(t, { 1: {} });
   assert.equal(await night.run({ preflight: () => ["the disk is full"] }), "preflight_failed");

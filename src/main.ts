@@ -123,7 +123,7 @@ async function run(): Promise<number> {
     planner: new TirionPlanner({ host, resultFolder: tirionResults, mask }),
   };
   const webhooks = slackWebhooks(process.env);
-  const preflight = async ({ modelReachable }: PreflightStart): Promise<PreflightOutcome> => {
+  const preflight = async ({ modelReachable, continuedNight }: PreflightStart): Promise<PreflightOutcome> => {
     const checks = preflightChecks({
       host,
       git,
@@ -134,6 +134,8 @@ async function run(): Promise<number> {
       providerProfiles: [FIXER_MODEL.providerProfile, REVIEWER_MODEL.providerProfile],
       // A model the start probe found out begins an outage, so a lost sign-in only warns here.
       ...(modelReachable === false ? { unreachableProfile: modelProbe.providerProfile } : {}),
+      // A restart of a night that is open waits out an outage instead of failing its preflight.
+      continuedNight,
       clone: worktrees,
       codeHost: github,
       gate: sonar,

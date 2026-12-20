@@ -5,9 +5,12 @@ Description=Night Crew: clears SonarQube issues overnight
 Wants=night-crew-watchdog.timer
 # Runs only once the unit has failed for good: restarts used up, exit 3 or 4, or no Node to start.
 OnFailure=night-crew-down.service
-# Up to 5 starts an hour. After that the unit stays failed and needs a person.
+# Up to 20 starts an hour. After that the unit stays failed and needs a person. The burst is wide on purpose: a restart
+# during an outage of GitHub or SonarQube starts and waits (its preflight only warns on a continued night), and the
+# crew's own crash_loop guard (3 crashes in a row without a new checkpoint, exit 3, never restarted) already stops a
+# real crash loop long before 20 starts. A tight burst would only end a night that was waiting out an outage.
 StartLimitIntervalSec=1h
-StartLimitBurst=5
+StartLimitBurst=20
 
 [Service]
 Type=exec

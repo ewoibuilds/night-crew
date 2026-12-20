@@ -6,7 +6,8 @@ import { hostPaths, type HostPaths } from "../../src/config/host.js";
 import { DEFAULT_LIMITS } from "../../src/config/limits.js";
 import { FIXER_MODEL } from "../../src/config/models.js";
 import type { MachineFacts } from "../../src/doctor/machine.js";
-import { preflightChecks, runPreflight, slackProblem, type Exec, type ExecResult, type PreflightOptions } from "../../src/preflight/preflight.js";
+import { CredentialError } from "../../src/adapters/ask.js";
+import { CONTINUED_WARNING, preflightChecks, runPreflight, slackProblem, type Exec, type ExecResult, type PreflightOptions } from "../../src/preflight/preflight.js";
 import { createMask } from "../../src/runlog/mask.js";
 import { tempFolder } from "../support/files.js";
 import { voiceFiles } from "../support/voice-models.js";
@@ -175,6 +176,35 @@ test("when GitHub cannot be read, every check that needs its main names the erro
   const { problems } = await preflight(optionsFor(place, { codeHost: { mainHead } }));
   assert.deepEqual(problems, ["github", "clone", "sonarqube"].map((check) => `${check}: No usable answer about main: 502`));
   assert.equal(asked, 1, "GitHub is asked once");
+});
+
+test("on a continued night GitHub, the clone and SonarQube only warn when they give no answer, but a refused credential is still a problem", async (t) => {
+  const place = healthyHost(t);
+  const mainHead = async (): Promise<string> => {
+    throw new Error("No usable answer about main: connect ETIMEDOUT");
+  };
+  const strict = await preflight(optionsFor(place, { codeHost: { mainHead } }));
+  assert.equal(strict.problems.length, 3, "a first start of a night stays strict");
+
+  const continued = await preflight(optionsFor(place, { codeHost: { mainHead }, continuedNight: true }));
+  assert.deepEqual(continued.problems, []);
+  assert.deepEqual(
+    continued.warnings,
+    ["github", "clone", "sonarqube"].map((check) => `${check}: No usable answer about main: connect ETIMEDOUT (${CONTINUED_WARNING})`),
+  );
+
+  const refused = async (): Promise<string> => {
+    throw new CredentialError({ variable: "NIGHTCREW_GITHUB_TOKEN", host: "api.github.com", method: "GET", path: "/repos/o/r", status: 401 });
+  };
+  const credential = await preflight(optionsFor(place, { codeHost: { mainHead: refused }, continuedNight: true }));
+  assert.equal(credential.problems.length, 3);
+  assert.match(credential.problems[0] ?? "", /^github: api\.github\.com refused NIGHTCREW_GITHUB_TOKEN/u);
+  assert.deepEqual(credential.warnings, []);
+
+  // Only the checks of outside services relax: a broken local part stays a problem.
+  writeFileSync(join(place.root, "reboot-required"), "");
+  const local = await preflight(optionsFor(place, { continuedNight: true }));
+  assert.deepEqual(local.problems, ["reboot: a reboot is pending"]);
 });
 
 test("a Slack that cannot be reached only warns, and a reason never shows a secret", async (t) => {

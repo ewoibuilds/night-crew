@@ -6,6 +6,7 @@ import type { CodeHost, QualityGate } from "../adapters/types.js";
 import { executableProblem } from "../config/env.js";
 import { isWithin, unsafeWorkspace, type HostPaths } from "../config/host.js";
 import type { CrewLimits } from "../config/limits.js";
+import { FatalError } from "../domain/stop-reasons.js";
 import { judgeMachine, readMachine, type MachineFacts } from "../doctor/machine.js";
 import { webhookProblem, type Webhooks } from "../notify/slack.js";
 import type { CrewFolders } from "../omega/services.js";
@@ -46,9 +47,15 @@ export interface PreflightCheck {
   readonly name: string;
   /** The reason the check failed, or undefined when it passed. A throw is a failure with the error's message. */
   readonly run: () => Promise<string | undefined>;
-  /** A failure is only a warning, and the night still starts. */
-  readonly warnOnly?: boolean;
+  /**
+   * A failure is only a warning, and the night still starts. `"unless_fatal"`: a check of an outside service on a
+   * continued night, which warns unless the service refused the crew's credential (or another fatal error).
+   */
+  readonly warnOnly?: boolean | "unless_fatal";
 }
+
+/** The end of the warning of an outside service on a continued night. */
+export const CONTINUED_WARNING = "the continued night starts all the same and waits for the service";
 
 export interface PreflightOutcome {
   /** One `<check>: <reason>` line for each failed check. Any problem stops the night before it starts. */
@@ -64,14 +71,17 @@ export async function runPreflight(checks: readonly PreflightCheck[], mask: Mask
   const warnings: string[] = [];
   for (const check of checks) {
     let reason: string | undefined;
+    let fatal = false;
     try {
       reason = await check.run();
     } catch (error) {
       reason = errorText(error);
+      fatal = error instanceof FatalError;
     }
     if (reason === undefined) continue;
     const line = `${check.name}: ${limitText(mask(reason).trim(), MAX_REASON_BYTES)}`;
-    (check.warnOnly === true ? warnings : problems).push(line);
+    if (check.warnOnly === "unless_fatal" && !fatal) warnings.push(`${line} (${CONTINUED_WARNING})`);
+    else (check.warnOnly === true ? warnings : problems).push(line);
   }
   return { problems, warnings };
 }
@@ -99,6 +109,12 @@ export interface PreflightOptions {
    * outage and the night waits for the model, as it does mid-night. Every other profile's check is still a problem.
    */
   readonly unreachableProfile?: string;
+  /**
+   * A run of the same night is open in the state: this start continues it. The checks of GitHub, the clone and SonarQube
+   * then only warn, so that a restart during an outage starts and the outage path waits, instead of failing every start
+   * until systemd gives up. A refused credential is still a problem. A first start of a night keeps them strict.
+   */
+  readonly continuedNight?: boolean;
   /**
    * The crew's `voice/` folder, with the `SHA256SUMS` of the Kokoro model files. The voice is optional: its check only
    * warns, and only when the model files are there and do not match, so the night uses flite.
@@ -207,6 +223,7 @@ export function preflightChecks(options: PreflightOptions): PreflightCheck[] {
   if (unreachableProfile !== undefined && options.providerProfiles.includes(unreachableProfile)) {
     tirionChecks.push({ name: "tirion", run: () => tirion([unreachableProfile]), warnOnly: true });
   }
+  const outside = options.continuedNight === true ? { warnOnly: "unless_fatal" as const } : {};
 
   return [
     { name: "machine", run: async () => joined(judgeMachine((system.machine ?? (() => readMachine(folders.state)))())) },
@@ -234,9 +251,10 @@ export function preflightChecks(options: PreflightOptions): PreflightCheck[] {
     },
     { name: "sandbox", run: smokeRun },
     ...tirionChecks,
-    { name: "github", run: async () => ((await mainHead()) === "" ? "GitHub named no head for main" : undefined) },
+    { name: "github", run: async () => ((await mainHead()) === "" ? "GitHub named no head for main" : undefined), ...outside },
     {
       name: "clone",
+      ...outside,
       run: async () => {
         const problem = await options.clone.cloneProblem();
         if (problem !== undefined) return problem;
@@ -246,6 +264,7 @@ export function preflightChecks(options: PreflightOptions): PreflightCheck[] {
     },
     {
       name: "sonarqube",
+      ...outside,
       run: async () => {
         await options.gate.read({ sha: await mainHead() });
         return undefined;

@@ -631,8 +631,12 @@ is optional too: a missing voice venv or missing model files are no problem, and
 `voice/SHA256SUMS` give one `voice:` warning, and the night's briefing is read by flite.
 When the probe before the night says the model cannot be reached, the `tirion` check of the probe's provider profile is
 only a warning too: a lost sign-in is an outage, not a broken host. The crew writes `preflight.warning`, begins the
-outage with its one critical message and waits for the model as it does mid-night. Every other problem still stops the
-start, and a failed start sends one critical message with its problems (once per set of problems, so a restart with
+outage with its one critical message and waits for the model as it does mid-night. A start that continues a night
+that is open in the state (after a crash, a kill or a failed start) treats `github`, `clone` and `sonarqube` the same
+way: a failure is a `preflight.warning` line ending in "the continued night starts all the same and waits for the
+service", and the outage path waits with probes, so a restart during an outage does not use up systemd's start limit.
+A refused credential is still a problem there, and a first start of a night keeps all three strict. Every other problem
+still stops the start, and a failed start sends one critical message with its problems (once per set of problems, so a restart with
 the same problems sends nothing new).
 A kill switch present at the start is not a preflight problem: the crew stops as `operator_stop`, as at any other time.
 `preflight.vortex` records whether Tirion's optional SonarQube add-on was ready; the crew does not use it ("off"), and
@@ -761,7 +765,7 @@ shows the journal.
 | A crash or a kill (a signal) | Restarts the same way, and the crew resumes the night from SQLite |
 | Exit 5: `stalled` | Restarts the same way, and the crew resumes the job from its last checkpoint. Three in a row without a new checkpoint are a crash loop |
 | Exit 3: `crash_loop` (or an older crew's `circuit_open`). Exit 4: `fatal` | Never restarts. The crew wrote its own report |
-| More than 5 starts in an hour, or no Node | The unit stays failed, and `night-crew-down.service` writes the crew-down record |
+| More than 20 starts in an hour, or no Node | The unit stays failed, and `night-crew-down.service` writes the crew-down record |
 
 **Reboot.** `night-crew-boot.service` runs `night-open`. It starts the crew only when the newest night is unfinished and
 its last start crashed, was killed or failed its preflight. After a finished night, `operator_stop`, `circuit_open`,
