@@ -195,3 +195,20 @@ test("the night page shows the strip as a storyboard in its Story section, with 
   assert.equal(readFileSync(join(runs, comic), "utf8"), buildComic(facts(lines), { timeZone: "UTC", mask: createMask() }));
   assert.ok(readFileSync(join(runs, "index.html"), "utf8").includes('<figure class="strip"'), "the crew dashboard shows the latest strip");
 });
+
+test("the strip is in the brand: graphite frames, cream words, a lime name tag per role and nothing else in lime", () => {
+  // The brand's five colours, the characters' cream and slate tints, and the gate lamp's calm status tones.
+  const allowed = new Set(["#0B0F19", "#1F2937", "#F8FAF4", "#C6FF00", "#94A3B8", "#64748B", "#C9CBBE", "#A8AB9C", "#7F8DA3", "#B7BAAA", "#8A8D7E", "#6CC59A", "#E2B866", "#E07070"]);
+  for (const lines of [goodNight().lines, nothingNight().lines, cleanNight(), roughNight(), restartNight(), signInNight().lines]) {
+    const svg = buildComic(facts(lines), { timeZone: "UTC" });
+    for (const [colour] of svg.matchAll(/#[0-9A-Fa-f]{3,8}\b/gu)) assert.ok(allowed.has(colour.toUpperCase()), `${colour} is outside the palette`);
+    assert.ok(!/#ffffff|#fff8ea|white/iu.test(svg), "no paper-white frames or bubbles");
+    const frames = [...svg.matchAll(/<rect x="0" y="0" width="190" height="340" rx="16" fill="#1F2937"\/>/gu)].length;
+    assert.equal(frames, comicPanels(facts(lines), { timeZone: "UTC" }).length, "every frame on graphite");
+    const tags = [...svg.matchAll(/<text class="tag"[^>]*fill="#C6FF00">([^<]+)<\/text>/gu)].map(([, name]) => name);
+    assert.ok(tags.length >= frames, tags.join(" "));
+    assert.equal(svg.split("#C6FF00").length - 1, tags.length, "lime only for the name tags");
+    assert.match(svg, /font-family="'Inter', system-ui, sans-serif"/u);
+    assert.match(svg, /<text class="title"[^>]*font-family="'Space Grotesk', 'Inter', system-ui, sans-serif" fill="#F8FAF4">/u);
+  }
+});

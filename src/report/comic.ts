@@ -4,7 +4,7 @@
  * every other word is a fixed phrase. A small bank of phrasings per panel is picked by the run id, so nights differ but
  * one night is always drawn the same. No script, no link, no external reference: plain shapes and escaped text.
  */
-import { escapeHtml } from "./html.js";
+import { BRAND, escapeHtml, FONTS } from "./html.js";
 import { localTime } from "./local-time.js";
 import type { ReportFacts } from "./morning-report.js";
 import { closingLine } from "./night-charts.js";
@@ -33,15 +33,27 @@ export interface ComicOptions {
   readonly mask?: (text: string) => string;
 }
 
-/** The short name on the drawing, and the name in the text version. */
+/** The strip's colours: the brand's, and cream and slate tints for the characters. Lime only for the name tags. */
+export const STRIP = {
+  frame: BRAND.graphite,
+  bubble: BRAND.charcoal,
+  ink: BRAND.charcoal,
+  text: BRAND.cream,
+  label: BRAND.slate,
+  tag: BRAND.lime,
+  ground: "#64748B",
+  prop: "#C9CBBE",
+} as const;
+
+/** The short name on the drawing, and the name in the text version. Each body keeps its shape, in a cream or slate tint. */
 export const AGENTS: Readonly<Record<ComicAgent, { readonly label: string; readonly name: string; readonly colour: string }>> = {
-  scout: { label: "Scout", name: "Scout", colour: "#257de0" },
-  planner: { label: "Planner", name: "Planner", colour: "#00a383" },
-  fixer: { label: "Tirion", name: "Tirion, the Fixer", colour: "#f47230" },
-  verifier: { label: "Verifier", name: "Verifier", colour: "#8e6bd8" },
-  gate: { label: "Gate", name: "the SonarQube gate", colour: "#6f7782" },
-  reviewer: { label: "Reviewer", name: "Reviewer", colour: "#d6457a" },
-  watchdog: { label: "Watchdog", name: "Watchdog", colour: "#b07d12" },
+  scout: { label: "Scout", name: "Scout", colour: BRAND.slate },
+  planner: { label: "Planner", name: "Planner", colour: "#A8AB9C" },
+  fixer: { label: "Tirion", name: "Tirion, the Fixer", colour: "#C9CBBE" },
+  verifier: { label: "Verifier", name: "Verifier", colour: "#7F8DA3" },
+  gate: { label: "Gate", name: "the SonarQube gate", colour: "#64748B" },
+  reviewer: { label: "Reviewer", name: "Reviewer", colour: "#B7BAAA" },
+  watchdog: { label: "Watchdog", name: "Watchdog", colour: "#8A8D7E" },
 };
 
 /** Panel size, in SVG units. A row of six panels is 1200 wide; the strip is 360 tall. */
@@ -50,8 +62,10 @@ export const MAX_PANELS = 6;
 /** Pacing waits of at least this long in all make a quiet stretch. */
 export const QUIET_MS = 30 * 60_000;
 
-const LIGHT = { green: "#0aac23", amber: "#f2a600", red: "#dc3c3d" } as const;
-const INK = "#1f1f1f";
+/** The gate's lamp in the pages' calm status tones. */
+const LIGHT = { green: "#6CC59A", amber: "#E2B866", red: "#E07070" } as const;
+const INK = STRIP.ink;
+const EYE = BRAND.cream;
 
 /** A stable pick from a bank, by the run id and the panel's kind. */
 export function pick<T>(bank: readonly T[], runId: string, kind: string): T {
@@ -380,27 +394,27 @@ const GROUND = 300;
 
 function drawAgent(agent: ComicAgent, cx: number, light: ComicPanel["light"]): string {
   const { colour, label } = AGENTS[agent];
-  const name = `<text x="${cx}" y="${GROUND + 18}" font-size="11" font-weight="600" text-anchor="middle" fill="${INK}">${escapeHtml(label)}</text>`;
+  const name = `<text class="tag" x="${cx}" y="${GROUND + 18}" font-size="11" font-weight="500" font-family="${FONTS.mono}" text-anchor="middle" fill="${STRIP.tag}">${escapeHtml(label)}</text>`;
   const eyes = (y: number): string =>
-    `<circle cx="${cx - 8}" cy="${y}" r="5" fill="#ffffff"/><circle cx="${cx + 8}" cy="${y}" r="5" fill="#ffffff"/><circle cx="${cx - 7}" cy="${y + 1}" r="2.2" fill="${INK}"/><circle cx="${cx + 9}" cy="${y + 1}" r="2.2" fill="${INK}"/>`;
+    `<circle cx="${cx - 8}" cy="${y}" r="5" fill="${EYE}"/><circle cx="${cx + 8}" cy="${y}" r="5" fill="${EYE}"/><circle cx="${cx - 7}" cy="${y + 1}" r="2.2" fill="${INK}"/><circle cx="${cx + 9}" cy="${y + 1}" r="2.2" fill="${INK}"/>`;
   const smile = (y: number): string => `<path d="M${cx - 7},${y} Q${cx},${y + 6} ${cx + 7},${y}" fill="none" stroke="${INK}" stroke-width="2" stroke-linecap="round"/>`;
   const body = `<rect x="${cx - 22}" y="${GROUND - 64}" width="44" height="64" rx="18" fill="${colour}"/>`;
   switch (agent) {
     case "scout":
-      return `<g>${body}${eyes(254)}<rect x="${cx - 17}" y="${246}" width="34" height="8" rx="3" fill="#333333"/><circle cx="${cx - 9}" cy="252" r="7" fill="#333333"/><circle cx="${cx + 9}" cy="252" r="7" fill="#333333"/><circle cx="${cx - 9}" cy="252" r="4" fill="#9fd3ff"/><circle cx="${cx + 9}" cy="252" r="4" fill="#9fd3ff"/>${smile(272)}${name}</g>`;
+      return `<g>${body}${eyes(254)}<rect x="${cx - 17}" y="${246}" width="34" height="8" rx="3" fill="${INK}"/><circle cx="${cx - 9}" cy="252" r="7" fill="${INK}"/><circle cx="${cx + 9}" cy="252" r="7" fill="${INK}"/><circle cx="${cx - 9}" cy="252" r="4" fill="${EYE}"/><circle cx="${cx + 9}" cy="252" r="4" fill="${EYE}"/>${smile(272)}${name}</g>`;
     case "planner":
-      return `<g>${body}${eyes(254)}${smile(268)}<rect x="${cx + 10}" y="266" width="20" height="26" rx="2" fill="#f4f4f4" stroke="#555555" stroke-width="1.5"/><rect x="${cx + 15}" y="263" width="10" height="5" rx="1" fill="#555555"/><path d="M${cx + 14},274H${cx + 26}M${cx + 14},280H${cx + 26}M${cx + 14},286H${cx + 22}" stroke="#555555" stroke-width="1.5"/>${name}</g>`;
+      return `<g>${body}${eyes(254)}${smile(268)}<rect x="${cx + 10}" y="266" width="20" height="26" rx="2" fill="${BRAND.cream}" stroke="${STRIP.ground}" stroke-width="1.5"/><rect x="${cx + 15}" y="263" width="10" height="5" rx="1" fill="${STRIP.ground}"/><path d="M${cx + 14},274H${cx + 26}M${cx + 14},280H${cx + 26}M${cx + 14},286H${cx + 22}" stroke="${STRIP.ground}" stroke-width="1.5"/>${name}</g>`;
     case "fixer":
-      return `<g>${body}${eyes(254)}${smile(268)}<path d="M${cx + 14},290 L${cx + 32},266" stroke="#5f5f5f" stroke-width="5" stroke-linecap="round"/><circle cx="${cx + 34}" cy="263" r="6" fill="none" stroke="#5f5f5f" stroke-width="4"/>${name}</g>`;
+      return `<g>${body}${eyes(254)}${smile(268)}<path d="M${cx + 14},290 L${cx + 32},266" stroke="${BRAND.slate}" stroke-width="5" stroke-linecap="round"/><circle cx="${cx + 34}" cy="263" r="6" fill="none" stroke="${BRAND.slate}" stroke-width="4"/>${name}</g>`;
     case "verifier":
-      return `<g>${body}${eyes(254)}${smile(268)}<path d="M${cx + 16},292 L${cx + 26},278" stroke="#444444" stroke-width="4" stroke-linecap="round"/><circle cx="${cx + 31}" cy="270" r="9" fill="#d8ecff" stroke="#444444" stroke-width="3"/>${name}</g>`;
+      return `<g>${body}${eyes(254)}${smile(268)}<path d="M${cx + 16},292 L${cx + 26},278" stroke="${STRIP.prop}" stroke-width="4" stroke-linecap="round"/><circle cx="${cx + 31}" cy="270" r="9" fill="${BRAND.slate}" stroke="${STRIP.prop}" stroke-width="3"/>${name}</g>`;
     case "reviewer":
       return `<g>${body}${eyes(254)}<circle cx="${cx - 8}" cy="254" r="7" fill="none" stroke="${INK}" stroke-width="2"/><circle cx="${cx + 8}" cy="254" r="7" fill="none" stroke="${INK}" stroke-width="2"/><path d="M${cx - 1},254H${cx + 1}" stroke="${INK}" stroke-width="2"/><path d="M${cx - 6},272H${cx + 6}" stroke="${INK}" stroke-width="2" stroke-linecap="round"/>${name}</g>`;
     case "watchdog":
-      return `<g><polygon points="${cx - 20},${GROUND - 58} ${cx - 12},${GROUND - 74} ${cx - 6},${GROUND - 58}" fill="${colour}"/><polygon points="${cx + 20},${GROUND - 58} ${cx + 12},${GROUND - 74} ${cx + 6},${GROUND - 58}" fill="${colour}"/><ellipse cx="${cx}" cy="${GROUND - 30}" rx="24" ry="31" fill="${colour}"/><ellipse cx="${cx}" cy="${GROUND - 18}" rx="14" ry="15" fill="#f3dfb0"/><circle cx="${cx - 9}" cy="252" r="8" fill="#ffffff"/><circle cx="${cx + 9}" cy="252" r="8" fill="#ffffff"/><circle cx="${cx - 9}" cy="253" r="3.5" fill="${INK}"/><circle cx="${cx + 9}" cy="253" r="3.5" fill="${INK}"/><polygon points="${cx - 3},262 ${cx + 3},262 ${cx},268" fill="#f29d38"/>${name}</g>`;
+      return `<g><polygon points="${cx - 20},${GROUND - 58} ${cx - 12},${GROUND - 74} ${cx - 6},${GROUND - 58}" fill="${colour}"/><polygon points="${cx + 20},${GROUND - 58} ${cx + 12},${GROUND - 74} ${cx + 6},${GROUND - 58}" fill="${colour}"/><ellipse cx="${cx}" cy="${GROUND - 30}" rx="24" ry="31" fill="${colour}"/><ellipse cx="${cx}" cy="${GROUND - 18}" rx="14" ry="15" fill="${BRAND.cream}"/><circle cx="${cx - 9}" cy="252" r="8" fill="${EYE}"/><circle cx="${cx + 9}" cy="252" r="8" fill="${EYE}"/><circle cx="${cx - 9}" cy="253" r="3.5" fill="${INK}"/><circle cx="${cx + 9}" cy="253" r="3.5" fill="${INK}"/><polygon points="${cx - 3},262 ${cx + 3},262 ${cx},268" fill="${INK}"/>${name}</g>`;
     case "gate": {
       const lamp = LIGHT[light ?? "amber"];
-      return `<g><rect x="${cx - 30}" y="${GROUND - 70}" width="6" height="70" rx="2" fill="${colour}"/><rect x="${cx + 24}" y="${GROUND - 70}" width="6" height="70" rx="2" fill="${colour}"/><rect x="${cx - 24}" y="${GROUND - 46}" width="48" height="6" fill="${colour}"/><rect x="${cx - 24}" y="${GROUND - 26}" width="48" height="6" fill="${colour}"/><rect x="${cx - 14}" y="${GROUND - 92}" width="28" height="24" rx="6" fill="${colour}"/><circle cx="${cx}" cy="${GROUND - 98}" r="7" fill="${lamp}" stroke="${INK}" stroke-width="1.5"/><circle cx="${cx - 5}" cy="${GROUND - 81}" r="2.5" fill="#ffffff"/><circle cx="${cx + 5}" cy="${GROUND - 81}" r="2.5" fill="#ffffff"/>${name}</g>`;
+      return `<g><rect x="${cx - 30}" y="${GROUND - 70}" width="6" height="70" rx="2" fill="${colour}"/><rect x="${cx + 24}" y="${GROUND - 70}" width="6" height="70" rx="2" fill="${colour}"/><rect x="${cx - 24}" y="${GROUND - 46}" width="48" height="6" fill="${colour}"/><rect x="${cx - 24}" y="${GROUND - 26}" width="48" height="6" fill="${colour}"/><rect x="${cx - 14}" y="${GROUND - 92}" width="28" height="24" rx="6" fill="${colour}"/><circle cx="${cx}" cy="${GROUND - 98}" r="7" fill="${lamp}" stroke="${INK}" stroke-width="1.5"/><circle cx="${cx - 5}" cy="${GROUND - 81}" r="2.5" fill="${EYE}"/><circle cx="${cx + 5}" cy="${GROUND - 81}" r="2.5" fill="${EYE}"/>${name}</g>`;
     }
   }
 }
@@ -413,19 +427,19 @@ export function drawPanel(panel: ComicPanel): string {
   const speakerAt = places[Math.max(0, panel.cast.indexOf(panel.speaker))] ?? 95;
   const tip = Math.min(Math.max(speakerAt, 30), 160);
   const text = lines
-    .map((line, index) => `<text x="${BUBBLE.left + 10}" y="${BUBBLE.top + 20 + index * BUBBLE.line}" font-size="13" fill="${INK}">${escapeHtml(line)}</text>`)
+    .map((line, index) => `<text x="${BUBBLE.left + 10}" y="${BUBBLE.top + 20 + index * BUBBLE.line}" font-size="13" fill="${STRIP.text}">${escapeHtml(line)}</text>`)
     .join("");
   const note =
     panel.note === undefined || panel.note === ""
       ? ""
-      : `<text x="95" y="${GROUND + 34}" font-size="10" text-anchor="middle" fill="#555555">${escapeHtml(tail(panel.note, 32))}</text>`;
+      : `<text class="note" x="95" y="${GROUND + 34}" font-size="10" font-family="${FONTS.mono}" text-anchor="middle" fill="${STRIP.label}">${escapeHtml(tail(panel.note, 32))}</text>`;
   return [
-    `<rect x="0" y="0" width="${PANEL.width}" height="${PANEL.height}" rx="10" fill="#fff8ea" stroke="#2b2b2b" stroke-width="2"/>`,
-    `<text x="12" y="24" font-size="12" font-weight="700" fill="${INK}">${escapeHtml(panel.title)}</text>`,
-    `<line x1="10" y1="${GROUND}" x2="180" y2="${GROUND}" stroke="#d9cbb0" stroke-width="2"/>`,
-    `<polygon points="${tip - 10},${bottom - 1} ${tip + 10},${bottom - 1} ${speakerAt},${Math.min(bottom + 22, 226)}" fill="#ffffff" stroke="#2b2b2b" stroke-width="2" stroke-linejoin="round"/>`,
-    `<rect x="${BUBBLE.left}" y="${BUBBLE.top}" width="${BUBBLE.right - BUBBLE.left}" height="${bottom - BUBBLE.top}" rx="12" fill="#ffffff" stroke="#2b2b2b" stroke-width="2"/>`,
-    `<rect x="${tip - 9}" y="${bottom - 3}" width="18" height="4" fill="#ffffff"/>`,
+    `<rect x="0" y="0" width="${PANEL.width}" height="${PANEL.height}" rx="16" fill="${STRIP.frame}"/>`,
+    `<text class="title" x="12" y="24" font-size="13" font-weight="700" font-family="${FONTS.display}" fill="${STRIP.text}">${escapeHtml(panel.title)}</text>`,
+    `<line x1="10" y1="${GROUND}" x2="180" y2="${GROUND}" stroke="${STRIP.ground}" stroke-width="2"/>`,
+    `<polygon points="${tip - 10},${bottom - 1} ${tip + 10},${bottom - 1} ${speakerAt},${Math.min(bottom + 22, 226)}" fill="${STRIP.bubble}" stroke="${STRIP.label}" stroke-width="1.5" stroke-linejoin="round"/>`,
+    `<rect x="${BUBBLE.left}" y="${BUBBLE.top}" width="${BUBBLE.right - BUBBLE.left}" height="${bottom - BUBBLE.top}" rx="14" fill="${STRIP.bubble}" stroke="${STRIP.label}" stroke-width="1.5"/>`,
+    `<rect x="${tip - 9}" y="${bottom - 3}" width="18" height="4" fill="${STRIP.bubble}"/>`,
     text,
     ...panel.cast.map((agent, index) => drawAgent(agent, places[index] ?? 95, panel.light)),
     note,
@@ -450,7 +464,7 @@ export function buildComic(facts: ReportFacts, options: ComicOptions = {}): stri
   const label = escapeHtml(stripLabel(panels));
   const drawn = panels.map((panel, index) => `<g transform="translate(${index * PANEL.step + (PANEL.step - PANEL.width) / 2},${PANEL.top})">${drawPanel(panel)}</g>`).join("");
   return [
-    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${PANEL.stripHeight}" width="${width}" height="${PANEL.stripHeight}" role="img" aria-label="${label}" font-family="system-ui, sans-serif">`,
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${PANEL.stripHeight}" width="${width}" height="${PANEL.stripHeight}" role="img" aria-label="${label}" font-family="${FONTS.sans}">`,
     `<title>${label}</title>`,
     `<desc>${panels.map((panel) => escapeHtml(panelText(panel))).join(" ")}</desc>`,
     drawn,
