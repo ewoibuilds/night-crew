@@ -200,7 +200,7 @@ test("a night without merges is not worth it yet, names its cause and the runs w
   assert.match(section, /- Verdict: Not worth it yet: no fix merged\.\n/);
   assert.match(section, /- Tokens per merged fix: no fix merged\n/);
   assert.match(section, /removed per 100,000 tokens: 0\.0, from 10 open issues in round 1 to 10 in the count of round 1, as there is no reading after the night/);
-  assert.match(section, /- Tokens on jobs that did not merge: 100%\n/);
+  assert.match(section, /- Tokens on jobs that did not merge: 100% of the runs with a token count \(2 of 4 runs\)\n/);
   assert.match(
     section,
     /- Runs without a token count: 2, and their tokens are not guessed\n {2}- Fixer, python:S1481 in library\/core\.py, attempt 1: 1 run\n {2}- Reviewer, python:S1481 in library\/core\.py, attempt 2: 1 run\n/,
@@ -231,6 +231,30 @@ test("the token lines give the cost estimate at API prices, and say when only so
   assert.match(sectionOf(whole), /- Total: 1000 tokens in 1 run, estimated \$0\.15 at API prices\n/);
   const none = buildReport([line("00:00", "crew.start", "new run", LIMITS), jobLine("A", "00:02", "step.done", "fix: passed", withUsd(spent("fix", 1000, 1), 0, 1))], "UTC");
   assert.match(sectionOf(none), /- Total: 1000 tokens in 1 run\n/, "no run reported an estimate, so there is none");
+});
+
+test("with some runs missing a token count, the share says what it rests on and the verdict only looks worth it", () => {
+  const night = (missing: number): LogLine[] => [
+    line("00:00", "crew.start", "new run", LIMITS),
+    leased("A", "00:01"),
+    jobLine("A", "00:02", "step.done", "fix: passed", spent("fix", 4000, 2, missing)),
+    jobLine("A", "00:03", "job.state", "MERGED", { ...WHERE, state: "MERGED" }),
+    leased("B", "00:04"),
+    jobLine("B", "00:05", "step.done", "fix: failed", spent("fix", 1000, 1)),
+    jobLine("B", "00:06", "job.state", "PARKED(conflict)", { ...WHERE, state: "PARKED", park: "conflict" }),
+  ];
+  const partial = sectionOf(buildReport(night(1), "UTC"));
+  assert.ok(
+    partial.includes(
+      "- Verdict: Looks worth it from 2 of 3 runs with a token count: 1 fix merged, and 20% of the tokens of the runs with a token count (2 of 3 runs) went to jobs that did not merge (at most 50%).\n",
+    ),
+    partial,
+  );
+  assert.ok(partial.includes("- Tokens on jobs that did not merge: 20% of the runs with a token count (2 of 3 runs)\n"), partial);
+  assert.ok(!partial.includes("Worth it:"), "no plain Worth it while a run has no count");
+  const whole = sectionOf(buildReport(night(0), "UTC"));
+  assert.ok(whole.includes("- Verdict: Worth it: 1 fix merged, and 20% of the tokens went to jobs that did not merge (at most 50%).\n"), whole);
+  assert.ok(!whole.includes("runs with a token count"), whole);
 });
 
 test("too many tokens on jobs that did not merge is not worth it yet, and the costliest park reason is the cause", () => {
