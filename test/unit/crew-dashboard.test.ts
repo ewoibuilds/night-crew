@@ -10,7 +10,9 @@ import { hashLine, FIRST_HASH, type LogLine } from "../../src/runlog/chain.js";
 import { hourFile } from "../../src/runlog/log-files.js";
 import { createMask } from "../../src/runlog/mask.js";
 import { verifyLog } from "../../src/runlog/verify.js";
+import { STOP_EXIT_CODES } from "../../src/domain/stop-reasons.js";
 import { cleanNight, NightLog, restartNight, roughNight, S1481, signInNight } from "../support/night-logs.js";
+import { TestNight } from "../support/night.js";
 
 const LINKS = { githubRepo: "owner/fork", sonarProject: "owner_fork" };
 const mask = createMask();
@@ -292,4 +294,56 @@ test("a dashboard that cannot be written is a warning: the night's report still 
   } finally {
     rmSync(runs, { recursive: true, force: true });
   }
+});
+
+test("a stop writes runs/index.html after the log is closed, and the page names this run", async (t) => {
+  const night = TestNight.with(t, { 1: {} });
+  const seen: string[][] = [];
+  const dashboard: typeof writeCrewDashboard = (target) => {
+    const check = verifyLog(target.runsFolder);
+    seen.push([target.runsFolder, ...check.problems, ...check.notes]);
+    return writeCrewDashboard(target);
+  };
+  assert.equal(await night.run({ dashboard }), "window_closed");
+  assert.deepEqual(seen, [[night.folders.runs]], "written once, in the runs folder, with every log file pinned and no problem");
+  const runId = night.events()[0]?.run_id ?? "";
+  const page = readFileSync(join(night.folders.runs, DASHBOARD_FILE), "utf8");
+  assert.ok(page.includes(runId), "the page names this run");
+  assert.ok(!page.includes("log does not verify"));
+});
+
+test("a dry-run stop writes the dashboard in the top runs folder, not in runs/dry-run", async (t) => {
+  const night = TestNight.with(t, { 1: {} });
+  const top = night.folders.runs;
+  const folders = { ...night.folders, runs: join(top, "dry-run") };
+  assert.equal(await night.run({ dryRun: true, folders }), "operator_stop");
+  assert.ok(!existsSync(join(folders.runs, DASHBOARD_FILE)), "no dashboard in runs/dry-run");
+  const page = readFileSync(join(top, DASHBOARD_FILE), "utf8");
+  const [first] = crewRuns(top);
+  assert.equal(first?.kind, "dry run");
+  assert.ok(page.includes(first?.runId ?? "missing"), "the top page names the dry run");
+});
+
+test("a dashboard write that throws at the stop changes neither the stop reason, the exit code, the report nor the log", async (t) => {
+  const night = TestNight.with(t, { 1: {} });
+  let reportThen = "";
+  let logThen = "";
+  const dashboard = (): never => {
+    reportThen = night.report();
+    logThen = JSON.stringify(night.events());
+    throw new Error("disk full\nsecond line");
+  };
+  const written: string[] = [];
+  t.mock.method(process.stderr, "write", (text: string) => written.push(text));
+  const reason = await night.run({ dashboard });
+  t.mock.restoreAll();
+  assert.equal(reason, "window_closed");
+  const stop = night.events("crew.stop").at(-1);
+  assert.equal(stop?.result, "window_closed");
+  assert.equal(stop?.data?.["exit"], STOP_EXIT_CODES.window_closed);
+  assert.notEqual(reportThen, "", "the report was there before the dashboard write");
+  assert.equal(night.report(), reportThen, "the report is unchanged");
+  assert.equal(JSON.stringify(night.events()), logThen, "nothing is written to the log after it is closed");
+  assert.deepEqual(verifyLog(night.folders.runs).problems, []);
+  assert.deepEqual(written, ["The crew dashboard runs/index.html was not refreshed at the stop: disk full\n"]);
 });

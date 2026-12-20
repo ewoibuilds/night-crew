@@ -1,4 +1,5 @@
 import { existsSync, readdirSync, statSync } from "node:fs";
+import { basename, dirname } from "node:path";
 import type { LinkSettings } from "../domain/links.js";
 import { parseLine, type LogLine } from "../runlog/chain.js";
 import { listLogFiles, readCompleteLines } from "../runlog/log-files.js";
@@ -19,6 +20,8 @@ import { HOUR, hours, LABEL, money, n, vbarPath } from "./page-parts.js";
 export const DRY_RUN_FOLDER = "dry-run";
 export const DRY_RUN_COPY = /^dry-run(\.[A-Za-z0-9_-]{1,40})?$/u;
 export const DASHBOARD_FILE = "index.html";
+/** The top runs folder, where `index.html` lives: the parent of a dry-run folder, else the folder itself. */
+export const dashboardFolderOf = (runsFolder: string): string => (DRY_RUN_COPY.test(basename(runsFolder)) ? dirname(runsFolder) : runsFolder);
 export const DASHBOARD_COMMAND = "node dist/src/main.js dashboard";
 export const VERIFY_COMMAND = "node dist/src/main.js verify-log";
 /** A run shorter than this is a short run, not a night. */

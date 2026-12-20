@@ -26,6 +26,7 @@ import { StopControl, type StopRequest } from "./process/stop-control.js";
 import { linuxProcessLayer, type ProcessLayer } from "./process/stop-processes.js";
 import { CONTINUED_RUN, NEW_RUN, reportFacts, writeMorningReport } from "./report/morning-report.js";
 import { makeVoiceNote, type VoiceDeps } from "./report/voice.js";
+import { dashboardFolderOf, writeCrewDashboard, type CrewTarget } from "./report/crew-dashboard.js";
 import { resumeCrew, type LastStop } from "./resume/resume.js";
 import { Journal } from "./runlog/journal.js";
 import { readEvents } from "./runlog/log-files.js";
@@ -80,6 +81,8 @@ export interface CrewOptions {
   readonly githubRepo?: string;
   /** How the voice note is made after the report, best effort. Without it, no voice note is made. */
   readonly voice?: VoiceDeps;
+  /** Writes the crew dashboard after the log is closed. Only tests pass their own; production uses `writeCrewDashboard`. */
+  readonly dashboard?: (target: CrewTarget) => unknown;
 }
 
 export const stateFiles = (folder: string) => ({
@@ -294,7 +297,26 @@ function reportMessage(runsFolder: string, runId: string, reason: StopReason, fi
 
 const CRITICAL_STOPS: ReadonlySet<StopReason> = new Set<StopReason>(["fatal", "crash_loop", "circuit_open", "preflight_failed"]);
 
-async function finish({ services, log, start, notifier }: OpenedCrew, { reason, note, problems }: StopRequest, voice?: VoiceDeps): Promise<void> {
+/**
+ * Rewrites `runs/index.html` in the top runs folder after the log is closed, so it reads this run's whole log and its
+ * chain check passes. Best effort and never critical: the log cannot be written any more, so a failure is one masked
+ * line on stderr (the service journal), and the old index.html stays, as the write is atomic.
+ */
+function refreshDashboard(services: CrewServices, write: (target: CrewTarget) => unknown): void {
+  const { folders, mask } = services;
+  try {
+    write({ runsFolder: dashboardFolderOf(folders.runs), mask, links: linkSettingsOf(services) });
+  } catch (error) {
+    const why = error instanceof Error ? error.message : String(error);
+    say(`The crew dashboard runs/index.html was not refreshed at the stop: ${mask(why).split("\n", 1)[0] ?? ""}`);
+  }
+}
+
+async function finish(
+  { services, log, start, notifier }: OpenedCrew,
+  { reason, note, problems }: StopRequest,
+  { voice, dashboard = writeCrewDashboard }: Pick<CrewOptions, "voice" | "dashboard">,
+): Promise<void> {
   const { journal, store, folders, mask, runId, adapters } = services;
   // Recorded first, so nothing beside the loop writes after the stop's own lines.
   services.stop.ask({ reason, note });
@@ -328,6 +350,7 @@ async function finish({ services, log, start, notifier }: OpenedCrew, { reason, 
   store.runs.end(start, reason, adapters.clock.now().toISOString());
   log.close();
   store.close();
+  refreshDashboard(services, dashboard);
 }
 
 /**
@@ -360,7 +383,7 @@ async function runOpened(options: CrewOptions, opened: OpenedCrew, self: HostPro
         request = { reason: "fatal", note: error instanceof Error ? error.message : String(error) };
       }
     }
-    await finish(opened, request, options.voice);
+    await finish(opened, request, options);
     return request.reason;
   } finally {
     endWatches();
