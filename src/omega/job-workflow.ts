@@ -27,6 +27,8 @@ import { saveHandoff } from "./agent-handoff.js";
 import { OrphanAliveError } from "./attempt-commands.js";
 import { CheckpointHandler } from "./checkpoint-handler.js";
 import { JobRun } from "./job-run.js";
+import type { OutageService } from "../store/service-outages.js";
+import { answeredProbesNotJob, beginServiceOutage, outageOf, ServiceOutageError } from "./service-outage.js";
 import { createRole, createRuntime, type RoleAgent } from "./runtime.js";
 import { timeOf, type CrewServices } from "./services.js";
 
@@ -84,8 +86,24 @@ export function defineJobWorkflow(roles: readonly RoleAgent[]): AgentWorkflow {
 export const workflowHash = (workflow: AgentWorkflow): string =>
   sha256(JSON.stringify({ nodes: workflow.nodes.map(({ id }) => id), edges: workflow.edges }));
 
+/**
+ * SonarQube or GitHub gave the step no answer at all: an outage of the service starts and the job stops where it is, to
+ * run the step again once the service answers. When the service answered the probes and then gave this job no answer
+ * again, waiting cannot help: the job is parked as today.
+ */
+function outageResult(run: JobRun, service: OutageService, error: NoAnswerError): StepResult {
+  const { services, job } = run;
+  if (answeredProbesNotJob(services, service, job.key)) {
+    return parked(error.park, `${service} answered the probes but gave this job no answer again: ${error.message}`, { data: { service } });
+  }
+  beginServiceOutage(services, service, error.message, job.key);
+  throw new ServiceOutageError(service);
+}
+
 /** Problems the crew knows how to report end the job. Anything else is a bug and stops the crew. */
-function explain(error: unknown): StepResult {
+function explain(run: JobRun, error: unknown): StepResult {
+  const service = outageOf(error);
+  if (service !== undefined && error instanceof NoAnswerError) return outageResult(run, service, error);
   if (error instanceof OrphanAliveError) return parked("orphan_alive", error.message);
   if (error instanceof NoAnswerError) return parked(error.park, error.message);
   if (error instanceof WorktreeTamperedError) return parked("worktree_tampered", error.message);
@@ -98,7 +116,7 @@ async function doStep(run: JobRun, step: JobStep): Promise<StepResult> {
   const delivery = services.store.deliveries.current(job.key);
   if (delivery?.step !== step) throw new FatalError(`The step ${step} has no message of its own.`);
   await services.mailbox.claim(delivery, limits.stepTimeoutMs + limits.leaseMarginMs);
-  return STEP_WORK[step](run).catch(explain);
+  return STEP_WORK[step](run).catch((error: unknown) => explain(run, error));
 }
 
 interface Failure {

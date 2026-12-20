@@ -42,6 +42,11 @@ export interface CrewLimits {
   readonly scoutRetryMs: readonly number[];
   /** While the model cannot be reached, the crew starts no job and probes the model once every this many ms. */
   readonly modelProbeMs: number;
+  /**
+   * While SonarQube or GitHub gives no answer, the crew starts no job and probes the service after each of these pauses,
+   * with jitter. The last one repeats.
+   */
+  readonly serviceProbeMs: readonly number[];
   readonly heartbeatMs: number;
   readonly sentinelMs: number;
   /** How often the Sentinel writes `crew.alive`, so that a quiet stretch still has lines in the log. */
@@ -106,6 +111,7 @@ export const DEFAULT_LIMITS: CrewLimits = {
   deniedInARow: 3,
   scoutRetryMs: [1 * MINUTE, 2 * MINUTE, 4 * MINUTE, 8 * MINUTE, 15 * MINUTE],
   modelProbeMs: 10 * MINUTE,
+  serviceProbeMs: [1 * MINUTE, 2 * MINUTE, 5 * MINUTE, 10 * MINUTE, 15 * MINUTE],
   heartbeatMs: 5 * SECOND,
   sentinelMs: 30 * SECOND,
   aliveMs: 5 * MINUTE,

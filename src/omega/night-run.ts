@@ -18,6 +18,7 @@ import { scoutAndPlan } from "./night-steps.js";
 import { endRound, isoTime, LIMIT_NAMES, nowMs, paceWait, roundNow, usedUpLimits, windowEnd, windowNote } from "./rounds.js";
 import { createRole, createRuntime, silentTrace } from "./runtime.js";
 import { saveUpdate } from "./save-step.js";
+import { beginServiceOutage, outageOf, serviceIsOut, ServiceOutageError, waitForService } from "./service-outage.js";
 import { pause, type CrewServices } from "./services.js";
 import { tidyWorktrees } from "./tidy-worktrees.js";
 
@@ -51,19 +52,26 @@ interface InARow {
 /** Runs one job, and keeps count of the jobs in a row that ended a way that can stop the night. */
 async function runOneJob(services: CrewServices, job: Job, { unanswered, denied }: InARow): Promise<InARow> {
   const { store, stop, limits } = services;
-  await runJob(services, job);
+  // SonarQube or GitHub gave a step no answer: the job keeps its state and checkpoint, and waits with the night.
+  let serviceOut = false;
+  try {
+    await runJob(services, job);
+  } catch (error) {
+    if (!(error instanceof ServiceOutageError)) throw error;
+    serviceOut = true;
+  }
   await tidyWorktrees(services);
   const after = store.jobs.require(job.key);
   // A job goes back to PLANNED only when the model could not be reached, and that starts an outage.
   const modelOut = after.state === "PLANNED" && modelIsOut(services);
-  if (stop.request === undefined && (isActive(after.state) || (after.state === "PLANNED" && !modelOut))) {
+  if (stop.request === undefined && !serviceOut && (isActive(after.state) || (after.state === "PLANNED" && !modelOut))) {
     throw new FatalError(`The workflow of job ${job.key} ended while the job is ${after.state}.`);
   }
-  // An outage of the model is waited out with probes, so a job it returned neither counts toward the circuit nor
-  // starts the count again.
-  const inARow = modelOut ? unanswered : UNANSWERED.has(after.parkReason) ? unanswered + 1 : 0;
+  // An outage of the model, SonarQube or GitHub is waited out with probes, so a job it sent back neither counts toward
+  // the circuit nor starts the count again.
+  const inARow = modelOut || serviceOut ? unanswered : UNANSWERED.has(after.parkReason) ? unanswered + 1 : 0;
   if (inARow >= limits.circuitBreaks) {
-    stop.ask({ reason: "circuit_open", note: `${inARow} jobs in a row got no usable answer from an outside service` });
+    stop.ask({ reason: "circuit_open", note: circuitNote(inARow) });
   }
   const deniedInARow = after.parkReason === "permission_denied" ? denied + 1 : 0;
   if (deniedInARow >= limits.deniedInARow) {
@@ -71,6 +79,13 @@ async function runOneJob(services: CrewServices, job: Job, { unanswered, denied 
   }
   return { unanswered: inARow, denied: deniedInARow };
 }
+
+/**
+ * The note of `circuit_open`. An outage never gets here: it is waited out. Only jobs that a service that answers left
+ * without a usable answer count, so retries and probes cannot help.
+ */
+export const circuitNote = (inARow: number): string =>
+  `${inARow} jobs in a row got no usable answer from an outside service that answers (a refusal, an answer that could not be used, or no answer again after it answered the probes); retries and probes cannot help`;
 
 /** Writes each used-up limit once per start, and returns whether any is used up. */
 function noticeLimits(services: CrewServices, noticed: Set<string>): boolean {
@@ -112,6 +127,12 @@ async function scoutOrWait(services: CrewServices, round: number, tries: number)
     if (!(error instanceof NoAnswerError)) throw error;
     // A stop is under way, so there is no next try to name.
     if (services.stop.drain.aborted) return tries + 1;
+    // No answer at all: the outage is waited out with probes, and the next pass scouts again.
+    const service = outageOf(error);
+    if (service !== undefined) {
+      beginServiceOutage(services, service, error.message, null);
+      return tries + 1;
+    }
     const until = isoTime(nowMs(services) + retryPause(services, tries));
     const data = { round, what: error.what, error: error.message, try: tries + 1, until };
     services.journal.write({ agent: "scout", event: "scout.wait", result: `no answer about ${error.what}, the next try is at ${until}`, data });
@@ -138,6 +159,10 @@ async function workInRounds(services: CrewServices): Promise<void> {
     }
     if (modelIsOut(services)) {
       await waitForModel(services);
+      continue;
+    }
+    if (serviceIsOut(services)) {
+      await waitForService(services);
       continue;
     }
     const { round, idleUntil } = await roundNow(services);

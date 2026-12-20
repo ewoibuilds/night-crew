@@ -77,6 +77,8 @@ export interface QualityGate {
    * while it was read. Undefined when main has no analysis.
    */
   mainGate(): Promise<GateReading | undefined>;
+  /** One cheap read with no side effect and no retry, to learn whether SonarQube answers. Without it, it counts as answering. */
+  ping?(): Promise<void>;
   /** For the before and after numbers in the Morning Report. */
   countOpenIssues(): Promise<number>;
   /**
@@ -151,6 +153,8 @@ export interface CodeHost {
   ownLogin(): Promise<string>;
   /** Adds one comment to the pull request's conversation. */
   commentOnPullRequest(request: { readonly number: number; readonly body: string }): Promise<void>;
+  /** One cheap read with no side effect and no retry, to learn whether GitHub answers. Without it, it counts as answering. */
+  ping?(): Promise<void>;
 }
 
 export interface Builder {

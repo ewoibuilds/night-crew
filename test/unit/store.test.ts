@@ -166,14 +166,16 @@ test("migration 11 gives a job the changed lines of its diff, empty for a job sa
 
 const tablesOf = (store: CrewStore): unknown[] =>
   store.db
-    .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('round_rankings', 'base_test_runs', 'slack_message_keys') ORDER BY name")
+    .prepare(
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('round_rankings', 'base_test_runs', 'slack_message_keys', 'service_outages', 'merge_holds') ORDER BY name",
+    )
     .all()
     .map((row) => row["name"]);
 
-const NEW_TABLES = ["base_test_runs", "round_rankings", "slack_message_keys"];
+const NEW_TABLES = ["base_test_runs", "merge_holds", "round_rankings", "service_outages", "slack_message_keys"];
 
-test("a database of schema version 11 reaches version 14 in one start, with the rankings, the base's test runs and the Slack keys", (t) => {
-  assert.equal(SCHEMA_VERSION, 14);
+test("a database of schema version 11 reaches version 15 in one start, with the rankings, the base's test runs, the Slack keys, the outages and the merge holds", (t) => {
+  assert.equal(SCHEMA_VERSION, 15);
   const file = join(tempFolder(t, "schema"), "crew.sqlite");
   const old = new DatabaseSync(file);
   old.exec(SCHEMA);
@@ -183,16 +185,30 @@ test("a database of schema version 11 reaches version 14 in one start, with the 
   old.close();
   const store = CrewStore.open(file);
   t.after(() => store.close());
-  assert.equal(store.db.prepare("SELECT value FROM meta WHERE name = 'schema_version'").get()?.["value"], "14");
+  assert.equal(store.db.prepare("SELECT value FROM meta WHERE name = 'schema_version'").get()?.["value"], "15");
   assert.deepEqual(tablesOf(store), NEW_TABLES);
   assert.equal(store.jobs.require(JOB_KEY).state, "DISCOVERED");
 });
 
-test("a new state folder starts on schema version 14, with the rankings, the base's test runs and the Slack keys", (t) => {
+test("a new state folder starts on schema version 15, with the rankings, the base's test runs, the Slack keys, the outages and the merge holds", (t) => {
   const store = CrewStore.open(join(tempFolder(t, "schema"), "crew.sqlite"));
   t.after(() => store.close());
-  assert.equal(store.db.prepare("SELECT value FROM meta WHERE name = 'schema_version'").get()?.["value"], "14");
+  assert.equal(store.db.prepare("SELECT value FROM meta WHERE name = 'schema_version'").get()?.["value"], "15");
   assert.deepEqual(tablesOf(store), NEW_TABLES);
+});
+
+test("a service outage lasts per service until it ends, counts its probes and names the job that found it", (t) => {
+  const store = CrewStore.open(join(tempFolder(t, "schema"), "crew.sqlite"));
+  t.after(() => store.close());
+  store.runs.begin("night-1", 1, AT);
+  assert.ok(store.serviceOutages.begin("night-1", "SonarQube", AT, JOB_KEY) !== undefined);
+  assert.equal(store.serviceOutages.begin("night-1", "SonarQube", AT, null), undefined, "one at a time per service");
+  store.serviceOutages.noteProbe("night-1", "SonarQube");
+  assert.equal(store.serviceOutages.current("night-1", "GitHub"), undefined);
+  const ended = store.serviceOutages.end("night-1", "SonarQube", "2026-12-17T00:20:00.000Z");
+  assert.deepEqual([ended?.probes, ended?.jobKey, ended?.endedAt], [1, JOB_KEY, "2026-12-17T00:20:00.000Z"]);
+  assert.equal(store.serviceOutages.current("night-1"), undefined);
+  assert.throws(() => store.db.prepare("INSERT INTO service_outages (run_id, service, started_at) VALUES ('night-1', 'Slack', ?)").run(AT), /CHECK/);
 });
 
 test("rounds count up within a night, and the jobs of a round are counted by state", (t) => {
