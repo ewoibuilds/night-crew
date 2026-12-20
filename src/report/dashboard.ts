@@ -262,7 +262,7 @@ class Page extends NightPanels {
       summary: [this.decide("Decide this morning", this.facts.needsYou), this.tiles()],
       story: [this.story(), this.voice()],
       timeline: [this.timeline(), ...(alsoHappened.length === 0 ? [] : [this.section("Also happened", this.plainList(alsoHappened))])],
-      agents: [this.lanes(), this.section("Sign-offs", this.signOffs()), this.section("Night health", this.plainList(this.sectionLines("health")))],
+      agents: [this.lanes(), this.handoffPairs(), this.section("Sign-offs", this.signOffs()), this.section("Night health", this.plainList(this.sectionLines("health")))],
       jobs: [this.ended(), this.parkedWhy(), this.wrong(), this.section("What went well", this.list(wentWell))],
       rules: [this.scorecard()],
       controls: [this.switches()],
