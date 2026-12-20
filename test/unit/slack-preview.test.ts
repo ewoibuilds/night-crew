@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { PREVIEW_GAP_MS, slackPreview } from "../../src/notify/preview.js";
 import { MESSAGE_KINDS } from "../../src/notify/routes.js";
 import { createMask } from "../../src/runlog/mask.js";
-import { FakeSlack } from "../fakes/slack-server.js";
+import { FakeSlack, sectionOf } from "../fakes/slack-server.js";
 import { ManualClock } from "../support/clock.js";
 
 const kinds = Object.keys(MESSAGE_KINDS);
@@ -26,6 +26,14 @@ test("slack-preview sends one sample of every kind to the report route, marked P
   const titles = received.map(({ body }) => body.blocks[0]?.text?.text ?? "");
   assert.ok(titles.some((title) => title.endsWith(" PREVIEW Ewoibuilds Night Crew: Morning Report")));
   assert.ok(titles.some((title) => title.endsWith(" PREVIEW Night Crew probe")));
+  // Critical issues over the limits are shown grouped: the count, 10 lines and the rest counted.
+  const grouped = received[kinds.indexOf("critical_over_limits")]?.body;
+  assert.equal(grouped?.blocks[0]?.text?.text, ":rotating_light: PREVIEW 12 critical issues are over the limits");
+  const [heading, ...issues] = sectionOf({ body: grouped ?? { text: "", blocks: [] } }).split("\n");
+  assert.equal(heading, "*12 critical issues are over the limits.*");
+  assert.equal(issues.length, 11, issues.join("\n"));
+  assert.equal(issues[0], "BLOCKER python:S5754 in library/module_1.py");
+  assert.equal(issues.at(-1), "and 2 more");
   assert.equal(clock.monoMs(), (kinds.length - 1) * PREVIEW_GAP_MS, "one message at a time, paced");
 });
 

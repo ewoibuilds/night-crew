@@ -6,6 +6,8 @@ import { buildBlocks, type SlackContent } from "./blocks.js";
 import { AUTONOMY } from "../config/autonomy.js";
 import {
   criticalContent,
+  criticalGroupContent,
+  GROUP_TITLES,
   modelReachableContent,
   modelUnavailableContent,
   nightStartContent,
@@ -97,9 +99,12 @@ const SAMPLE_REPORT: ReportFacts = {
 
 const ABOUT = "CRITICAL python:S5754 in library/core.py";
 
+/** Critical issues over the limits that came due in one pass: the grouped form, with more than fit. */
+const OVER_LIMITS = Array.from({ length: 12 }, (_, index) => `${index % 3 === 0 ? "BLOCKER" : "CRITICAL"} python:S5754 in library/module_${index + 1}.py`);
+
 /** One fixed sample of every kind. The record type makes a new kind need a sample. */
 const SAMPLES: Readonly<Record<MessageKind, SlackContent>> = {
-  critical_over_limits: criticalContent("A CRITICAL issue is over the limits.", ABOUT, [`${ABOUT} is over the limits`, "risk 9 is over the limit of 6"]),
+  critical_over_limits: criticalGroupContent(GROUP_TITLES.critical_over_limits(OVER_LIMITS.length), OVER_LIMITS),
   critical_not_fixed: criticalContent("A CRITICAL issue was not fixed.", ABOUT, [`${ABOUT} was not fixed (PARKED(review_rejected))`, "the Reviewer asked for changes"], [
     "A sample of a prepared fix: re-run the job after the Reviewer's change is made.",
   ]),

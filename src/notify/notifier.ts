@@ -15,10 +15,12 @@ import { buildBlocks, type SlackContent } from "./blocks.js";
 import {
   criticalContent,
   criticalGroupContent,
+  GROUP_TITLES,
   modelReachableContent,
   modelUnavailableContent,
   nightStartContent,
   summaryContent,
+  type JobAlertKind,
   type SummaryFacts,
 } from "./messages.js";
 import { ACTIVE_ROUTES, ROUTES, routeOf, type MessageKind, type RouteName } from "./routes.js";
@@ -69,14 +71,6 @@ export interface MessageFacts {
   readonly key: string;
   readonly content: SlackContent;
 }
-
-/** The kinds sent for one job each. Several of one kind that come due in one pass go out as one message. */
-export type JobAlertKind = "critical_over_limits" | "critical_not_fixed";
-
-const GROUP_TITLES: Readonly<Record<JobAlertKind, (count: number) => string>> = {
-  critical_over_limits: (count) => `${count} critical issues are over the limits`,
-  critical_not_fixed: (count) => `${count} critical issues could not be fixed`,
-};
 
 /** A critical message about one job: its own message, and its line in a grouped one (`SEVERITY rule in file`). */
 export interface JobAlert extends MessageFacts {

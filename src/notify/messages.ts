@@ -25,6 +25,15 @@ export function criticalContent(lead: string, fact: string, detail: readonly Lin
 /** At most this many issue lines in a grouped critical message; the rest are counted. */
 export const GROUP_LINES = 10;
 
+/** The kinds sent for one job each. Several of one kind that come due in one pass go out as one message. */
+export type JobAlertKind = "critical_over_limits" | "critical_not_fixed";
+
+/** The title of a grouped message, with the count. */
+export const GROUP_TITLES: Readonly<Record<JobAlertKind, (count: number) => string>> = {
+  critical_over_limits: (count) => `${count} critical issues are over the limits`,
+  critical_not_fixed: (count) => `${count} critical issues could not be fixed`,
+};
+
 /**
  * Several critical issues of one kind in one message: the title with the count, then at most `GROUP_LINES` lines
  * (`SEVERITY rule in file`), then "and N more". The title is the crew's own words; the lines are masked by `buildBlocks`.
