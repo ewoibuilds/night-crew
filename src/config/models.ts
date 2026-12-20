@@ -15,4 +15,7 @@ export interface ReviewerModel extends ModelChoice {
 
 export const FIXER_MODEL: FixerModel = { providerProfile: "claude-plan", model: "claude-opus-5-5", effort: "high" };
 
+/** The model that ranks a round's eligible jobs. Its prompt version changes whenever the Planner's brief changes. */
+export const PLANNER_MODEL: ReviewerModel = { providerProfile: "claude-plan", model: "claude-sonnet-5-5", promptVersion: "plan-1" };
+
 export const REVIEWER_MODEL: ReviewerModel = { providerProfile: "claude-plan", model: "claude-sonnet-5-5", promptVersion: "review-4" };
