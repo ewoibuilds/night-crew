@@ -21,11 +21,23 @@ function textOf(message: Message): string {
 
 const NEVER = new AbortController().signal;
 
-/** A model may wrap its answer in one Markdown code fence. Nothing else around the object is accepted. */
-function unfenced(text: string): string {
+const FENCE = "```";
+const CLOSING_FENCE = `\n${FENCE}`;
+const FENCE_WORD = "json";
+
+/**
+ * A model may wrap its answer in one Markdown code fence: three backticks, an optional `json` word, only whitespace up
+ * to a newline, then the object, then a newline and three backticks at the very end. Nothing else around the object is
+ * accepted. Text without such a fence comes back trimmed. Plain string handling, so the time is linear in the length.
+ */
+export function unfenced(text: string): string {
   const trimmed = text.trim();
-  const fence = /^```(?:json)?\s*\n([\s\S]*?)\n```$/u.exec(trimmed);
-  return fence?.[1]?.trim() ?? trimmed;
+  if (!trimmed.startsWith(FENCE) || !trimmed.endsWith(CLOSING_FENCE)) return trimmed;
+  const afterFence = trimmed.startsWith(FENCE_WORD, FENCE.length) ? FENCE.length + FENCE_WORD.length : FENCE.length;
+  const opening = trimmed.indexOf("\n", afterFence);
+  const closing = trimmed.length - CLOSING_FENCE.length;
+  if (opening === -1 || opening >= closing || trimmed.slice(afterFence, opening).trim() !== "") return trimmed;
+  return trimmed.slice(opening + 1, closing).trim();
 }
 
 /** The answer as one JSON object, or undefined when it is anything else: no JSON, an array, a value, or more than one. */

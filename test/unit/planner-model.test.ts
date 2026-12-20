@@ -8,7 +8,7 @@ import { applyRanking, askForRanking, checkRanking, MAX_RANKED, RANK_INSTRUCTION
 import { PLANNER_TIRION_LIMITS } from "../../src/config/limits.js";
 import { ROLE_PROVIDERS } from "../../src/omega/runtime.js";
 import { RULE_PROVIDER_ID } from "../../src/omega/rule-provider.js";
-import { ModelAnswerError, TIRION_MODEL_PROVIDER_ID, TirionModelProvider } from "../../src/omega/tirion-model-provider.js";
+import { ModelAnswerError, TIRION_MODEL_PROVIDER_ID, TirionModelProvider, unfenced } from "../../src/omega/tirion-model-provider.js";
 import { TIRION_ENV_NAMES } from "../../src/adapters/tirion-process.js";
 import { PICK_REASONS } from "../../src/store/rankings.js";
 import { handoverLines } from "../../src/report/voice.js";
@@ -67,6 +67,22 @@ test("the provider turns one JSON object into exactly one call of the agent's on
   assert.deepEqual(provider.spent, [{ tokens: 120, usdMicros: 900 }]);
   const fenced = await new TirionModelProvider(counting('```json\n{"order":[]}\n```')).generate(request());
   assert.deepEqual(fenced.toolCalls?.[0]?.arguments, { order: [] });
+});
+
+test("one Markdown fence around the answer is removed, and nothing else around it is accepted", () => {
+  assert.equal(unfenced('```\n{"order":[]}\n```'), '{"order":[]}');
+  assert.equal(unfenced('  ```json\n{"order":[]}\n```\n'), '{"order":[]}');
+  assert.equal(unfenced('```json \r\n\n  {"a":1}  \n\n```'), '{"a":1}');
+  assert.equal(unfenced('  {"order":[]}\n'), '{"order":[]}', "no fence: the text trimmed");
+  assert.equal(unfenced("```\n\n```"), "");
+  assert.equal(unfenced("```\n{}\n```\n```"), "{}\n```", "only the last fence closes");
+  for (const text of ['```\n{}\n``` and more', '```js\n{}\n```', '```JSON\n{}\n```', '```json {}\n```', '```\n{}```', "```\n```", "```", 'text ```\n{}\n```']) {
+    assert.equal(unfenced(text), text.trim(), JSON.stringify(text));
+  }
+  const long = `\`\`\`${" \n".repeat(100_000)}${"` ".repeat(100_000)}`;
+  const started = performance.now();
+  assert.equal(unfenced(long), long.trim());
+  assert.ok(performance.now() - started < 1000, "a long run of backticks and spaces returns quickly");
 });
 
 test("the provider rejects anything but one JSON object, a model that did not answer and a second turn", async () => {
