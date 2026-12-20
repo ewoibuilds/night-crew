@@ -1,4 +1,5 @@
 import type { GateReading } from "../domain/gate.js";
+import type { BaseTestRun } from "../store/base-test-runs.js";
 import type { IssueFacts } from "../store/jobs.js";
 import type { Clock } from "../util/clock.js";
 import type { TirionResult } from "./tirion-result.js";
@@ -26,6 +27,8 @@ export interface CommandOutcome {
   readonly exitCode: number;
   readonly stdout: string;
   readonly stderr: string;
+  /** True when the command was stopped because its time ran out. */
+  readonly timedOut?: boolean;
 }
 
 /** Adapters start every outside command through `run`, so that it can be found again after a crash. */
@@ -177,18 +180,37 @@ export interface TestSuite {
 }
 
 /**
- * `held`: the same inputs gave the same results. `broken`: they did not. `not_covered`: the check could not reach the
- * changed code. `not_run`: the check did not run. Only `held` is a behaviour proof.
+ * The base's own tests, run against the base and against the changed library. `held`: none that passed on the base
+ * fails on the change, and they ran changed lines. `broken`: one that passed on the base fails on the change.
+ * `not_covered`: none fails, but they ran no changed line, or no library code changed. `not_run`: no verdict could be
+ * reached. Only `held` is a behaviour proof.
  */
 export const BEHAVIOUR_VERDICTS = ["held", "broken", "not_covered", "not_run"] as const;
 
 export type BehaviourVerdict = (typeof BEHAVIOUR_VERDICTS)[number];
 
+export interface BehaviourOutcome {
+  readonly verdict: BehaviourVerdict;
+  /** In the crew's own words, with counts and at most 5 filtered test ids. Never test output. */
+  readonly notes: string;
+  /** With `broken` only: the test ids that passed on the base and fail on the change, at most 5, filtered. */
+  readonly failedTests?: readonly string[];
+  /** With `not_covered` only: true when the change touched no library code at all. */
+  readonly noLibraryChange?: boolean;
+}
+
+/** The base's tests on the base commit, kept for the night by base commit, so later attempts on it reuse them. */
+export interface BaseRunMemory {
+  find(baseSha: string): Omit<BaseTestRun, "at"> | undefined;
+  save(run: Omit<BaseTestRun, "at">): void;
+}
+
 export interface BehaviourCheck {
   compare(
     context: AttemptContext,
     commits: { readonly baseSha: string; readonly candidateSha: string },
-  ): Promise<{ readonly verdict: BehaviourVerdict; readonly notes: string }>;
+    memory?: BaseRunMemory,
+  ): Promise<BehaviourOutcome>;
 }
 
 export interface Reviewer {

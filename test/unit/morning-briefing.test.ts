@@ -82,7 +82,7 @@ test("the crew writes one request for a known night: each agent's fixed voice, i
       line("am_michael", "Scout here. I read 30 open issues."),
       line("bm_george", "Tirion. 3 attempts, 3 passed every check."),
       line("bf_emma", "Reviewer. I looked at 3 candidates and turned none down."),
-      line("am_puck", "Breaker. I ran the same inputs through the old and the new code for 3 candidates."),
+      line("am_puck", "Breaker. I ran the base's tests against the change for 3 candidates."),
       line("am_adam", "Verifier. I read the SonarQube gate on 1 exact commit."),
       line("af_bella", CALM_SIGN_OFF),
     ],
@@ -121,6 +121,9 @@ test("each role hands over in the first person, in short sentences, with figures
     ["Watchdog", "Watchdog. Nothing to report, which is the point."],
   ]);
   assert.deepEqual(handoverLines({}), [], "a role with nothing in the log says nothing");
+  assert.deepEqual(handoverLines({ breaker: { ran: 3, steps: 3, broken: 1 } }), [
+    ["Breaker", "Breaker. I ran the base's tests against the change for 3 candidates. 1 broke a test that passed before, so it failed."],
+  ]);
   for (const [, text] of [...lines, ...quiet]) assert.equal(speakable(text), text, "the filter leaves every handover as it is");
 });
 

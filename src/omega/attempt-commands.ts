@@ -69,13 +69,13 @@ async function runTracked(
   const ended = new AbortController();
   const recorded = recordProcess(services, row, target, ended.signal);
   try {
-    const { exitCode, stdout, stderr } = await runOutsideCommand({
+    const { exitCode, stdout, stderr, timedOut } = await runOutsideCommand({
       ...command,
       ...target,
       role,
       signal: services.stop.cancel,
     });
-    return { exitCode, stdout, stderr };
+    return { exitCode, stdout, stderr, ...(timedOut ? { timedOut: true } : {}) };
   } finally {
     ended.abort();
     await recorded;

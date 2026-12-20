@@ -35,7 +35,7 @@ test("a card with every floor passed has every row in the order the crew checked
     "| Check gitleaks | passed | 0.3 s |",
     "| Check pytest-3.10 | passed | 14.0 s |",
     "| Check pytest-3.14 | passed | 12.6 s |",
-    "| Behaviour proof | held | the same inputs gave the same results |",
+    "| Behaviour proof | held | the base's tests pass against the change and ran the changed lines |",
     "| SonarQube gate | passed | OK, read on 3fa91c2 |",
     "| Reviewer | passed | no objection; model claude-sonnet, prompt reviewer-v3 |",
     "| Autonomy policy | automerge | library changes |",

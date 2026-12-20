@@ -152,7 +152,8 @@ test("whatever the model answers, the ranking cannot add, drop or reorder outsid
     const firsts = [...new Set(order.map(({ key }) => key).filter((key) => keys.includes(key)))].slice(0, MAX_RANKED);
     assert.deepEqual(picks.map(({ key }) => key), firsts);
     const applied = applyRanking(given, picks).map(({ job }) => job.key);
-    assert.deepEqual([...applied].sort(), [...keys].sort(), "the same jobs, none added or dropped");
+    const byCodeUnit = (a: string, b: string): number => (a < b ? -1 : Number(a > b));
+    assert.deepEqual([...applied].sort(byCodeUnit), [...keys].sort(byCodeUnit), "the same jobs, none added or dropped");
     assert.deepEqual(applied.slice(0, picks.length), picks.map(({ key }) => key), "the picks go first, in the model's order");
     const rest = keys.filter((key) => !picks.some((item) => item.key === key));
     assert.deepEqual(applied.slice(picks.length), rest, "every other job follows in rule order");
@@ -251,7 +252,7 @@ test("the model only sees the crew's facts: no SonarQube message and no code", a
   const [prompt = ""] = seen;
   assert.doesNotMatch(prompt, /Remove the unused local variable/);
   const [job] = factsOf(prompt).jobs as readonly Record<string, unknown>[];
-  assert.deepEqual(Object.keys(job ?? {}).sort(), [
+  assert.deepEqual(Object.keys(job ?? {}).sort((a, b) => (a < b ? -1 : Number(a > b))), [
     "autonomy_mode",
     "change_kind",
     "file",

@@ -410,7 +410,9 @@ test("the Breaker's sign-off counts only behaviour checks that ran, and claims n
     reportFacts(breaks(verdicts), "UTC").signOffs.filter((text) => text.startsWith("Breaker:"));
   assert.deepEqual(breakerOf(["not_run", "not_run", "not_run"]), ["Breaker: no behaviour check ran for 3 candidates, and the report claims none."]);
   assert.deepEqual(breakerOf(["not_run", undefined]), ["Breaker: no behaviour check ran for 2 candidates, and the report claims none."]);
-  assert.deepEqual(breakerOf(["held", "not_run", "not_covered"]), ["Breaker: ran the same inputs through the old and the new code for 2 candidates."]);
+  assert.deepEqual(breakerOf(["held", "not_run", "not_covered"]), ["Breaker: ran the base's tests against the change for 2 candidates."]);
+  assert.deepEqual(breakerOf(["broken", "held"]), ["Breaker: ran the base's tests against the change for 2 candidates; 1 broke a base test that passed before, and failed."]);
+  assert.deepEqual(reportFacts(breaks(["broken", "held", "not_run"]), "UTC").behaviour, { held: 1, broken: 1, not_covered: 0, not_run: 1 }, "the night page counts each verdict");
   assert.deepEqual(breakerOf([]), [], "no break step, no Breaker line");
   assert.match(buildReport(breaks(["not_run"]), "UTC"), /\n- Breaker: no behaviour check ran for 1 candidate, and the report claims none\.\n/u);
 });

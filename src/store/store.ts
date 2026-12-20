@@ -1,4 +1,5 @@
 import { AttemptStore } from "./attempts.js";
+import { BaseTestRuns } from "./base-test-runs.js";
 import { CheckpointStore } from "./checkpoints.js";
 import { CommandStore } from "./commands.js";
 import { inTransaction, openDatabase, type Database } from "./database.js";
@@ -35,6 +36,7 @@ export class CrewStore {
   readonly slack: SlackMessageStore;
   readonly holds: NightHolds;
   readonly outages: ModelOutages;
+  readonly baseTestRuns: BaseTestRuns;
 
   constructor(readonly db: Database) {
     this.jobs = new JobStore(db);
@@ -54,6 +56,7 @@ export class CrewStore {
     this.slack = new SlackMessageStore(db);
     this.holds = new NightHolds(db);
     this.outages = new ModelOutages(db);
+    this.baseTestRuns = new BaseTestRuns(db);
   }
 
   static open(file: string): CrewStore {

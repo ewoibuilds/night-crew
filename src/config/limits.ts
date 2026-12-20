@@ -76,9 +76,13 @@ export interface CheckTimeouts {
   readonly api: number;
   readonly gitleaks: number;
   readonly pytest: number;
+  /** Each of the Breaker's runs of the base's tests, the same size as the pytest check. */
+  readonly behaviour: number;
 }
 
-export const CHECK_TIMEOUT_SECONDS: CheckTimeouts = { ruff: 60, bandit: 120, api: 120, gitleaks: 60, pytest: 10 * 60 };
+const PYTEST_SECONDS = 10 * 60;
+
+export const CHECK_TIMEOUT_SECONDS: CheckTimeouts = { ruff: 60, bandit: 120, api: 120, gitleaks: 60, pytest: PYTEST_SECONDS, behaviour: PYTEST_SECONDS };
 
 /** How long the crew waits past Tirion's own timeout before it stops the process itself. */
 export const TIRION_GRACE_MS = MINUTE;

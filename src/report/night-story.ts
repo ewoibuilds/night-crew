@@ -1,4 +1,4 @@
-import { BEHAVIOUR_VERDICTS } from "../adapters/types.js";
+import { BEHAVIOUR_VERDICTS, type BehaviourVerdict } from "../adapters/types.js";
 import { behaviourWords } from "../domain/behaviour.js";
 import { criticalJob, type CriticalJob } from "../domain/critical-jobs.js";
 import { commitUrl, issueUrl, prNumberOf, pullRequestUrl, rulePageUrl, shortShaOf, type LinkSettings } from "../domain/links.js";
@@ -64,8 +64,11 @@ export interface CrewTally {
   };
   readonly fixer?: { readonly attempts: number; readonly passed: number };
   readonly reviewer?: { readonly reviewed: number; readonly refused: number };
-  /** `ran` counts the candidates a behaviour check ran for, `steps` the break steps that ran at all. */
-  readonly breaker?: { readonly ran: number; readonly steps: number };
+  /**
+   * `ran` counts the candidates a behaviour check ran for, `steps` the break steps that ran at all, `broken` the
+   * candidates it failed because a base test that passed on the base failed on them.
+   */
+  readonly breaker?: { readonly ran: number; readonly steps: number; readonly broken?: number };
   readonly verifier?: { readonly commits: number };
   readonly supervisor?: { readonly merged: number; readonly held: number };
   /** `down` is 0 when the Watchdog only saw the crew alive. */
@@ -642,10 +645,20 @@ export class NightStory {
     return `${where}; behaviour check: ${change.behaviour}${facts.map((fact) => `; ${fact}`).join("")}`;
   }
 
+  /** The last behaviour verdict of each job, counted by verdict. An unknown verdict counts as not run. */
+  behaviourTally(): Record<BehaviourVerdict, number> {
+    const tally: Record<BehaviourVerdict, number> = { held: 0, broken: 0, not_covered: 0, not_run: 0 };
+    for (const found of this.behaviours().values()) {
+      const verdict = BEHAVIOUR_VERDICTS.find((one) => one === found) ?? "not_run";
+      tally[verdict] += 1;
+    }
+    return tally;
+  }
+
   /** The behaviour verdicts of the night, counted. */
   behaviourCounts(): string {
-    const found = [...this.behaviours().values()];
-    return `Behaviour check: ${BEHAVIOUR_VERDICTS.map((verdict) => `${found.filter((one) => one === verdict).length} ${behaviourWords(verdict)}`).join(", ")}.`;
+    const tally = this.behaviourTally();
+    return `Behaviour check: ${BEHAVIOUR_VERDICTS.map((verdict) => `${tally[verdict]} ${behaviourWords(verdict)}`).join(", ")}.`;
   }
 
   /** The last `crew.stop` line. */
@@ -970,6 +983,7 @@ export class NightStory {
     // Only a verdict other than not_run means a behaviour check ran. A break step without one claims nothing.
     const breaks = this.ranSteps("break");
     const ran = breaks.filter(({ data }) => typeof data?.["behaviour"] === "string" && data["behaviour"] !== "not_run").length;
+    const broken = breaks.filter(({ data }) => data?.["behaviour"] === "broken").length;
     const commits = new Set(this.ranSteps("gate").flatMap(({ data }) => (typeof data?.["sha"] === "string" ? [data["sha"]] : [])));
     const { prs, held } = this.counts();
     const down = this.named("crew.down").length;
@@ -978,7 +992,7 @@ export class NightStory {
       ...(planner === undefined ? {} : { planner }),
       ...(fixes > 0 ? { fixer: { attempts: fixes, passed: this.accepted() } } : {}),
       ...(reviews.length > 0 ? { reviewer: { reviewed: reviews.length, refused } } : {}),
-      ...(breaks.length > 0 ? { breaker: { ran, steps: breaks.length } } : {}),
+      ...(breaks.length > 0 ? { breaker: { ran, steps: breaks.length, broken } } : {}),
       ...(commits.size > 0 ? { verifier: { commits: commits.size } } : {}),
       ...(prs > 0 || held > 0 ? { supervisor: { merged: prs, held } } : {}),
       ...(down > 0 || this.named(ALIVE).length > 0 ? { watchdog: { down } } : {}),
@@ -1000,7 +1014,11 @@ export class NightStory {
       const verdict = refused === 0 ? "refused none" : `refused ${plural(refused, "fix", "fixes")} and stands by ${refused === 1 ? "it" : "all of them"}`;
       lines.push(`Reviewer (Tirion, read-only): reviewed ${plural(reviewer.reviewed, "candidate")}, ${verdict}.`);
     }
-    if (breaker !== undefined && breaker.ran > 0) lines.push(`Breaker: ran the same inputs through the old and the new code for ${plural(breaker.ran, "candidate")}.`);
+    if (breaker !== undefined && breaker.ran > 0) {
+      const broken = breaker.broken ?? 0;
+      const broke = broken === 0 ? "" : `; ${broken} broke a base test that passed before, and failed`;
+      lines.push(`Breaker: ran the base's tests against the change for ${plural(breaker.ran, "candidate")}${broke}.`);
+    }
     else if (breaker !== undefined) lines.push(`Breaker: no behaviour check ran for ${plural(breaker.steps, "candidate")}, and the report claims none.`);
     if (verifier !== undefined) lines.push(`Verifier: read the SonarQube gate on ${plural(verifier.commits, "exact commit")}.`);
     if (supervisor !== undefined) lines.push(`Supervisor: merged ${plural(supervisor.merged, "pull request")}${supervisor.held > 0 ? `, held ${supervisor.held} for a person` : ""}.`);

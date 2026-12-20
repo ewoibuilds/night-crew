@@ -1,4 +1,4 @@
-export const SCHEMA_VERSION = 12;
+export const SCHEMA_VERSION = 13;
 
 /** The tables of version 1. A new database gets them and then every migration, so it is the same as a migrated one. */
 export const SCHEMA = `
@@ -252,6 +252,16 @@ CREATE TABLE round_rankings (
   reason TEXT,
   at TEXT NOT NULL,
   PRIMARY KEY (run_id, round)
+) STRICT;
+`,
+  13: `
+CREATE TABLE base_test_runs (
+  run_id TEXT NOT NULL REFERENCES runs (run_id),
+  base_sha TEXT NOT NULL,
+  passed TEXT NOT NULL,
+  failed TEXT NOT NULL,
+  at TEXT NOT NULL,
+  PRIMARY KEY (run_id, base_sha)
 ) STRICT;
 `,
 };

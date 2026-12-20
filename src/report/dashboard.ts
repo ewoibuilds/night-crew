@@ -121,7 +121,7 @@ class Page extends NightPanels {
 
   /** Only the figures the hero does not show: merged, before to after, parked and cost per merged fix are in the hero band. */
   private tiles(): string {
-    const { workedMs, window, held, critical } = this.facts;
+    const { workedMs, window, held, critical, behaviour } = this.facts;
     const span = window === undefined ? undefined : Date.parse(window.end) - Date.parse(window.start);
     const [cost] = this.costFigures();
     return this.section(
@@ -131,6 +131,15 @@ class Page extends NightPanels {
         this.tile("Critical", String(critical), critical > 0 ? "see Decide this morning" : "none"),
         this.tile("Time on jobs", workedMs === undefined ? this.notRecorded() : hours(workedMs), span === undefined ? "" : `of an ${hours(span)} window`),
         this.tile("Cost", cost.value, cost.note),
+        ...(behaviour === undefined
+          ? []
+          : [
+              this.tile(
+                "Behaviour check",
+                `${behaviour.held} held`,
+                `${behaviour.not_covered} not covered, ${behaviour.not_run} not run, ${behaviour.broken} broken`,
+              ),
+            ]),
       ].join("")}</div>`,
     );
   }
