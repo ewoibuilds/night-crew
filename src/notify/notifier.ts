@@ -17,8 +17,11 @@ import {
   criticalContent,
   criticalGroupContent,
   GROUP_TITLES,
+  mergesReleasedContent,
   modelReachableContent,
   modelUnavailableContent,
+  serviceBackContent,
+  serviceOutageContent,
   nightStartContent,
   summaryContent,
   type JobAlertKind,
@@ -40,7 +43,18 @@ const ONCE = Number.POSITIVE_INFINITY;
 
 const STOPS_TO_SEND = new Set(["crash_loop", "circuit_open", "fatal", "preflight_failed"]);
 /** Kinds sent once for their key, however long ago the last one was. */
-const SENT_ONCE: ReadonlySet<MessageKind> = new Set<MessageKind>(["crew_stop", "night_start", "main_gate_red", "model_unavailable", "model_reachable", "job_stalled"]);
+const SENT_ONCE: ReadonlySet<MessageKind> = new Set<MessageKind>([
+  "crew_stop",
+  "night_start",
+  "main_gate_red",
+  "main_gate_unread",
+  "model_unavailable",
+  "model_reachable",
+  "job_stalled",
+  "service_outage",
+  "service_back",
+  "merges_released",
+]);
 
 const text = (value: unknown): string => (typeof value === "string" || typeof value === "number" ? String(value) : "");
 
@@ -298,6 +312,21 @@ export class Notifier {
       const content = modelReachableContent(since, text(line.data?.["until"]), Number(line.data?.["minutes"]) || 0);
       return { kind: "model_reachable", key: `model_reachable:${runId}:${since}`, content };
     }
+    // The service is one of the crew's own two names, and the times and counts are its own.
+    if (line.event === "outage.started") {
+      const service = text(line.data?.["service"]);
+      const since = text(line.data?.["since"]);
+      return { kind: "service_outage", key: `service_outage:${runId}:${service}:${since}`, content: serviceOutageContent(service, since) };
+    }
+    if (line.event === "outage.ended") {
+      const service = text(line.data?.["service"]);
+      const since = text(line.data?.["since"]);
+      const content = serviceBackContent(service, since, text(line.data?.["until"]), Number(line.data?.["minutes"]) || 0, Number(line.data?.["probes"]) || 0);
+      return { kind: "service_back", key: `service_back:${runId}:${service}:${since}`, content };
+    }
+    if (line.event === "merges.released_by_crew") {
+      return { kind: "merges_released", key: `merges_released:${runId}:${text(line.data?.["sha"])}`, content: mergesReleasedContent(line.result) };
+    }
     if (line.event === "job.stalled" && line.jobId !== undefined) {
       // The crew's own words and counts; the step is one of the crew's step names.
       const step = text(line.data?.["step"]);
@@ -309,6 +338,13 @@ export class Notifier {
       const sha = text(line.data?.["sha"]) || "an unknown commit";
       const merge = `pull request ${text(line.data?.["pr"])} merged as ${sha}`;
       const problems = text(line.data?.["problems"]).split("; ").filter((problem) => problem !== "");
+      // A gate that could not be read is never called red: the lead names the pull request and the reason.
+      if (line.data?.["reading"] === "unread") {
+        const reason = text(line.data?.["reason"]) || text(line.data?.["status"]);
+        const words = `main's gate could not be read after pull request ${text(line.data?.["pr"])} (${reason})`;
+        const lead = `Main's gate could not be read after pull request ${text(line.data?.["pr"])} (${reason}), so the crew held merges.`;
+        return { kind: "main_gate_unread", key: `main_gate_unread:${sha}`, content: criticalContent(lead, merge, [merge, words], notes) };
+      }
       const detail = [merge, `main's gate: ${text(line.data?.["status"])}`, ...problems];
       const content = criticalContent("Main's quality gate is red after a merge, so the crew turned merges off.", merge, detail, notes);
       return { kind: "main_gate_red", key: `main_gate_red:${sha}`, content };

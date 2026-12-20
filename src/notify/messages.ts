@@ -123,6 +123,33 @@ export function modelReachableContent(since: string, until: string, minutes: num
   };
 }
 
+/** Once at the start of an outage of SonarQube or GitHub. The crew's own words only. */
+export function serviceOutageContent(service: string, since: string): SlackContent {
+  return {
+    severity: "warning",
+    fact: `${service} is not answering`,
+    parts: [{ type: "lines", lines: [`${service} is not answering; the crew is waiting and will carry on by itself.`, `Since ${since}. No job starts and nothing merges until it answers.`] }],
+  };
+}
+
+/** Once when a probe gets an answer again. */
+export function serviceBackContent(service: string, since: string, until: string, minutes: number, probes: number): SlackContent {
+  return {
+    severity: "info",
+    fact: `${service} answers again`,
+    parts: [{ type: "lines", lines: [`${service} did not answer for ${minutes} min, from ${since} to ${until} (${probes} probes); the crew waited and carried on.`] }],
+  };
+}
+
+/** Once when the crew lifts the merge hold it set because main's gate could not be read. */
+export function mergesReleasedContent(reading: string): SlackContent {
+  return {
+    severity: "info",
+    fact: "merges allowed again",
+    parts: [{ type: "lines", lines: [`Main's gate was read again: ${reading}.`, "The crew had held merges only because the gate could not be read, so it deleted its own state/HOLD_MERGES."] }],
+  };
+}
+
 /** Main's gate as the crew read it at the start of a night. */
 export interface MainGateAtStartFacts {
   /** The gate's status, or why it was not read. */

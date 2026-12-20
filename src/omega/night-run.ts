@@ -13,6 +13,7 @@ import { FatalError } from "../domain/stop-reasons.js";
 import type { Job } from "../store/jobs.js";
 import { safePath } from "../util/safe-path.js";
 import { runJob } from "./job-workflow.js";
+import { releaseUnreadHold } from "./main-gate.js";
 import { modelIsOut, waitForModel } from "./model-outage.js";
 import { scoutAndPlan } from "./night-steps.js";
 import { endRound, isoTime, LIMIT_NAMES, nowMs, paceWait, roundNow, usedUpLimits, windowEnd, windowNote } from "./rounds.js";
@@ -163,6 +164,8 @@ async function workInRounds(services: CrewServices): Promise<void> {
     }
     if (serviceIsOut(services)) {
       await waitForService(services);
+      // The outage ended: a hold the crew set only because main's gate could not be read is read again.
+      if (!serviceIsOut(services) && stop.request === undefined) await releaseUnreadHold(services);
       continue;
     }
     const { round, idleUntil } = await roundNow(services);

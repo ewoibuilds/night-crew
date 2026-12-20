@@ -5,12 +5,16 @@ import type { Mask } from "../runlog/mask.js";
 import type { Clock } from "../util/clock.js";
 import { buildBlocks, type SlackContent } from "./blocks.js";
 import { AUTONOMY } from "../config/autonomy.js";
+import { MAIN_UNREAD_FIX } from "../process/hold-merges.js";
 import {
   criticalContent,
   criticalGroupContent,
   GROUP_TITLES,
+  mergesReleasedContent,
   modelReachableContent,
   modelUnavailableContent,
+  serviceBackContent,
+  serviceOutageContent,
   nightStartContent,
   probeContent,
   reportContent,
@@ -118,9 +122,16 @@ const SAMPLES: Readonly<Record<MessageKind, SlackContent>> = {
     "main's gate: ERROR",
     "SonarQube: new_coverage is 61.0 (ERROR, the limit is LT 80)",
   ], ["look at the failing conditions on main, fix them by pull request, then delete state/HOLD_MERGES"]),
+  main_gate_unread: criticalContent("Main's gate could not be read after pull request 12 (no analysis in time), so the crew held merges.", "pull request 12 merged as 1a2b3c4", [
+    "pull request 12 merged as 1a2b3c4",
+    "main's gate could not be read after pull request 12 (no analysis in time)",
+  ], [MAIN_UNREAD_FIX]),
   model_unavailable: modelUnavailableContent("2026-12-19T01:10:00.000Z", 10),
   job_stalled: criticalContent("A job stopped moving.", "python:S1481 in library/module_1.py at review", ["no change for 41 min at review"]),
   model_reachable: modelReachableContent("2026-12-19T01:10:00.000Z", "2026-12-19T01:40:00.000Z", 30),
+  service_outage: serviceOutageContent("SonarQube", "2026-12-19T01:10:00.000Z"),
+  service_back: serviceBackContent("SonarQube", "2026-12-19T01:10:00.000Z", "2026-12-19T01:16:00.000Z", 6, 2),
+  merges_released: mergesReleasedContent("OK at 1a2b3c4, complete, for main's current head"),
   night_start: nightStartContent(false, AUTONOMY, { gate: "OK", sha: "1a2b3c4", heldByCrew: false }, true),
   summary: summaryContent({ round: 3, jobs: { MERGED: 2, PARKED: 1, PLANNED: 4 }, pullRequests: 3, merges: 2, usedUp: [], criticalLines: 0, backlog: 0, heldBack: 0, mergesHeld: 0 }),
   morning_report: reportContent(SAMPLE_REPORT, "window_closed", "2026-12-18/morning-report-preview.md"),
