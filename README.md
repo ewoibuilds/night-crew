@@ -21,7 +21,7 @@ quality gate on the exact commit decides whether it may merge.
 flowchart TD
   sonar[("SonarQube Cloud<br/>open issues")]
   scout["Scout<br/>(Omega agent)"]
-  planner["Planner<br/>(Omega agent)"]
+  planner["Planner<br/>(Omega agent, model-ranked)"]
   fixer["Fixer<br/>(Tirion, headless, own worktree)"]
   verify["Verifier: guards and tests in a sandbox<br/>(Omega agent)"]
   breaker["Breaker: the base's tests against the change<br/>(Omega agent, sandbox)"]
@@ -50,8 +50,9 @@ flowchart TD
   class sonar,analyse sonarqube
 ```
 
-The Omega agents decide by fixed rules, so every decision can be checked against the log; Tirion is the only step that
-writes or reviews code.
+The Omega agents decide by fixed rules, so every decision can be checked against the log. The one exception is the
+Planner's order of a round's jobs, which a model ranks inside those rules. Tirion is the only step that writes or
+reviews code.
 
 - [Target fork and the crew's merged pull requests](https://github.com/ewoibuilds/arrow/pulls?q=is%3Apr+is%3Amerged+author%3Aewoibuilds-nightcrew)
 - [SonarQube Cloud, the crew](https://sonarcloud.io/summary/overall?id=ewoibuilds_night-crew)
@@ -86,7 +87,8 @@ writes or reviews code.
 ### How one fix travels
 
 1. The **Scout** reads the issue from SonarQube (`src/agents/scout.ts`, `src/adapters/sonarqube.ts`).
-2. The **Planner** picks it (`src/agents/planner.ts`).
+2. The **Planner** picks it: the rules decide what may be planned and a model ranks it (`src/agents/planner.ts`,
+   `src/agents/planner-rank.ts`, `src/omega/tirion-model-provider.ts`).
 3. The **Fixer**, Tirion headless, writes the fix in its own worktree (`src/agents/fixer.ts`,
    `src/adapters/tirion-builder.ts`, `src/adapters/git-worktrees.ts`).
 4. The **Verifier** runs the guards and the tests (`src/agents/verifier.ts`, `src/adapters/sandboxed-checks.ts`).
@@ -104,21 +106,35 @@ writes or reviews code.
 | Workflow stream events for checkpoints (`AgentWorkflowStreamEvent`) | `src/omega/checkpoint-handler.ts` |
 | Agent runner: `OmegaRuntime`, `agent`, `tool`, `ToolRegistry`, `ProviderRegistry` | `src/omega/runtime.ts` |
 | Model provider interface (`ModelProvider`), filled by the crew's fixed rules | `src/omega/rule-provider.ts` |
+| Model provider interface (`ModelProvider`), filled by a model through Tirion, for the Planner only | `src/omega/tirion-model-provider.ts` |
 | Durable runs: `DurableRunController`, `DurableRunWorker`, `SqliteDurableRunStore` | `src/omega/night-run.ts` |
 | Mailbox: `FileAgentMailboxStore` | `src/omega/mailbox.ts` |
 | Worker recovery: `recoverOmegaWorkerSessionsFromArtifacts`, `FileOmegaWorkerRecoverySessionStore`, `createOmegaInteractiveWorkerSessionFromMailboxSnapshot` | `src/omega/recovery.ts` |
 | Command subagent runner: `CommandSubagentRunner`, `createShellSubagentProfile`, `LocalSandbox` | `src/omega/command-runner.ts` |
 | Memory: `FileMemoryStore` (`@future-agi/omega-memory`) | `src/omega/outcomes-memory.ts` |
 
-The agents decide by fixed rules, so every decision is repeatable and can be checked against the log, and the one
-model call is Tirion: the only step that writes code is the one the event asks Tirion to do.
+The agents decide by fixed rules, so every decision is repeatable and can be checked against the log, and the only
+step that writes code is the one the event asks Tirion to do.
+
+The Planner now ranks with a model, through Tirion on the Claude plan, inside the rule floor. The rules first decide
+which jobs may be planned this round (denied paths, the autonomy table, the rule table, the risk limit, obsolete
+issues). The model only orders those jobs, at most 12, and gives each one a reason code from a fixed list:
+`high_severity`, `proven_rule`, `quick_win`, `spread_files`, `after_failure_lower` or `other`. It cannot add or drop a
+job, or change a kind, a mode or a limit: unknown keys are ignored, a job it leaves out goes after the ranked ones in
+rule order, and an unknown reason becomes `other`. It sees crew facts only (keys, rules in plain words, file paths,
+kinds, modes, risk, severity, past outcomes), never code or SonarQube message text. Its call runs read-only, without
+tools, with at most 2 model requests and 2 minutes. The ranking is saved with the round before any job of it is
+planned, so a resumed night reuses it and never asks again. When the call fails, the round keeps the rule order. Each
+round writes one `planner.rank` line: `model` with the picked keys, their reason codes and the spend, or `rules_only`
+with the reason. No model text goes into the log.
 
 On a machine without the crew's settings, `node dist/src/main.js doctor` reports the missing settings as problems. That
 is expected.
 
 ## What it does
 
-1. The **Scout** reads the open issues, and the **Planner** ranks them by safety and picks this round's jobs.
+1. The **Scout** reads the open issues, and the **Planner** picks this round's jobs by safety rules and has a model
+   rank them, with a rules-only fallback.
 2. For each job, the **Fixer** gets its own worktree and a narrow brief.
 3. The **Verifier** runs the guards and the tests. The **Breaker** runs the base's own tests against the base and
    against the change; a test that passed on the base and fails on the change fails the attempt. The candidate is then pushed
@@ -825,9 +841,9 @@ The target is the fork of the Python library that the crew works on. Set it up l
 ## AI tools used
 
 - **Tirion** (Sonar): wrote the project code ([sessions, branches and models](docs/built-with-tirion.md)), and is the
-  Fixer and the Reviewer the crew calls at night.
-- **Claude models through Tirion**: the Fixer runs Claude Opus 5.5 and the Reviewer Claude Sonnet 5.5, through
-  Tirion's Claude plan provider.
+  Fixer, the Reviewer and the Planner's ranking model the crew calls at night.
+- **Claude models through Tirion**: the Fixer runs Claude Opus 5.5, and the Reviewer and the Planner's ranking Claude
+  Sonnet 5.5, through Tirion's Claude plan provider.
 - **Claude Code** (Anthropic): code review, test-suite runs and pull request handling. It wrote none of the project
   code.
 

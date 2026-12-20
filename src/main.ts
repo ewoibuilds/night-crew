@@ -8,6 +8,7 @@ import { SandboxedChecks } from "./adapters/sandboxed-checks.js";
 import { SonarQube } from "./adapters/sonarqube.js";
 import { TirionBuilder } from "./adapters/tirion-builder.js";
 import { TirionModelProbe } from "./adapters/tirion-probe.js";
+import { TirionPlanner } from "./adapters/tirion-planner.js";
 import { TirionReviewer } from "./adapters/tirion-reviewer.js";
 import type { CrewAdapters } from "./adapters/types.js";
 import { runWatchdog } from "./agents/watchdog.js";
@@ -112,6 +113,8 @@ async function run(): Promise<number> {
     worktrees,
     clock,
     model: modelProbe,
+    // The Planner's model only orders what the rules allow; when it fails, the round is ranked by the rules alone.
+    planner: new TirionPlanner({ host, resultFolder: tirionResults, mask }),
   };
   const webhooks = slackWebhooks(process.env);
   const preflight = async ({ modelReachable }: PreflightStart): Promise<PreflightOutcome> => {

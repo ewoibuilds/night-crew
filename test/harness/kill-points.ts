@@ -57,6 +57,12 @@ export const KILL_POINTS: readonly KillPoint[] = [
   { name: "round:end:1", matches: ({ event, data }: LogLine) => event === "round.end" && data?.["round"] === 1, resumesAt: same("scout") },
   { name: "round:start:2", matches: ({ event, data }: LogLine) => event === "round.start" && data?.["round"] === 2, resumesAt: same("scout") },
   {
+    // The ranking of round 1 is saved, and no job of the round is planned yet.
+    name: "plan:ranked:1",
+    matches: ({ event, data }: LogLine) => event === "planner.rank" && data?.["round"] === 1,
+    resumesAt: { SIGKILL: "plan", SIGHUP: "lease" },
+  },
+  {
     name: "round:scouted:2",
     matches: ({ event, data }: LogLine) => event === "step.done" && data?.["step"] === "scout" && data["round"] === 2,
     resumesAt: same("plan"),

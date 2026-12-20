@@ -289,6 +289,29 @@ export interface CrewAdapters {
   readonly vortexReady?: () => Promise<boolean>;
   /** Asks whether the model can be reached. Without it, the model always counts as reachable. */
   readonly model?: ModelProbe;
+  /** The model the Planner ranks a round with. Without it, every round is ranked by the rules alone. */
+  readonly planner?: ModelAsk;
+}
+
+/** What one question to a model gave back. */
+export interface ModelAnswer {
+  /** True only when the run ended well and its final text can be read. */
+  readonly answered: boolean;
+  /** The model's final text. It is data: it never reaches a note, the log or Slack. Empty when not answered. */
+  readonly text: string;
+  /** Why it was not answered, in words the crew built alone. Safe for the log and Slack. */
+  readonly cause: string;
+  readonly tokens: number | null;
+  readonly usdMicros: number | null;
+}
+
+/** One question to a model with no tools and no files, such as the Planner's ranking. */
+export interface ModelAsk {
+  /** As `profile/model`, for the log. */
+  readonly model: string;
+  readonly promptVersion: string;
+  /** It never throws: a run that cannot start is an answer that was not answered. */
+  ask(prompt: string, signal: AbortSignal): Promise<ModelAnswer>;
 }
 
 /** What one probe of the model found. */

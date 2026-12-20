@@ -21,6 +21,7 @@ import { closingLine, type ClosingFacts } from "./night-charts.js";
 import { NOTHING_NEEDS_YOU, type CrewTally } from "./night-story.js";
 import { plural } from "./plain.js";
 import { ruleWords } from "./rule-words.js";
+import { NOTHING_TO_RANK, PICK_REASON_WORDS } from "../store/rankings.js";
 
 export { NICE } from "./kokoro.js";
 
@@ -269,12 +270,18 @@ const times = (count: number): string => (count === 1 ? "once" : `${count} times
  * Each role's handover in its own words, written to be heard: first person, short sentences, numbers as figures. The
  * figures are the ones the written sign-offs show (`NightStory.crewTally`), in the same order.
  */
-export function handoverLines({ scout, fixer, reviewer, breaker, verifier, supervisor, watchdog }: CrewTally): [Agent, string][] {
+export function handoverLines({ scout, planner, fixer, reviewer, breaker, verifier, supervisor, watchdog }: CrewTally): [Agent, string][] {
   const lines: [Agent, string][] = [];
   if (scout !== undefined) {
     const picked = scout.picked === undefined ? undefined : `${scout.picked === 0 ? "none" : scout.picked} worth doing`;
     if (scout.open === undefined) lines.push(["Scout", `Scout here. I read the open issues, but their count was not recorded.${picked === undefined ? "" : ` I picked ${picked}.`}`]);
     else lines.push(["Scout", `Scout here. I read ${plural(scout.open, "open issue")}${picked === undefined ? "" : ` and picked ${picked}`}.`]);
+  }
+  if (planner?.first !== undefined) {
+    const { ranked, first } = planner;
+    lines.push(["Planner", `Planner. I ranked ${plural(ranked, "job")} with the model and put ${ruleWords(first.rule)} first, because ${PICK_REASON_WORDS[first.reason]}.`]);
+  } else if (planner !== undefined) {
+    lines.push(["Planner", `Planner. I ranked by the rules only, because ${planner.rulesOnly?.reason ?? NOTHING_TO_RANK}.`]);
   }
   if (fixer !== undefined) lines.push(["Tirion", `Tirion. ${plural(fixer.attempts, "attempt")}, ${fixer.passed === 0 ? "none" : fixer.passed} passed every check.`]);
   if (reviewer !== undefined) {

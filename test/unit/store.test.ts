@@ -5,7 +5,7 @@ import { test } from "node:test";
 import { createAttemptId } from "../../src/domain/attempt-id.js";
 import { openDatabase, SchemaVersionError } from "../../src/store/database.js";
 import { StaleGenerationError } from "../../src/store/jobs.js";
-import { SCHEMA, SCHEMA_VERSION } from "../../src/store/schema.js";
+import { MIGRATIONS, SCHEMA, SCHEMA_VERSION } from "../../src/store/schema.js";
 import { CrewStore } from "../../src/store/store.js";
 import { tempFolder } from "../support/files.js";
 import { AT, FACTS, JOB_KEY, storeWithJob } from "../support/store.js";
@@ -162,6 +162,32 @@ test("migration 11 gives a job the changed lines of its diff, empty for a job sa
   store.transaction(() => store.jobs.apply({ jobKey: JOB_KEY, generation: job.generation, actor: "verifier", reason: "", at: AT, details: { diffLines: 31 } }));
   assert.equal(store.jobs.require(JOB_KEY).diffLines, 31);
   assert.throws(() => store.db.prepare("UPDATE jobs SET diff_lines = -1 WHERE job_key = ?").run(JOB_KEY), /CHECK/);
+});
+
+const tablesOf = (store: CrewStore): unknown[] =>
+  store.db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('round_rankings', 'base_test_runs') ORDER BY name").all().map((row) => row["name"]);
+
+test("a database of schema version 11 reaches version 13 in one start, with the rankings and the base's test runs", (t) => {
+  assert.equal(SCHEMA_VERSION, 13);
+  const file = join(tempFolder(t, "schema"), "crew.sqlite");
+  const old = new DatabaseSync(file);
+  old.exec(SCHEMA);
+  for (let version = 2; version <= 11; version += 1) old.exec(MIGRATIONS[version] ?? "");
+  old.prepare("INSERT INTO meta (name, value) VALUES ('schema_version', '11')").run();
+  new CrewStore(old).jobs.insert(JOB_KEY, FACTS, "scout", AT);
+  old.close();
+  const store = CrewStore.open(file);
+  t.after(() => store.close());
+  assert.equal(store.db.prepare("SELECT value FROM meta WHERE name = 'schema_version'").get()?.["value"], "13");
+  assert.deepEqual(tablesOf(store), ["base_test_runs", "round_rankings"]);
+  assert.equal(store.jobs.require(JOB_KEY).state, "DISCOVERED");
+});
+
+test("a new state folder starts on schema version 13, with the rankings and the base's test runs", (t) => {
+  const store = CrewStore.open(join(tempFolder(t, "schema"), "crew.sqlite"));
+  t.after(() => store.close());
+  assert.equal(store.db.prepare("SELECT value FROM meta WHERE name = 'schema_version'").get()?.["value"], "13");
+  assert.deepEqual(tablesOf(store), ["base_test_runs", "round_rankings"]);
 });
 
 test("rounds count up within a night, and the jobs of a round are counted by state", (t) => {

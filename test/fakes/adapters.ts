@@ -7,6 +7,7 @@ import type { Clock } from "../../src/util/clock.js";
 import { hiddenCommand } from "../support/hidden-command.js";
 import { SkipClock } from "../support/skip-clock.js";
 import { FakeCodeHost } from "./code-host.js";
+import { fakePlanner, type FakePlannerMode } from "./planner.js";
 import { answer, gateKey, type FakeWorld, type Script } from "./world.js";
 import { FakeWorktrees } from "./worktrees.js";
 
@@ -17,6 +18,8 @@ export interface FakeOptions {
   readonly realCommand?: { readonly role: CommandRole; readonly mode: string };
   /** Sleeps skip ahead unless a test needs time to pass for real. */
   readonly clock?: Clock;
+  /** The Planner ranks with a fake model that answers this way. Without it, every round is ranked by rules only. */
+  readonly planner?: FakePlannerMode;
 }
 
 export const REVIEWER_MODEL = "fake-reviewer";
@@ -47,6 +50,7 @@ export function fakeAdapters(world: FakeWorld, options: FakeOptions = {}): CrewA
 
   const clock = options.clock ?? new SkipClock(join(world.folder, "skipped-ms"));
   return {
+    ...(options.planner === undefined ? {} : { planner: fakePlanner(world, options.planner) }),
     clock,
     codeHost: new FakeCodeHost(world, clock),
     worktrees: new FakeWorktrees(world),

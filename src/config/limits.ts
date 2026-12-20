@@ -63,6 +63,9 @@ export const FIXER_TIRION_LIMITS: TirionLimits = { maxModelRequests: 60, timeout
 
 export const REVIEWER_TIRION_LIMITS: TirionLimits = { maxModelRequests: 10, timeoutSeconds: 5 * 60 };
 
+/** The Planner's ranking of one round: a short answer with no tools, so two model requests and two minutes are plenty. */
+export const PLANNER_TIRION_LIMITS: TirionLimits = { maxModelRequests: 2, timeoutSeconds: 2 * 60 };
+
 /** The probe of the model: one model request at most, in a throwaway folder. */
 export const MODEL_PROBE_TIRION_LIMITS: TirionLimits = { maxModelRequests: 1, timeoutSeconds: 2 * 60 };
 
