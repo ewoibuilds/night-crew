@@ -23,6 +23,7 @@ import { FatalError } from "../domain/stop-reasons.js";
 import { MAX_ATTEMPTS } from "../store/attempts.js";
 import type { Job } from "../store/jobs.js";
 import { sha256 } from "../util/hash.js";
+import { saveHandoff } from "./agent-handoff.js";
 import { OrphanAliveError } from "./attempt-commands.js";
 import { CheckpointHandler } from "./checkpoint-handler.js";
 import { JobRun } from "./job-run.js";
@@ -139,7 +140,14 @@ export async function runJob(services: CrewServices, job: Job): Promise<void> {
     onEvent: handler.onEvent,
   });
   const saved = store.checkpoints.latest(job.key);
-  if (saved === undefined) store.transaction(() => store.deliveries.ensure(job.key, "lease", "planner", timeOf(services)));
+  if (saved === undefined) {
+    store.transaction(() =>
+      store.deliveries.ensure(job.key, "lease", "planner", timeOf(services), (delivery) =>
+        saveHandoff(services.journal, delivery, "planned", { key: job.key, attemptId: null }),
+      ),
+    );
+    services.journal.publish();
+  }
   const first = store.deliveries.current(job.key);
   if (first !== undefined) await mailbox.send(first);
 

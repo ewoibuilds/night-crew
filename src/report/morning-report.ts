@@ -31,8 +31,12 @@ import { list, oneLine, plain, type ValueText } from "./plain.js";
 import { TokensAndValue, type SpendFacts } from "./tokens-and-value.js";
 import { ChartFacts, flagsToCheck, type NightCharts } from "./night-charts.js";
 import { dashboardFolderOf, writeCrewDashboard } from "./crew-dashboard.js";
+import { NOTES_HEADING, operatorNoteOption } from "./operator-notes.js";
 
 export { CONTINUED_RUN, NEW_RUN } from "./night-story.js";
+
+/** Night health's first line when the team left a note: the log shows no break, but the night is not called untroubled. */
+const NOTED_NIGHT = "The log shows no restart or repair; the team left a note about this night, under Notes from the team.";
 
 export interface ReportTarget {
   readonly runsFolder: string;
@@ -47,6 +51,8 @@ export interface ReportTarget {
 
 export interface ReportOptions {
   readonly links?: LinkSettings;
+  /** The run's operator note, already filtered (`readOperatorNote`). Only when the file exists. */
+  readonly operatorNote?: string;
   /** The run, when the log has no line of it. */
   readonly runId?: string;
 }
@@ -141,8 +147,10 @@ class Report {
 
   build(): string {
     const [first] = this.events;
+    const note = this.options.operatorNote;
     const sections: [string, string[]][] = [
       ["Needs you", this.needsYou()],
+      ...(note === undefined ? [] : [[NOTES_HEADING, [this.v(note)]] as [string, string[]]]),
       ["What went wrong", this.wentWrong()],
       ["Done", this.done()],
       ["What went well", this.wentWell()],
@@ -171,8 +179,13 @@ class Report {
     const items = this.story.needsYou(this.v);
     return list(
       items.map(({ text, links }) => `${text}${markdownLinks(links, this.links)}`),
-      NOTHING_NEEDS_YOU,
+      this.calm(),
     );
+  }
+
+  /** The Needs-you line when no item needs a person: what needs a look, else the calm words. */
+  private calm(): string {
+    return this.story.needsALook(this.v) ?? NOTHING_NEEDS_YOU;
   }
 
   private wentWrong(): string[] {
@@ -206,6 +219,8 @@ class Report {
       return count === undefined ? "not read" : String(count);
     };
     const needs = this.story.needsYou(this.v);
+    const look = this.story.needsALook(this.v);
+    const note = this.options.operatorNote;
     const wrong = this.story.wentWrong(this.v);
     const well = this.story.wentWell();
     const also = this.story.alsoHappened(this.v);
@@ -224,7 +239,10 @@ class Report {
       critical,
       headline: this.headline(),
       tone: this.story.tone(),
-      needsYou: { empty: needs.length === 0, items: needs.length === 0 ? [{ text: NOTHING_NEEDS_YOU }] : needs },
+      needsYou: { empty: needs.length === 0, items: needs.length === 0 ? [{ text: this.calm() }] : needs },
+      ...(look === undefined ? {} : { look }),
+      operatorNote: note !== undefined,
+      ...(note === undefined ? {} : { notes: note }),
       wentWrong: { empty: wrong.length === 0, items: textItems(wrong.length === 0 ? [NOTHING_WENT_WRONG] : wrong) },
       wentWell: { empty: well.length === 0, items: textItems(well.length === 0 ? [NOTHING_WENT_WELL] : well) },
       alsoHappened: also,
@@ -256,7 +274,8 @@ class Report {
         { label: "Cost", value: tokens.cost() },
       ],
       sections: [
-        { id: "needs", title: "Needs you", lines: (needs.length === 0 ? [{ text: NOTHING_NEEDS_YOU }] : needs).map(bullet) },
+        { id: "needs", title: "Needs you", lines: (needs.length === 0 ? [{ text: this.calm() }] : needs).map(bullet) },
+        ...(note === undefined ? [] : [{ id: "notes" as const, title: NOTES_HEADING, lines: [this.v(note)] }]),
         { id: "wrong", title: "What went wrong", lines: wrong.length === 0 ? [NOTHING_WENT_WRONG, ...(close === undefined ? [] : [close])] : wrong.map((text) => `• ${text}`) },
         {
           id: "done",
@@ -306,7 +325,8 @@ class Report {
     const usedUp = this.story.usedUp(v);
     const switched = this.story.mergesHeld();
     return [
-      ...list([...this.restarts(), ...repairs, ...cleared], "No interruptions."),
+      // A person's note means the night may not have gone as the log shows, so it is never called uninterrupted.
+      ...list([...this.restarts(), ...repairs, ...cleared], this.options.operatorNote === undefined ? "No interruptions." : NOTED_NIGHT),
       "",
       `Rounds: ${rounds}.`,
       // Not a win when nothing ran, so it is health, not what went well.
@@ -402,7 +422,7 @@ export const buildReport = (events: readonly LogLine[], timeZone?: string, optio
   new Report(events, timeZone, plain, options).build();
 
 /** The report's sections for Slack, in the report's order. The ids let Slack decide what may be cut. */
-export type ReportSectionId = "needs" | "wrong" | "done" | "well" | "health" | "tokens" | "sonar" | "follow";
+export type ReportSectionId = "needs" | "notes" | "wrong" | "done" | "well" | "health" | "tokens" | "sonar" | "follow";
 
 export interface ReportSection {
   readonly id: ReportSectionId;
@@ -435,6 +455,12 @@ export interface NightMoments {
 /** The figures and lines of a report, read from the log only. Part of no Markdown text. Values are on one line, unescaped. */
 export interface ReportFacts {
   readonly runId: string;
+  /** One short sentence on what needs a look when no item needs a person; with it the calm words are never written. */
+  readonly look?: string;
+  /** True when `runs/<date>/operator-notes.md` exists for this run: a person wrote about the night. Left out by a report made by hand. */
+  readonly operatorNote?: boolean;
+  /** The note's filtered text, shown under Notes from the team. */
+  readonly notes?: string;
   readonly stop?: { readonly reason: string; readonly time: string };
   /** Jobs merged. Words say "fixed" only when SonarQube's before and after reads agree (`sonarAgrees`). */
   readonly fixed: number;
@@ -506,7 +532,7 @@ function lastLogHash(runsFolder: string): string | undefined {
 export function writeMorningReport({ runsFolder, runId, mask, timeZone, links, warn }: ReportTarget): string {
   const events = readEvents(runsFolder, runId);
   const { markdown, comic } = reportFiles(events, runId);
-  const options: ReportOptions = { runId, ...(links === undefined ? {} : { links }) };
+  const options: ReportOptions = { runId, ...(links === undefined ? {} : { links }), ...operatorNoteOption(runsFolder, events) };
   writeFileAtomic(safePath(runsFolder, markdown), mask(buildReport(events, timeZone, options)));
   const facts = reportFacts(events, timeZone, options);
   writeFileAtomic(safePath(runsFolder, comic), mask(buildComic(facts, { ...(timeZone === undefined ? {} : { timeZone }), mask })));
@@ -528,7 +554,7 @@ export function writeMorningReport({ runsFolder, runId, mask, timeZone, links, w
 export function writeNightPage(
   { runsFolder, runId, mask, timeZone, links }: ReportTarget,
   events: readonly LogLine[] = readEvents(runsFolder, runId),
-  facts: ReportFacts = reportFacts(events, timeZone, { runId, ...(links === undefined ? {} : { links }) }),
+  facts: ReportFacts = reportFacts(events, timeZone, { runId, ...(links === undefined ? {} : { links }), ...operatorNoteOption(runsFolder, events) }),
 ): void {
   const { markdown, html, wav, transcript } = reportFiles(events, runId);
   const hash = lastLogHash(runsFolder);

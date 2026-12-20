@@ -45,6 +45,39 @@ export const LABEL = 16;
 
 export const money = (micros: number): string => `$${(micros / 1_000_000).toFixed(2)}`;
 export const hours = (ms: number): string => `${(ms / HOUR).toFixed(1)} h`;
+/** The width one label character takes, in viewBox units: a little over the average for the page's sans-serif face. */
+export const CHAR = LABEL * 0.6;
+/** The space kept between two labels on one line. */
+export const LABEL_GAP = 8;
+
+/** A label placed on one line: its centre, after it was moved inside the drawing. */
+export interface PlacedLabel<T> {
+  readonly item: T;
+  readonly text: string;
+  readonly at: number;
+}
+
+/**
+ * Labels on one line, left to right, so none overlaps: each is moved inside `[left, right]`, and one that would come
+ * closer than LABEL_GAP to the last kept one is left out (its mark's title still names it). The SVG scales as a whole,
+ * so labels apart in viewBox units stay apart at every page width.
+ */
+export function placeLabels<T>(items: readonly { readonly item: T; readonly text: string; readonly x: number }[], left: number, right: number): PlacedLabel<T>[] {
+  const placed: PlacedLabel<T>[] = [];
+  let lastEnd = Number.NEGATIVE_INFINITY;
+  for (const { item, text, x } of [...items].sort((a, b) => a.x - b.x)) {
+    const width = text.length * CHAR;
+    const start = Math.min(Math.max(x - width / 2, left), right - width);
+    if (start < left || start < lastEnd + LABEL_GAP) continue;
+    lastEnd = start + width;
+    placed.push({ item, text, at: start + width / 2 });
+  }
+  return placed;
+}
+
+/** "8.0 h window, 1.2 h working": the window and the time on jobs apart, each from the run's own times. */
+export const windowAndWorking = (windowMs: number | undefined, workedMs: number | undefined): string =>
+  `${windowMs === undefined ? "window not recorded" : `${hours(windowMs)} window`}, ${workedMs === undefined ? "working not recorded" : `${hours(workedMs)} working`}`;
 /** A coordinate with at most one decimal. */
 export const n = (value: number): string => String(Math.round(value * 10) / 10);
 
@@ -128,8 +161,14 @@ export class PageParts {
   protected axis(start: number, end: number, x: (ms: number) => number, top: number, bottom: number): string {
     const every = end - start > 12 * HOUR ? 2 * HOUR : HOUR;
     const ticks: string[] = [];
+    const hours: { item: number; text: string; x: number }[] = [];
     for (let at = Math.ceil(start / every) * every; at <= end; at += every) {
-      ticks.push(`<line x1="${n(x(at))}" y1="${top}" x2="${n(x(at))}" y2="${bottom}" stroke="var(--grid)"/><text class="axis" x="${n(x(at))}" y="${bottom + 22}" font-size="${LABEL}" text-anchor="middle">${this.clock(at)}</text>`);
+      ticks.push(`<line x1="${n(x(at))}" y1="${top}" x2="${n(x(at))}" y2="${bottom}" stroke="var(--grid)"/>`);
+      hours.push({ item: at, text: this.clock(at), x: x(at) });
+    }
+    // Every grid line stays; an hour label too close to the one before it is left out, and the end ones stay inside.
+    for (const { text, at } of placeLabels(hours, 0, W)) {
+      ticks.push(`<text class="axis" x="${n(at)}" y="${bottom + 22}" font-size="${LABEL}" text-anchor="middle">${text}</text>`);
     }
     return `${ticks.join("")}<line x1="${n(x(start))}" y1="${bottom}" x2="${n(x(end))}" y2="${bottom}" stroke="var(--line)"/>`;
   }

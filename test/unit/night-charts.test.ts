@@ -29,6 +29,40 @@ test("lanes: one per role that wrote that night, in pipeline order, with each jo
   assert.equal(supervisor?.spans.filter(({ job }) => job === "A").at(-1)?.result, "merged");
 });
 
+test("with agent.handoff lines, the role handed the job holds it until the next handoff", () => {
+  const where = S1481("arrow/a.py");
+  const handoff = (night: NightLog, minutes: number, from: string, to: string, reason: string): NightLog =>
+    night.add(minutes, from, "agent.handoff", reason, { from, to, reason, attempt_id: null }, "J");
+  const night = new NightLog("run-handoffs", "2026-12-15T21:00:00.000Z").add(0, "supervisor", "crew.start", "new run");
+  night.state(1, "scout", "J", where, "DISCOVERED").state(2, "planner", "J", where, "PLANNED");
+  handoff(night, 3, "planner", "supervisor", "planned");
+  night.state(4, "supervisor", "J", where, "LEASED", { from: "PLANNED" });
+  handoff(night, 5, "supervisor", "fixer", "attempt_started");
+  night.step(10, "fixer", "J", "fix", "passed");
+  handoff(night, 10, "fixer", "verifier", "candidate_ready");
+  night.add(15, "supervisor", "intent.written", "push", {}, "J");
+  night.step(20, "verifier", "J", "verify", "passed");
+  handoff(night, 20, "verifier", "supervisor", "checks_passed");
+  night.state(25, "supervisor", "J", where, "MERGED", { pr: 1 });
+  const { lanes, handoffs } = charts(night.lines);
+  const start = Date.parse(night.start);
+  const minutes = (ms: number): number => (ms - start) / 60_000;
+  assert.deepEqual(handoffs.map(({ from, to }) => `${from}>${to}`), ["scout>planner", "planner>supervisor", "supervisor>fixer", "fixer>verifier", "verifier>supervisor"]);
+  const spansOf = (role: string) => (lanes.find((lane) => lane.role === role)?.spans ?? []).map(({ from, to, result }) => [minutes(from), minutes(to), result]);
+  assert.deepEqual(spansOf("fixer"), [[5, 10, "fix passed"]]);
+  assert.deepEqual(spansOf("verifier"), [[10, 20, "verify passed"]], "a supervisor line while the Verifier holds the job does not take it");
+  assert.deepEqual(spansOf("supervisor").at(-1), [20, 25, "merged"]);
+  assert.deepEqual(
+    charts(night.lines).handoffPairs.map(({ from, to, count }) => `${from}>${to} ${count}`),
+    ["planner>supervisor 1", "fixer>verifier 1", "verifier>supervisor 1", "supervisor>fixer 1"],
+    "only recorded handoffs count, by pair",
+  );
+  const pairs = sectionOf(page(night.lines), "Handoffs by pair");
+  assert.match(pairs, /<td>fixer to verifier<\/td><td class="num">1<\/td>/u);
+  assert.match(pairs, /4 handoffs through the Omega mailbox tonight\./u);
+  assert.match(sectionOf(page(cleanNight()), "Handoffs by pair"), /No handoff was recorded\./u, "an older log has no recorded handoff");
+});
+
 test("lanes go on after a restart line, and no span crosses it", () => {
   const lines = restartNight();
   const restart = Date.parse(lines.find(({ event, result }) => event === "crew.start" && result === "continued run")?.time ?? "");

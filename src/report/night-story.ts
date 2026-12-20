@@ -2,6 +2,7 @@ import { BEHAVIOUR_VERDICTS, type BehaviourVerdict } from "../adapters/types.js"
 import { behaviourWords } from "../domain/behaviour.js";
 import { criticalJob, type CriticalJob } from "../domain/critical-jobs.js";
 import { commitUrl, issueUrl, prNumberOf, pullRequestUrl, rulePageUrl, shortShaOf, type LinkSettings } from "../domain/links.js";
+import { redThenGreenLine } from "../domain/red-attempt.js";
 import { isCriticalPark, PARK_REASONS, type ParkReason } from "../domain/states.js";
 import { MAIN_RED_FIX } from "../process/hold-merges.js";
 import type { LogLine } from "../runlog/chain.js";
@@ -37,6 +38,9 @@ export const LIMIT_NAMES: Readonly<Record<string, string>> = {
 };
 
 export const NOTHING_NEEDS_YOU = "Nothing needs you. Go get coffee.";
+
+/** The steps that check a candidate: a failed one is worth a look even when a later attempt fixed it. */
+const CHECK_STEPS: ReadonlySet<string> = new Set(["fingerprint", "verify", "break", "analyse", "review", "gate", "retest", "merge_check"]);
 export const NOTHING_WENT_WRONG = "Nothing went wrong that the log shows.";
 export const NOTHING_WENT_WELL = "Nothing the log shows went well enough to list.";
 export const NO_FOLLOW_UPS = "None.";
@@ -187,6 +191,8 @@ export interface ReportChange {
   readonly candidate?: { readonly number: number; readonly of: string };
   /** Why the candidate before the merged one failed, when it did. */
   readonly candidateFailed?: string;
+  /** The commit of that candidate, when the `decide` line recorded it. */
+  readonly candidateFailedSha?: string;
   /** The branch was updated to the latest main and retested before the merge. */
   readonly updated: boolean;
   /** The behaviour verdict in words. */
@@ -599,6 +605,7 @@ export class NightStory {
       const number = began?.["candidate"];
       const before = typeof number === "number" && job !== null ? this.stepData(job, "decide").findLast((step) => step["candidate"] === number - 1) : undefined;
       const failed = before?.["candidate_failed"];
+      const failedSha = before?.["candidate_sha"];
       return {
         jobId: job,
         prText: oneLine(data?.["pr"]),
@@ -616,6 +623,7 @@ export class NightStory {
         mergedAt: time,
         ...(typeof number === "number" ? { candidate: { number, of: oneLine(began?.["candidates"]) } } : {}),
         ...(failed === undefined || failed === null ? {} : { candidateFailed: oneLine(failed) }),
+        ...(typeof failedSha === "string" ? { candidateFailedSha: failedSha } : {}),
         updated: mergeStep?.["updated"] === true,
         behaviour: behaviourWords(job === null ? undefined : behaviours.get(job)),
       };
@@ -642,7 +650,18 @@ export class NightStory {
         : [`candidate ${change.candidate.number - 1} failed because ${v(change.candidateFailed)}`]),
       ...(change.updated ? ["updated to the latest main and retested"] : []),
     ];
-    return `${where}; behaviour check: ${change.behaviour}${facts.map((fact) => `; ${fact}`).join("")}`;
+    const red = NightStory.redThenGreen(change, v);
+    return `${where}; behaviour check: ${change.behaviour}${facts.map((fact) => `; ${fact}`).join("")}${red === undefined ? "" : `. ${red}`}`;
+  }
+
+  /**
+   * "Attempt 1 (commit abc1234) failed the SonarQube gate; attempt 2 fixed it." for a merge whose earlier attempt failed
+   * a check, from the crew's own `decide` line. The log is masked when written, so nothing is masked again here.
+   */
+  static redThenGreen(change: ReportChange, v: ValueText): string | undefined {
+    if (change.candidate === undefined || change.candidateFailed === undefined) return undefined;
+    const earlier = { number: change.candidate.number - 1, status: "failed", detail: change.candidateFailed, ...(change.candidateFailedSha === undefined ? {} : { sha: change.candidateFailedSha }) };
+    return redThenGreenLine(earlier, change.candidate.number, (text) => text, v);
   }
 
   /** The last behaviour verdict of each job, counted by verdict. An unknown verdict counts as not run. */
@@ -1027,6 +1046,45 @@ export class NightStory {
     return lines;
   }
 
+  /** The attempts the model could not answer: each `fix` or `review` step that returned its job for that reason. */
+  outageAttempts(): number {
+    return this.named("step.done").filter(({ result }) => /^(fix|review): returned\b/u.test(result)).length;
+  }
+
+  /** "The model was unavailable for 3 attempts; the crew waited and carried on", from the counts, or undefined. */
+  outageWords(): string | undefined {
+    const attempts = this.outageAttempts();
+    const outages = this.outages();
+    if (attempts === 0 || outages.length === 0) return undefined;
+    const after = outages.every(({ ended }) => ended) ? "the crew waited and carried on" : "the crew waited, and the model was still unavailable at the end";
+    return `The model was unavailable for ${plural(attempts, "attempt")}; ${after}`;
+  }
+
+  /** Check steps that failed tonight, a red attempt that a later one fixed included. */
+  failedChecks(): number {
+    return this.named("step.done").filter(({ data, result }) => CHECK_STEPS.has(String(data?.["step"])) && /: failed\b/u.test(result)).length;
+  }
+
+  /**
+   * One short sentence on what needs a look when no item needs a person urgently, or undefined when nothing does: a stop
+   * before the window closed, a model outage, a pull request held for a person, or a failed check. The calm words are
+   * never written beside any of these.
+   */
+  needsALook(v: ValueText): string | undefined {
+    const stop = this.stop();
+    if (stop !== undefined && stop.result !== "window_closed") return `Worth a look: the night stopped with ${v(stop.result)}.`;
+    if (stop === undefined && this.window() !== undefined) return "Worth a look: the log ends with no recorded stop.";
+    if (this.outages().length > 0) {
+      const attempts = this.outageAttempts();
+      return attempts === 0 ? "Worth a look: the model was unavailable for part of the night." : `Worth a look: the model was unavailable for ${plural(attempts, "attempt")}.`;
+    }
+    const { held } = this.counts();
+    if (held > 0) return `Worth a look: ${plural(held, "pull request")} ${held === 1 ? "is" : "are"} held for a person.`;
+    const failed = this.failedChecks();
+    if (failed > 0) return `Worth a look: ${plural(failed, "check")} failed tonight.`;
+    return undefined;
+  }
+
   /** When nothing went wrong: the one event nearest to going wrong. A Reviewer refusal first, then the longest gate wait. */
   closestCall(v: ValueText): string | undefined {
     const refusal = this.stepLines("review").find(({ result }) => result.startsWith("review: failed"));
@@ -1134,11 +1192,15 @@ export class NightStory {
     const { fixed, prs, parked } = this.counts();
     const urgent = this.needsYou(v).length;
     const check = toCheck.length === 1 ? `one thing to check: ${(toCheck[0] ?? "").toLowerCase()}` : `${toCheck.length} things to check`;
-    const calm = toCheck.length === 0 ? "nothing needs you urgently" : check;
+    const quiet = this.needsALook(v) === undefined ? "nothing needs you urgently" : "nothing is urgent, but something needs a look";
+    const calm = toCheck.length === 0 ? quiet : check;
     const needs = urgent === 0 ? calm : `${plural(urgent, "thing")} ${urgent === 1 ? "needs" : "need"} you`;
     const work = workWords(fixed, prs, this.openCount("before"), this.openCount("after"));
     const parkedWords = parked === 0 ? "no job was parked" : `${plural(parked, "job")} ${parked === 1 ? "was" : "were"} parked`;
     const tone = this.tone();
+    const outage = this.outageWords();
+    // An outage that cost attempts leads in plain words, unless another critical item does.
+    if (outage !== undefined && this.criticalItems(v).length === 0) return `${outage}; the crew ${work}, ${parkedWords}, and ${needs}.`;
     if (tone === "critical") {
       // A critical job or a critical line leads; an outage or a held main has its own item, so it leads only alone.
       const items = this.criticalItems(v);

@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { localTime } from "../../src/report/local-time.js";
-import { buildReport, CONTINUED_RUN } from "../../src/report/morning-report.js";
+import { buildReport, CONTINUED_RUN, reportFacts } from "../../src/report/morning-report.js";
+import { closingLine } from "../../src/report/night-charts.js";
+import { spokenClosing } from "../../src/report/voice.js";
 import type { LogLine } from "../../src/runlog/chain.js";
 
 const line = (time: string, event: string, result: string, data: LogLine["data"] = {}, critical = false): LogLine => ({
@@ -133,8 +135,78 @@ test("a Done line says which candidate merged, why the one before failed, and wh
   const done = report.slice(report.indexOf("## 3."), report.indexOf("## 4.")).split("\n").filter((text) => text.startsWith("- "));
   assert.equal(done.length, 3, done.join("\n"));
   assert.match(done[0] ?? "", /merged in pull request 1 at .+; behaviour check: [^;]+; candidate 1 of 2; updated to the latest main and retested$/u);
-  assert.match(done[1] ?? "", /merged in pull request 2 at .+; behaviour check: [^;]+; candidate 2 of 2; candidate 1 failed because the pytest-3\.14 check failed$/u);
+  assert.match(done[1] ?? "", /merged in pull request 2 at .+; behaviour check: [^;]+; candidate 2 of 2; candidate 1 failed because the pytest-3\.14 check failed\. Attempt 1 \(commit not recorded\) failed the pytest-3\.14 check; attempt 2 fixed it\.$/u);
   assert.match(done[2] ?? "", /merged in pull request 3 at .+; behaviour check: [^;]+$/u, "a log without the facts gives the line as before");
+});
+
+test("the PR list names the attempt that failed the SonarQube gate, by its short sha, and the attempt that fixed it", () => {
+  const sha = "abc1234".padEnd(40, "0");
+  const report = buildReport(
+    [
+      line("00:00", "crew.start", "new run", LIMITS),
+      jobLine("B", "00:03", "step.done", "begin_attempt: passed", { step: "begin_attempt", candidate: 1, candidates: 2 }),
+      jobLine("B", "00:04", "step.done", "decide: passed", { step: "decide", candidate: 1, candidate_failed: "the gate is ERROR", candidate_sha: sha }),
+      jobLine("B", "00:04", "step.done", "begin_attempt: passed", { step: "begin_attempt", candidate: 2, candidates: 2 }),
+      jobLine("B", "00:05", "step.done", "merge: passed", { step: "merge", tested_sha: "d", merged_sha: "d", updated: false, updates: 0 }),
+      jobLine("B", "00:05", "job.state", "MERGED", { ...WHERE, state: "MERGED", pr: 2 }),
+      jobLine("C", "00:06", "step.done", "begin_attempt: passed", { step: "begin_attempt", candidate: 1, candidates: 2 }),
+      jobLine("C", "00:07", "step.done", "decide: passed", { step: "decide", candidate: 1, candidate_failed: "the Fixer ended with exit code 1", candidate_sha: null }),
+      jobLine("C", "00:07", "step.done", "begin_attempt: passed", { step: "begin_attempt", candidate: 2, candidates: 2 }),
+      jobLine("C", "00:08", "job.state", "MERGED", { ...WHERE, state: "MERGED", pr: 3 }),
+      line("00:40", "crew.stop", "window_closed"),
+    ],
+    "UTC",
+  );
+  const done = report.slice(report.indexOf("## 3."), report.indexOf("## 4.")).split("\n").filter((text) => text.startsWith("- "));
+  assert.match(done[0] ?? "", /pull request 2 .+\. Attempt 1 \(commit abc1234\) failed the SonarQube gate; attempt 2 fixed it\.$/u);
+  assert.ok(!(done[1] ?? "").includes("Attempt 1"), "a Fixer run that made no candidate failed no check");
+});
+
+test("honesty: a failing headline gets a look line, never the calm words, and an outage gets a plain headline", () => {
+  const NOTHING = /Nothing needs you|Go get/u;
+  const failing = buildReport(
+    [
+      line("00:00", "crew.start", "new run", LIMITS),
+      jobLine("A", "00:01", "step.done", "verify: failed", { step: "verify" }),
+      line("00:40", "crew.stop", "window_closed"),
+    ],
+    "UTC",
+  );
+  assert.doesNotMatch(failing, NOTHING);
+  assert.match(failing, /## 1\. Needs you\n\nWorth a look: 1 check failed tonight\.\n/u);
+  const facts = reportFacts(
+    [
+      line("00:00", "crew.start", "new run", LIMITS),
+      line("00:10", "model.unavailable", "the model is not reachable", { since: "2026-12-15T21:10:00.000Z" }),
+      jobLine("A", "00:10", "step.done", "fix: returned", { step: "fix" }),
+      jobLine("B", "00:12", "step.done", "fix: returned", { step: "fix" }),
+      jobLine("C", "00:14", "step.done", "review: returned", { step: "review" }),
+      line("00:20", "model.reachable", "the model is reachable again", { since: "2026-12-15T21:10:00.000Z", until: "2026-12-15T21:20:00.000Z" }),
+      line("00:40", "crew.stop", "window_closed"),
+    ],
+    "UTC",
+  );
+  assert.match(facts.headline, /^The model was unavailable for 3 attempts; the crew waited and carried on; /u);
+  assert.equal(facts.look, "Worth a look: the model was unavailable for 3 attempts.");
+  assert.doesNotMatch(facts.headline, NOTHING);
+  assert.ok(!facts.needsYou.items.some((item) => NOTHING.test(item.text)));
+  assert.equal(closingLine(facts), "Worth a look: the model was unavailable for 3 attempts.", "the Supervisor's line says what needs a look");
+  assert.doesNotMatch(spokenClosing(facts), NOTHING);
+});
+
+test("tokens a run did not record read not recorded, never 0", () => {
+  const report = buildReport(
+    [
+      line("00:00", "crew.start", "new run", LIMITS),
+      jobLine("A", "00:05", "step.done", "fix: passed", { step: "fix", tokens: 0, runs: 1, runs_without_tokens: 1 }),
+      jobLine("A", "00:06", "job.state", "MERGED", { ...WHERE, state: "MERGED", pr: 1 }),
+      line("00:40", "crew.stop", "window_closed"),
+    ],
+    "UTC",
+  );
+  assert.match(report, /- Fixer: tokens not recorded in 1 run\n/u);
+  assert.match(report, /- Tokens per merged fix: not recorded\n/u);
+  assert.doesNotMatch(report, /- Fixer: 0 tokens/u);
 });
 
 test("a night with merged and parked jobs gives the token numbers and is worth it", () => {

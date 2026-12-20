@@ -5,7 +5,8 @@ import { localDate, localTime } from "./local-time.js";
 import type { ReportFacts } from "./morning-report.js";
 import { NOT_RECORDED, type TimelinePoint } from "./night-story.js";
 import { NightPanels } from "./night-panels.js";
-import { hours, LABEL, money, TONE_CHIP, W, type DashboardOptions } from "./page-parts.js";
+import { NOTES_HEADING } from "./operator-notes.js";
+import { hours, LABEL, money, n, placeLabels, TONE_CHIP, W, windowAndWorking, type DashboardOptions } from "./page-parts.js";
 
 export { DASHBOARD_CSP, escapeHtml } from "./html.js";
 export { PageParts, type DashboardOptions } from "./page-parts.js";
@@ -13,8 +14,6 @@ export { PageParts, type DashboardOptions } from "./page-parts.js";
 export const VERIFY = "node dist/src/main.js verify-log";
 const LEFT = 16;
 const RIGHT = W - 16;
-/** About how wide one character of a label is, in SVG units. */
-const CHAR = LABEL * 0.56;
 
 /** The night page's groups, in reading order: what needs me, what happened, how it compares, the detail. */
 export const NIGHT_SECTIONS: readonly NavItem[] = [
@@ -129,7 +128,7 @@ class Page extends NightPanels {
       `<div class="tiles">${[
         this.tile("Held for a person", String(held), held > 0 ? "waits for a decision" : ""),
         this.tile("Critical", String(critical), critical > 0 ? "see Decide this morning" : "none"),
-        this.tile("Time on jobs", workedMs === undefined ? this.notRecorded() : hours(workedMs), span === undefined ? "" : `of an ${hours(span)} window`),
+        this.tile("Time on jobs", workedMs === undefined ? this.notRecorded() : `${hours(workedMs)} working`, windowAndWorking(span, workedMs)),
         this.tile("Cost", cost.value, cost.note),
         ...(behaviour === undefined
           ? []
@@ -162,18 +161,11 @@ class Page extends NightPanels {
     );
   }
 
-  /** PR labels above their merges; a label closer to the last shown one than their widths is left out, its title stays. */
+  /** PR labels above their merges, placed so none overlaps another or leaves the drawing; a left-out one keeps its title. */
   private prLabels(timeline: readonly TimelinePoint[], x: (ms: number) => number): string {
-    let lastEnd = Number.NEGATIVE_INFINITY;
-    return timeline
-      .filter(({ kind }) => kind === "merge")
-      .flatMap(({ ms, label }) => {
-        const at = x(ms);
-        const half = (label.length * CHAR) / 2;
-        if (at - half < lastEnd + 8) return [];
-        lastEnd = at + half;
-        return [`<text x="${at}" y="62" font-size="${LABEL}" text-anchor="middle" aria-hidden="true">${this.v(label)}</text>`];
-      })
+    const merges = timeline.filter(({ kind }) => kind === "merge").map((point) => ({ item: point, text: this.v(point.label), x: x(point.ms) }));
+    return placeLabels(merges, 0, W)
+      .map(({ text, at }) => `<text x="${n(at)}" y="62" font-size="${LABEL}" text-anchor="middle" aria-hidden="true">${text}</text>`)
       .join("");
   }
 
@@ -198,6 +190,12 @@ class Page extends NightPanels {
       case "stop":
         return `<g>${title}<line x1="${at}" y1="40" x2="${at}" y2="176" stroke="var(--muted)" stroke-dasharray="4 4"/><text x="${at}" y="28" font-size="${LABEL}" text-anchor="${kind === "start" ? "start" : "end"}">${kind}</text></g>`;
     }
+  }
+
+  /** A person's note on the night, already filtered: one paragraph, escaped like every other value. */
+  private teamNotes(): string[] {
+    const { notes } = this.facts;
+    return notes === undefined ? [] : [this.section(NOTES_HEADING, `<div class="card"><p>${this.v(notes)}</p></div>`)];
   }
 
   private wrong(): string {
@@ -259,10 +257,10 @@ class Page extends NightPanels {
     const hash = this.options.lastHash === undefined ? NOT_RECORDED : this.v(this.options.lastHash);
     const parts: Readonly<Record<string, readonly string[]>> = {
       // One attention panel: every Needs-you line is folded into Decide this morning, once.
-      summary: [this.decide("Decide this morning", this.facts.needsYou), this.tiles()],
+      summary: [this.decide("Decide this morning", this.facts.needsYou), ...this.teamNotes(), this.tiles()],
       story: [this.story(), this.voice()],
       timeline: [this.timeline(), ...(alsoHappened.length === 0 ? [] : [this.section("Also happened", this.plainList(alsoHappened))])],
-      agents: [this.lanes(), this.section("Sign-offs", this.signOffs()), this.section("Night health", this.plainList(this.sectionLines("health")))],
+      agents: [this.lanes(), this.handoffPairs(), this.section("Sign-offs", this.signOffs()), this.section("Night health", this.plainList(this.sectionLines("health")))],
       jobs: [this.ended(), this.parkedWhy(), this.wrong(), this.section("What went well", this.list(wentWell))],
       rules: [this.scorecard()],
       controls: [this.switches()],

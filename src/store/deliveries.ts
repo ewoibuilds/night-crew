@@ -30,8 +30,8 @@ function toDelivery(row: Record<string, SQLOutputValue>): Delivery {
 export class DeliveryStore {
   constructor(private readonly db: Database) {}
 
-  /** Returns the step's open message, and creates it when there is none. */
-  ensure(thread: string, step: CrewStep, sender: CrewRole, at: string): Delivery {
+  /** Returns the step's open message, and creates it when there is none. `onCreated` hears only a new one. */
+  ensure(thread: string, step: CrewStep, sender: CrewRole, at: string, onCreated?: (delivery: Delivery) => void): Delivery {
     const open = this.current(thread);
     if (open?.step === step) return open;
     this.finish(thread, at);
@@ -43,6 +43,7 @@ export class DeliveryStore {
       .run(`ncd-${randomUUID()}`, thread, thread, step, sender, STEP_ROLES[step], at);
     const created = this.current(thread);
     if (created === undefined) throw new Error("The message was not saved.");
+    onCreated?.(created);
     return created;
   }
 

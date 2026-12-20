@@ -8,6 +8,7 @@ import { isPickReason, PICK_REASON_WORDS, type PickReason } from "../store/ranki
 import { limitText } from "../util/limit-text.js";
 import { BROKEN_REASON, testsOfBrokenReason } from "./behaviour.js";
 import { ISSUE, issueUrl, PROJECT, RULE, rulePageUrl, SHA } from "./links.js";
+import { redThenGreenLine } from "./red-attempt.js";
 
 /** The decision card is the pull request body. GitHub shows it whole; it stays well under its limit. */
 export const MAX_CARD_CHARS = 3_000;
@@ -63,6 +64,8 @@ export interface CardFacts {
     readonly status: string;
     readonly detail: string;
     readonly findingSources: readonly string[];
+    /** Its candidate commit, from the crew's own step lines, when they hold it. */
+    readonly sha?: string;
   };
   /**
    * How the Planner ordered the round that planned the job: by its model, with the reason code the job was picked for,
@@ -298,8 +301,10 @@ function whoLines(facts: CardFacts, mask: Mask): string[] {
     gate === undefined || gate.sha !== facts.headSha
       ? "SonarQube: the gate reading of this commit was not found"
       : `SonarQube: quality gate ${gate.status === "OK" ? "passed" : "not passed"} on commit ${shortSha(gate.sha)}`;
-  const earlier = attempt !== undefined && attempt.number > 1 ? earlierLine(facts.earlier, mask) : undefined;
-  return [fixer, reviewer, sonar, ...(earlier === undefined ? [] : [earlier])].map((line) => `- ${line}`);
+  const later = attempt !== undefined && attempt.number > 1;
+  const earlier = later ? earlierLine(facts.earlier, mask) : undefined;
+  const red = later && facts.earlier !== undefined ? redThenGreenLine(facts.earlier, attempt.number, mask) : undefined;
+  return [fixer, reviewer, sonar, ...(earlier === undefined ? [] : [earlier]), ...(red === undefined ? [] : [red])].map((line) => `- ${line}`);
 }
 
 /** A short summary in plain words, before the table. Only the crew's own words and checked values go into it. */

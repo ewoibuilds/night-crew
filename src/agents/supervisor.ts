@@ -94,7 +94,7 @@ export async function decide(run: JobRun): Promise<StepResult> {
   const { attempt, job, services } = run;
   if (!run.attemptIsOver) return passed("every check passed");
   const used = services.store.attempts.ofJob(job.key).filter(({ status }) => usesAnAttempt(status)).length;
-  const data = { candidate: attempt.number, candidate_failed: attempt.detail };
+  const data = { candidate: attempt.number, candidate_failed: attempt.detail, attempt_id: attempt.id, candidate_sha: job.candidateSha };
   if (used >= MAX_ATTEMPTS) return parked("attempts_exhausted", `all ${used} attempts failed, the last one because ${attempt.detail}`, { data });
   const failed = `candidate ${attempt.number} failed because ${attempt.detail}`;
   // A second candidate is one more Fixer run, so it starts only while the night's Fixer runs allow one.

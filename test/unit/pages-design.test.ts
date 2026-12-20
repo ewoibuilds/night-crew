@@ -7,6 +7,7 @@ import { CREW_NAME } from "../../src/report/crew-name.js";
 import { buildDashboard, NIGHT_SECTIONS } from "../../src/report/dashboard.js";
 import { DASHBOARD_CSP, escapeHtml, PAGE_CSS, type NavItem } from "../../src/report/html.js";
 import { buildReport, reportFacts, wavSeconds, type ReportFacts } from "../../src/report/morning-report.js";
+import { CHAR, LABEL, W } from "../../src/report/page-parts.js";
 import { voiceScript } from "../../src/report/voice.js";
 import type { LogLine } from "../../src/runlog/chain.js";
 import { createMask } from "../../src/runlog/mask.js";
@@ -138,6 +139,28 @@ const partOf = (html: string, title: string): string => {
   return html.slice(start, html.indexOf("</section>", start));
 };
 
+/** Every SVG label of a part as a box on its line: start and end from its anchor and the page's label width estimate. */
+const labelBoxes = (part: string): { y: string; from: number; to: number; text: string }[] =>
+  [...part.matchAll(/<text\b([^>]*)>([^<]*)<\/text>/gu)].map(([, attributes = "", raw = ""]) => {
+    const attribute = (name: string): string => new RegExp(`\\b${name}="([^"]*)"`, "u").exec(attributes)?.[1] ?? "";
+    const text = raw.replace(/&(?:#x?[0-9a-f]+|[a-z]+);/giu, "_");
+    const width = text.length * CHAR;
+    const x = Number(attribute("x"));
+    const anchor = attribute("text-anchor") || "start";
+    const from = anchor === "middle" ? x - width / 2 : anchor === "end" ? x - width : x;
+    return { y: attribute("y"), from, to: from + width, text };
+  });
+
+/** A night with merges one minute apart at both ends of a 50-hour log: the hour and pull request labels crowd. */
+function crowdedNight(): LogLine[] {
+  const night = new NightLog("run-crowded", "2026-12-15T21:00:00.000Z");
+  night.add(0, "supervisor", "crew.start", "new run");
+  for (let index = 0; index < 12; index += 1) night.job(index - 26, `A${index}`, S1481(`arrow/a${index}.py`), { kind: "merged", pr: 100 + index });
+  for (let index = 0; index < 6; index += 1) night.job(3000 - 26 - index, `Z${index}`, S1481(`arrow/z${index}.py`), { kind: "merged", pr: 9000 + index });
+  night.add(3000, "supervisor", "crew.stop", "window_closed");
+  return night.lines;
+}
+
 const labelsOf = (html: string, pattern: RegExp): string[] => [...html.matchAll(pattern)].map(([, label]) => label ?? "");
 
 test("the product's name is one constant: both heroes, both page titles, the Markdown heading, Slack and the briefing", () => {
@@ -216,4 +239,40 @@ test("the night page folds Needs you into Decide this morning: every Needs-you l
   const panel = partOf(pageOf(folded), "Decide this morning");
   assert.match(panel, /<div class="card flag serious"><div><span class="chip serious">[^]*?<\/span><\/div><div class="title">A line only Needs you holds, with a &lt;tag&gt;<\/div><\/div>/u);
   assert.match(panel, /Pull request 31 waits for you/u, "the flags stay");
+});
+
+test("timeline labels never overlap and stay readable at 1280 and 390 px wide, however crowded the night", () => {
+  // The timeline SVGs scale as a whole, at least 720 px wide (narrower screens scroll), at most the 1120 px main column.
+  const minWidth = Number(/\.wide\{min-width:(\d+)px\}/u.exec(PAGE_CSS)?.[1]);
+  const mainWidth = Number(/main\{max-width:(\d+)px/u.exec(PAGE_CSS)?.[1]);
+  assert.ok(minWidth > 0 && mainWidth > 0);
+  for (const viewport of [1280, 390]) {
+    const drawn = Math.max(minWidth, Math.min(viewport, mainWidth) - 2 * 24);
+    const px = (LABEL * drawn) / W;
+    assert.ok(px >= 11 && px <= 24, `labels are ${px.toFixed(1)} px at ${viewport} px wide`);
+  }
+  for (const lines of [...NIGHTS, crowdedNight()]) {
+    const html = nightPage(lines);
+    for (const title of ["The night", "Agent lanes"]) {
+      const part = partOf(html, title);
+      const svg = part.slice(part.indexOf('<svg class="wide"'), part.indexOf("</svg>") + 6);
+      assert.ok(svg.length > 6, `${title} has its drawing`);
+      const boxes = labelBoxes(svg);
+      for (const box of boxes) assert.ok(box.from >= 0 && box.to <= W, `${title}: "${box.text}" stays inside the drawing (${box.from.toFixed(0)} to ${box.to.toFixed(0)})`);
+      const byLine = new Map<string, typeof boxes>();
+      for (const box of boxes) byLine.set(box.y, [...(byLine.get(box.y) ?? []), box]);
+      for (const [y, line] of byLine) {
+        const sorted = [...line].sort((a, b) => a.from - b.from);
+        for (let index = 1; index < sorted.length; index += 1) {
+          const [before, after] = [sorted[index - 1], sorted[index]];
+          assert.ok(before !== undefined && after !== undefined && after.from >= before.to, `${title}: "${before?.text}" and "${after?.text}" overlap at y ${y}`);
+        }
+      }
+    }
+  }
+  const crowded = partOf(nightPage(crowdedNight()), "The night");
+  const shown = labelBoxes(crowded).map(({ text }) => text);
+  assert.ok(shown.includes("PR 100"), "the first pull request keeps its label");
+  assert.ok(!shown.includes("PR 101"), "a label too close to the one before it is left out");
+  assert.match(crowded, /<title>[^<]*merged: PR 101<\/title>/u, "a label left out keeps its mark's title");
 });

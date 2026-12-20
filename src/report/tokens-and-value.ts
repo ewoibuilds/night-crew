@@ -51,6 +51,13 @@ const totalOf = (spent: readonly Spent[]): Totals => ({
 /** " of the runs with a token count (2 of 3 runs)" when some runs reported no count, else nothing. */
 const countedWords = ({ runs, missing }: Totals): string => (missing > 0 ? ` of the runs with a token count (${Math.max(0, runs - missing)} of ${runs} runs)` : "");
 
+const NOT_RECORDED = "not recorded";
+
+/** Runs ran, and none of them recorded a token count: the figure is unknown, not 0. */
+const unrecorded = ({ runs, missing }: Totals): boolean => runs > 0 && missing >= runs;
+
+const tokenWords = (total: Totals): string => (unrecorded(total) ? `tokens ${NOT_RECORDED}` : `${total.tokens} tokens`);
+
 /** A line written before the estimate was logged has none for any of its runs. */
 function runsWithUsdOf(data: NonNullable<LogLine["data"]>, runs: number): number {
   if (typeof data["usd_micros"] !== "number") return 0;
@@ -117,7 +124,7 @@ export class TokensAndValue {
       `- Tokens per job outcome: ${this.perOutcome()}`,
       `- Tokens per merged fix: ${this.perMergedFix(total)}`,
       `- SonarQube issues removed per 100,000 tokens: ${this.removedPerTokens(total)}`,
-      `- Tokens on jobs that did not merge: ${total.tokens === 0 ? "none were counted" : `${percent(this.wastedTokens() / total.tokens)}${countedWords(total)}${this.heldNote()}`}`,
+      `- Tokens on jobs that did not merge: ${unrecorded(total) ? NOT_RECORDED : total.tokens === 0 ? "none were counted" : `${percent(this.wastedTokens() / total.tokens)}${countedWords(total)}${this.heldNote()}`}`,
       `- Costliest park reasons: ${this.costliestParks().join("; ") || "none"}`,
       ...this.withoutCount(total),
     ];
@@ -129,10 +136,10 @@ export class TokensAndValue {
     return { tokens, runs, runsWithoutTokens: missing, usdMicros, runsWithUsd, merged: this.merged() };
   }
 
-  /** The night's estimate at API prices, or `not reported` when no run reported one. */
+  /** The night's estimate at API prices, or `not recorded` when no run recorded one, never a 0 for a missing figure. */
   cost(): string {
     const { usdMicros, runs, runsWithUsd } = totalOf(this.spent);
-    if (runsWithUsd === 0) return "not reported";
+    if (runsWithUsd === 0) return NOT_RECORDED;
     const part = runsWithUsd < runs ? ` for ${runsWithUsd} of ${runs} runs` : "";
     return `$${(usdMicros / 1_000_000).toFixed(2)} at API prices${part}`;
   }
@@ -155,8 +162,8 @@ export class TokensAndValue {
    * The estimate is labelled "at API prices": a subscription can cover the runs, so it is not money spent. When only
    * some runs reported one, the line says how many, so a partial sum never reads as the whole.
    */
-  private roleLine(name: string, { tokens, runs, usdMicros, runsWithUsd }: Totals): string {
-    const count = `- ${name}: ${tokens} tokens in ${plural(runs, "run")}`;
+  private roleLine(name: string, { tokens, runs, missing, usdMicros, runsWithUsd }: Totals): string {
+    const count = `- ${name}: ${tokenWords({ tokens, runs, missing, usdMicros, runsWithUsd })} in ${plural(runs, "run")}`;
     if (runsWithUsd === 0) return count;
     const part = runsWithUsd < runs ? ` for ${runsWithUsd} of ${runs} runs` : "";
     return `${count}, estimated $${(usdMicros / 1_000_000).toFixed(2)} at API prices${part}`;
@@ -195,13 +202,15 @@ export class TokensAndValue {
   private perOutcome(): string {
     return OUTCOMES.map((outcome) => {
       const jobs = new Set(this.jobSpent().filter(({ job }) => this.outcomeOf(job) === outcome).map(({ job }) => job));
-      const tokens = totalOf(this.jobSpent().filter(({ job }) => jobs.has(job))).tokens;
-      return `${outcome} ${tokens} (${plural(jobs.size, "job")})`;
+      const spent = totalOf(this.jobSpent().filter(({ job }) => jobs.has(job)));
+      return `${outcome} ${unrecorded(spent) ? NOT_RECORDED : spent.tokens} (${plural(jobs.size, "job")})`;
     }).join(", ");
   }
 
-  private perMergedFix({ tokens }: Totals): string {
+  private perMergedFix(total: Totals): string {
+    const { tokens } = total;
     const merged = this.merged();
+    if (merged > 0 && unrecorded(total)) return NOT_RECORDED;
     return merged === 0 ? "no fix merged" : `${Math.round(tokens / merged)} (${tokens} tokens over ${plural(merged, "merged fix", "merged fixes")})`;
   }
 

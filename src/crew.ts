@@ -27,6 +27,7 @@ import { linuxProcessLayer, type ProcessLayer } from "./process/stop-processes.j
 import { CONTINUED_RUN, NEW_RUN, reportFacts, writeMorningReport } from "./report/morning-report.js";
 import { makeVoiceNote, type VoiceDeps } from "./report/voice.js";
 import { dashboardFolderOf, writeCrewDashboard, type CrewTarget } from "./report/crew-dashboard.js";
+import { operatorNoteOption } from "./report/operator-notes.js";
 import { resumeCrew, type LastStop } from "./resume/resume.js";
 import { Journal } from "./runlog/journal.js";
 import { readEvents } from "./runlog/log-files.js";
@@ -289,7 +290,8 @@ function lastResortFor(services: CrewServices, isCurrent: () => boolean): LastRe
 /** The report's message, built from the log's facts and never from the Markdown file. */
 function reportMessage(runsFolder: string, runId: string, reason: StopReason, file: string, links: LinkSettings, voiceNote?: string): SlackContent | undefined {
   try {
-    return reportContent(reportFacts(readEvents(runsFolder, runId), undefined, { links, runId }), reason, file, voiceNote);
+    const events = readEvents(runsFolder, runId);
+    return reportContent(reportFacts(events, undefined, { links, runId, ...operatorNoteOption(runsFolder, events) }), reason, file, voiceNote);
   } catch {
     return undefined;
   }

@@ -1,3 +1,4 @@
+import { AGENT_HANDOFF } from "../domain/agent-handoffs.js";
 import { prNumberOf, pullRequestUrl, type LinkSettings } from "../domain/links.js";
 import type { ParkReason } from "../domain/states.js";
 import { MAIN_RED_FIX } from "../process/hold-merges.js";
@@ -128,9 +129,18 @@ export interface Flag {
   readonly need?: string;
 }
 
+/** How often one role handed a job to another, from the night's `agent.handoff` lines. */
+export interface HandoffPair {
+  readonly from: LaneRole;
+  readonly to: LaneRole;
+  readonly count: number;
+}
+
 export interface NightCharts {
   readonly lanes: readonly Lane[];
   readonly handoffs: readonly Handoff[];
+  /** Only recorded handoffs count, in pipeline order of the giving role, then of the taking one. */
+  readonly handoffPairs: readonly HandoffPair[];
   readonly outcomes: Outcomes;
   readonly ruleScores: readonly RuleScore[];
   readonly suggestions: readonly RuleSuggestion[];
@@ -199,6 +209,8 @@ export const flagsToCheck = (flags: readonly Flag[]): Flag[] => flags.filter(({ 
 export interface ClosingFacts {
   readonly charts: { readonly flags: readonly Flag[] };
   readonly needsYou: { readonly empty: boolean; readonly items: readonly { readonly text: string }[] };
+  /** What needs a look when nothing needs a person urgently (`NightStory.needsALook`). */
+  readonly look?: string;
 }
 
 /**
@@ -206,12 +218,12 @@ export interface ClosingFacts {
  * count and the first, which is a critical one when there is one. Without flags (a report made by hand), the Needs-you
  * count says it.
  */
-export function closingLine({ charts, needsYou }: ClosingFacts): string {
+export function closingLine({ charts, needsYou, look }: ClosingFacts): string {
   const check = flagsToCheck(charts.flags);
   const [first] = check;
   if (first === undefined) {
     const urgent = needsYou.empty ? 0 : needsYou.items.length;
-    return urgent === 0 ? NOTHING_NEEDS_YOU : `${plural(urgent, "thing")} ${urgent === 1 ? "needs" : "need"} you.`;
+    return urgent === 0 ? (look ?? NOTHING_NEEDS_YOU) : `${plural(urgent, "thing")} ${urgent === 1 ? "needs" : "need"} you.`;
   }
   return check.length === 1 ? `One thing to check: ${first.title.toLowerCase()}.` : `${check.length} things to check, first: ${first.title}.`;
 }
@@ -257,13 +269,15 @@ export class ChartFacts {
   }
 
   /**
-   * A role's span on a job lasts from its first line on that job to its last one before another role writes about the
-   * job or the process starts again. A restart ends every open span; the lanes go on after it.
+   * Who held each job when. From an `agent.handoff` line on, the role it names holds the job until the next handoff,
+   * and the lines other roles write meanwhile only lengthen the span. Before a job's first handoff, and in logs written
+   * before handoffs were recorded, a role's span lasts from its first line on the job to its last one before another
+   * role writes about the job. A restart ends every open span; the lanes go on after it.
    */
   lanes(): { readonly lanes: Lane[]; readonly handoffs: Handoff[] } {
     const spans = new Map<LaneRole, LaneSpan[]>();
     const handoffs: Handoff[] = [];
-    const open = new Map<string, { role: LaneRole; from: number; to: number; last: LogLine }>();
+    const open = new Map<string, { role: LaneRole; from: number; to: number; last: LogLine; held: boolean }>();
     const close = (job: string): { role: LaneRole; to: number } | undefined => {
       const span = open.get(job);
       if (span === undefined) return undefined;
@@ -279,20 +293,45 @@ export class ChartFacts {
         for (const job of [...open.keys()]) close(job);
       }
       if (isLane(line.agent)) seen.add(line.agent);
-      if (line.job_id === null || !isLane(line.agent)) continue;
+      if (line.job_id === null) continue;
       const job = oneLine(line.job_id);
       const current = open.get(job);
-      if (current !== undefined && current.role === line.agent) {
-        open.set(job, { ...current, to: ms, last: line });
+      if (line.event === AGENT_HANDOFF) {
+        const from = line.data?.["from"];
+        const to = line.data?.["to"];
+        if (typeof from !== "string" || typeof to !== "string" || !isLane(from) || !isLane(to)) continue;
+        seen.add(from).add(to);
+        if (current !== undefined) open.set(job, { ...current, to: ms });
+        const ended = close(job);
+        handoffs.push({ job, from, to, fromMs: ended?.to ?? ms, toMs: ms });
+        open.set(job, { role: to, from: ms, to: ms, last: line, held: true });
+        continue;
+      }
+      if (!isLane(line.agent)) continue;
+      if (current !== undefined && (current.role === line.agent || current.held)) {
+        open.set(job, { ...current, to: ms, last: current.role === line.agent ? line : current.last });
         continue;
       }
       const ended = close(job);
       if (ended !== undefined && current !== undefined) handoffs.push({ job, from: ended.role, to: line.agent, fromMs: ended.to, toMs: ms });
-      open.set(job, { role: line.agent, from: ms, to: ms, last: line });
+      open.set(job, { role: line.agent, from: ms, to: ms, last: line, held: false });
     }
     for (const job of [...open.keys()]) close(job);
     const lanes = LANE_ORDER.filter((role) => seen.has(role)).map((role) => ({ role, spans: spans.get(role) ?? [] }));
     return { lanes, handoffs };
+  }
+
+  handoffPairs(): HandoffPair[] {
+    const counts = new Map<string, HandoffPair>();
+    for (const { event, data } of this.events) {
+      const from = data?.["from"];
+      const to = data?.["to"];
+      if (event !== AGENT_HANDOFF || typeof from !== "string" || typeof to !== "string" || !isLane(from) || !isLane(to)) continue;
+      const key = `${from}>${to}`;
+      counts.set(key, { from, to, count: (counts.get(key)?.count ?? 0) + 1 });
+    }
+    const rank = (role: LaneRole): number => LANE_ORDER.indexOf(role);
+    return [...counts.values()].sort((a, b) => rank(a.from) - rank(b.from) || rank(a.to) - rank(b.to));
   }
 
   outcomes(): Outcomes {
@@ -474,6 +513,8 @@ export class ChartFacts {
         suggestion: `${v(found.advice)}; ${RULE_TABLE_NOTE}`,
       });
     }
+    const look = this.story.needsALook(v);
+    if (needs.length === 0 && flags.length === 0 && look !== undefined) flags.push({ level: "warning", title: "Worth a look", why: look.replace(/^Worth a look: /u, ""), suggestion: "read the night's sections before the next night" });
     if (needs.length === 0 && flags.length === 0) flags.push({ level: "good", title: NOTHING_NEEDS_YOU, why: "no critical line, no held pull request, no park for a person and no open outage", suggestion: "nothing to do" });
     return flags.map((flag, index) => ({ flag, index })).sort((a, b) => LEVEL_RANK[a.flag.level] - LEVEL_RANK[b.flag.level] || a.index - b.index).map(({ flag }) => flag);
   }
@@ -491,13 +532,14 @@ export class ChartFacts {
     const byRule = new Map<string, string>();
     for (const { rule, advice } of suggestions) byRule.set(rule, byRule.has(rule) ? `${byRule.get(rule) ?? ""}; ${advice}` : advice);
     const switches = switchFacts(this.events, this.story.stop(), ruleFiles, byRule);
-    return { lanes, handoffs, outcomes: this.outcomes(), ruleScores, suggestions, flags: this.flags(v, suggestions), switches };
+    return { lanes, handoffs, handoffPairs: this.handoffPairs(), outcomes: this.outcomes(), ruleScores, suggestions, flags: this.flags(v, suggestions), switches };
   }
 }
 
 export const EMPTY_CHARTS: NightCharts = {
   lanes: [],
   handoffs: [],
+  handoffPairs: [],
   outcomes: { merged: 0, held: 0, parked: 0, skipped: 0, superseded: 0, open: 0, parkedBy: [] },
   ruleScores: [],
   suggestions: [],

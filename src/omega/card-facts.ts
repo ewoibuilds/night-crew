@@ -59,6 +59,16 @@ export function earlierAttempt({ services, job }: Pick<JobRun, "services" | "job
     .findLast(({ number, status }) => number < attempt.number && (status === "failed" || status === "killed"));
 }
 
+/** The candidate commit of an attempt, from its `fix` step line, or undefined when the log does not hold it. */
+export function candidateShaOf({ services, job }: Pick<JobRun, "services" | "job">, attempt: Attempt): string | undefined {
+  try {
+    const sha = attemptSteps(services.folders.runs, job.key, attempt.id).get("fix")?.["sha"];
+    return typeof sha === "string" ? sha : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** What the store keeps: the job, its attempt, its review and the switch. Each part that fails is left out. */
 function storeFacts(run: JobRun): Omit<CardFacts, "guards" | "checks" | "gate"> {
   const { services, job } = run;
@@ -83,6 +93,7 @@ function storeFacts(run: JobRun): Omit<CardFacts, "guards" | "checks" | "gate"> 
   const verdict = headSha === "" ? undefined : services.store.reviews.find({ sha: headSha, model, promptVersion });
   const reasons = attempt === undefined ? 0 : services.store.findings.ofAttempt(attempt.id).filter(({ source }) => source === "reviewer").length;
   const before = attempt === undefined ? undefined : earlierAttempt(run, attempt);
+  const earlierSha = before === undefined ? undefined : candidateShaOf(run, before);
   const earlier =
     before === undefined
       ? undefined
@@ -91,6 +102,7 @@ function storeFacts(run: JobRun): Omit<CardFacts, "guards" | "checks" | "gate"> 
           status: before.status,
           detail: before.detail,
           findingSources: services.store.findings.ofAttempt(before.id).map(({ source }) => source),
+          ...(earlierSha === undefined ? {} : { sha: earlierSha }),
         };
   const ranking = job.plannedRun === null || job.plannedRound === null ? undefined : services.store.rankings.find(job.plannedRun, job.plannedRound);
   const reason = ranking?.picks.find(({ key }) => key === job.key)?.reason;

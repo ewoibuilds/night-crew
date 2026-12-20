@@ -218,6 +218,15 @@ run has its own two files, `runs/<date>/morning-report-<run id>.md` and `runs/<d
 the date being the UTC date the run started, so two runs on one date no longer overwrite each other.
 `node dist/src/main.js report --run <run id>` writes both again from the log.
 
+**Notes from the team.** After a night, a person can write `runs/<date>/operator-notes.md` beside that night's report
+(the same UTC date folder), for example to say the host was restarted by hand or a service was down for a drill. The
+next report written for a run in that folder (at the stop, or with `report --run <run id>`) shows the note under "Notes
+from the team", right after Needs you, on the Markdown report, the night page and in Slack. The note is outside text and
+is filtered like other outside text: links are removed, then everything but letters, digits, spaces and basic
+punctuation, all on one line, at most 600 characters. A note that exists but has nothing left after the filter is still
+shown as a note. With a note, Night health never says "No interruptions", and the report's facts record `operatorNote:
+true`. The note applies to every run whose report sits in that date folder.
+
 Each night also gets a story strip and a short spoken morning briefing. The strip, `runs/<date>/comic-<run id>.svg`, has 4 to 6
 panels in time order (the start, the first merge, the worst moment if there was one, a long pacing wait, the end with
 the totals), chosen by fixed rules from the report's facts. Every time, number and name comes from the log and every

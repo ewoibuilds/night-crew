@@ -140,6 +140,21 @@ export class NightPanels extends PageParts {
     );
   }
 
+  /** How many times each role handed a job to the next, from the recorded handoffs only. */
+  handoffPairs(): string {
+    const { handoffPairs } = this.facts.charts;
+    const title = "Handoffs by pair";
+    if (handoffPairs.length === 0) return this.section(title, `<p class="muted">No handoff was recorded.</p>`);
+    const rows = handoffPairs.map(({ from, to, count }) => [`${from} to ${to}`, String(count)]);
+    const total = handoffPairs.reduce((sum, { count }) => sum + count, 0);
+    const body = rows.map(([pair, count]) => `<tr><td>${this.v(pair)}</td><td class="num">${count}</td></tr>`).join("");
+    return this.section(
+      title,
+      tableCard(`<table><thead><tr><th scope="col">From and to</th><th scope="col" class="num">Handoffs</th></tr></thead><tbody>${body}</tbody></table>`, 0) +
+        `<p class="caption">${total} ${total === 1 ? "handoff" : "handoffs"} through the Omega mailbox tonight.</p>`,
+    );
+  }
+
   private span({ job, rule, result, from, to }: LaneSpan, x1: number, x2: number, mid: number): string {
     const hover = `<title>${this.v(job)}: ${this.v(ruleWords(rule))}, ${this.v(result)}, ${this.v(this.clock(from))} to ${this.v(this.clock(to))}</title>`;
     return `<rect x="${n(x1)}" y="${n(mid - 8)}" width="${n(Math.max(4, x2 - x1))}" height="16" rx="4" fill="${spanFill(result)}">${hover}</rect>`;
