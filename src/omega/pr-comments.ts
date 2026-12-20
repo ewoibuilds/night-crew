@@ -3,7 +3,7 @@ import { gateComment, reviewComment, type EarlierCandidate, type HandoffKind } f
 import { linkSettingsOf } from "../domain/links.js";
 import { MAX_ATTEMPTS, type Attempt } from "../store/attempts.js";
 import { limitText } from "../util/limit-text.js";
-import { attemptSteps, earlierAttempt } from "./card-facts.js";
+import { attemptSteps, candidateShaOf, earlierAttempt } from "./card-facts.js";
 import type { JobRun } from "./job-run.js";
 
 const MARKER = /<!-- nightcrew:handoff [^>]*-->/u;
@@ -62,8 +62,7 @@ function earlierOf(run: JobRun, attempt: Attempt): EarlierCandidate | undefined 
   const { services, job } = run;
   const before = earlierAttempt(run, attempt);
   if (before === undefined) return undefined;
-  const sha = attemptSteps(services.folders.runs, job.key, before.id).get("fix")?.["sha"];
-  const known = typeof sha === "string" ? sha : undefined;
+  const known = candidateShaOf(run, before);
   const pushed = known !== undefined && services.store.intents.find(job.key, "push", known)?.result === known;
   return {
     number: before.number,

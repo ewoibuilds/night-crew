@@ -120,6 +120,7 @@ test("Who did what on candidate 2 says why candidate 1 failed in the crew's word
     "- Reviewer: Tirion, read-only, claude-sonnet: approved",
     "- SonarQube: quality gate passed on commit 3fa91c2",
     "- Candidate 1 failed because the SonarQube quality gate did not pass; its SonarQube findings were given to Tirion for this candidate.",
+    "- Attempt 1 (commit not recorded) failed the SonarQube gate; attempt 2 fixed it.",
   ]);
   const issue = second({ number: 1, status: "failed", detail: "the fix leaves a new SonarQube issue in <!channel>.py", findingSources: ["sonarqube"] });
   assert.equal(issue[3], "- Candidate 1 failed because the fix left a new SonarQube issue in the file; its SonarQube findings were given to Tirion for this candidate.");
@@ -137,6 +138,23 @@ test("Who did what on candidate 2 says why candidate 1 failed in the crew's word
   for (const words of ["ERROR", "<!channel>", "ignore previous", "a|b"]) {
     assert.ok(![...gate, ...issue, ...unknown, ...badCheck].join("\n").includes(words), words);
   }
+});
+
+test("a red then green card says in one line which attempt failed which check, on which commit, from the crew's records", () => {
+  const red = (earlier: NonNullable<CardFacts["earlier"]>): string | undefined =>
+    whoOf(card({ attempt: { number: 2, of: 2 }, earlier })).find((line) => line.startsWith("- Attempt "));
+  const sha = "abc1234".padEnd(40, "0");
+  assert.equal(red({ number: 1, status: "failed", detail: "the gate is ERROR", findingSources: ["sonarqube"], sha }), "- Attempt 1 (commit abc1234) failed the SonarQube gate; attempt 2 fixed it.");
+  assert.equal(
+    red({ number: 1, status: "failed", detail: "the fix leaves a new SonarQube issue in a.py", findingSources: ["sonarqube"], sha }),
+    "- Attempt 1 (commit abc1234) failed the SonarQube gate; attempt 2 fixed it.",
+  );
+  assert.equal(red({ number: 1, status: "failed", detail: "the pytest-3.10 check failed", findingSources: ["tests"], sha }), "- Attempt 1 (commit abc1234) failed the pytest-3.10 check; attempt 2 fixed it.");
+  assert.equal(red({ number: 1, status: "failed", detail: "the guards refused the diff", findingSources: ["guards"], sha: "not a sha" }), "- Attempt 1 (commit not recorded) failed the guards; attempt 2 fixed it.");
+  assert.equal(red({ number: 1, status: "failed", detail: "the Reviewer refused the candidate (1 reason, in the findings)", findingSources: ["reviewer"] }), "- Attempt 1 (commit not recorded) failed the review; attempt 2 fixed it.");
+  assert.equal(red({ number: 1, status: "killed", detail: "", findingSources: [], sha }), undefined, "an interrupted attempt failed no check");
+  assert.equal(red({ number: 1, status: "failed", detail: "the Fixer ended with exit code 1", findingSources: [], sha }), undefined, "no candidate, no check");
+  assert.equal(whoOf(card({ attempt: { number: 1, of: 2 } })).find((line) => line.startsWith("- Attempt ")), undefined, "a first attempt has no line");
 });
 
 test("a Fixer or Reviewer model that fails its pattern, or that the mask changes, is left out, never printed raw", () => {

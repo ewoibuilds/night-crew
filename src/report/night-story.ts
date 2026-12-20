@@ -2,6 +2,7 @@ import { BEHAVIOUR_VERDICTS, type BehaviourVerdict } from "../adapters/types.js"
 import { behaviourWords } from "../domain/behaviour.js";
 import { criticalJob, type CriticalJob } from "../domain/critical-jobs.js";
 import { commitUrl, issueUrl, prNumberOf, pullRequestUrl, rulePageUrl, shortShaOf, type LinkSettings } from "../domain/links.js";
+import { redThenGreenLine } from "../domain/red-attempt.js";
 import { isCriticalPark, PARK_REASONS, type ParkReason } from "../domain/states.js";
 import { MAIN_RED_FIX } from "../process/hold-merges.js";
 import type { LogLine } from "../runlog/chain.js";
@@ -187,6 +188,8 @@ export interface ReportChange {
   readonly candidate?: { readonly number: number; readonly of: string };
   /** Why the candidate before the merged one failed, when it did. */
   readonly candidateFailed?: string;
+  /** The commit of that candidate, when the `decide` line recorded it. */
+  readonly candidateFailedSha?: string;
   /** The branch was updated to the latest main and retested before the merge. */
   readonly updated: boolean;
   /** The behaviour verdict in words. */
@@ -599,6 +602,7 @@ export class NightStory {
       const number = began?.["candidate"];
       const before = typeof number === "number" && job !== null ? this.stepData(job, "decide").findLast((step) => step["candidate"] === number - 1) : undefined;
       const failed = before?.["candidate_failed"];
+      const failedSha = before?.["candidate_sha"];
       return {
         jobId: job,
         prText: oneLine(data?.["pr"]),
@@ -616,6 +620,7 @@ export class NightStory {
         mergedAt: time,
         ...(typeof number === "number" ? { candidate: { number, of: oneLine(began?.["candidates"]) } } : {}),
         ...(failed === undefined || failed === null ? {} : { candidateFailed: oneLine(failed) }),
+        ...(typeof failedSha === "string" ? { candidateFailedSha: failedSha } : {}),
         updated: mergeStep?.["updated"] === true,
         behaviour: behaviourWords(job === null ? undefined : behaviours.get(job)),
       };
@@ -642,7 +647,18 @@ export class NightStory {
         : [`candidate ${change.candidate.number - 1} failed because ${v(change.candidateFailed)}`]),
       ...(change.updated ? ["updated to the latest main and retested"] : []),
     ];
-    return `${where}; behaviour check: ${change.behaviour}${facts.map((fact) => `; ${fact}`).join("")}`;
+    const red = NightStory.redThenGreen(change, v);
+    return `${where}; behaviour check: ${change.behaviour}${facts.map((fact) => `; ${fact}`).join("")}${red === undefined ? "" : `. ${red}`}`;
+  }
+
+  /**
+   * "Attempt 1 (commit abc1234) failed the SonarQube gate; attempt 2 fixed it." for a merge whose earlier attempt failed
+   * a check, from the crew's own `decide` line. The log is masked when written, so nothing is masked again here.
+   */
+  static redThenGreen(change: ReportChange, v: ValueText): string | undefined {
+    if (change.candidate === undefined || change.candidateFailed === undefined) return undefined;
+    const earlier = { number: change.candidate.number - 1, status: "failed", detail: change.candidateFailed, ...(change.candidateFailedSha === undefined ? {} : { sha: change.candidateFailedSha }) };
+    return redThenGreenLine(earlier, change.candidate.number, (text) => text, v);
   }
 
   /** The last behaviour verdict of each job, counted by verdict. An unknown verdict counts as not run. */

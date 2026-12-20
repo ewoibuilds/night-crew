@@ -1,6 +1,7 @@
 import type { Mask } from "../runlog/mask.js";
 import { reasonWords, type CardFacts } from "./decision-card.js";
 import { checkRunUrl, commitUrl, isAllowedLink, shortShaOf, sonarPullRequestUrl, type LinkSettings } from "./links.js";
+import { redThenGreenLine } from "./red-attempt.js";
 
 /**
  * The Supervisor's handoff comments on a pull request: who decided what, in the crew's own words. Each comment carries a
@@ -104,7 +105,7 @@ export interface GateHandoff {
   readonly checkRunId?: number;
 }
 
-function earlierLines(earlier: EarlierCandidate, candidate: Candidate, settings: LinkSettings, mask: Mask): string[] {
+function earlierLines(earlier: EarlierCandidate, candidate: Candidate, settings: LinkSettings, mask: Mask, approved: boolean): string[] {
   const short = shortShaOf(earlier.sha);
   const commit =
     short === undefined ? "" : earlier.pushed ? ` (${linked(short, commitUrl(settings, earlier.sha), settings)})` : ` (${short}, never pushed)`;
@@ -112,7 +113,8 @@ function earlierLines(earlier: EarlierCandidate, candidate: Candidate, settings:
   const failed = words === undefined ? "failed for a reason kept in the run log" : `failed because ${words}`;
   const line = `- Candidate ${earlier.number}${commit} ${failed}; its findings went to Tirion for candidate ${candidate.number}.`;
   const said = wordsLine(` on candidate ${earlier.number}`, earlier.reviewerReasons, mask);
-  return said === undefined ? [line] : [line, said];
+  const red = approved ? redThenGreenLine(earlier, candidate.number, mask) : undefined;
+  return [line, ...(said === undefined ? [] : [said]), ...(red === undefined ? [] : [`- ${red}`])];
 }
 
 /** The review comment: the verdict line, the Reviewer's words that pass the filter, and the failed candidate before. */
@@ -124,7 +126,7 @@ export function reviewComment(facts: ReviewHandoff, settings: LinkSettings, mask
   const lines = [`- Reviewer (Tirion, read-only) ${verdict}${at === undefined ? ", at a time not recorded" : ` at ${at}`}.`];
   const said = wordsLine("", facts.reasons, mask);
   if (said !== undefined) lines.push(said);
-  if (facts.earlier !== undefined && facts.candidate.number > 1) lines.push(...earlierLines(facts.earlier, facts.candidate, settings, mask));
+  if (facts.earlier !== undefined && facts.candidate.number > 1) lines.push(...earlierLines(facts.earlier, facts.candidate, settings, mask, facts.approved));
   return [...lines, "", marker].join("\n");
 }
 

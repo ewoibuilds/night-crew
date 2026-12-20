@@ -63,6 +63,16 @@ test("a candidate after a failed one names the earlier candidate, its commit on 
   assert.match(lines(unknown)[1] ?? "", /^- Candidate 1 \(\[def5678\]\([^)]+\)\) failed for a reason kept in the run log; /u);
 });
 
+test("an approved candidate after one that failed the gate says so in one line, with the short sha; a refused one does not", () => {
+  const facts = { attemptId: ATTEMPT, candidate: { number: 2, of: 2 }, approved: true, at: "2026-12-20T01:02:00.000Z", reasons: [] };
+  const gate = earlier({ detail: "the gate is ERROR", findingSources: ["sonarqube"] });
+  const body = lines(reviewComment({ ...facts, earlier: gate }, LINKS, mask));
+  assert.deepEqual(body.slice(-3), ["- Attempt 1 (commit def5678) failed the SonarQube gate; attempt 2 fixed it.", "", `<!-- nightcrew:handoff attempt=${ATTEMPT} kind=review -->`]);
+  assert.ok(!body.join("\n").includes("ERROR"), "never SonarQube's words");
+  const refused = lines(reviewComment({ ...facts, approved: false, earlier: gate }, LINKS, mask));
+  assert.ok(!refused.some((line) => line.startsWith("- Attempt ")), "nothing was fixed yet");
+});
+
 test("a reason with a link, an @mention, markup, a masked value or over 160 characters is counted, not shown", () => {
   const counted = [
     "see https://example.com/fix",
