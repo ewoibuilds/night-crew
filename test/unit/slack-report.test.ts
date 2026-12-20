@@ -147,7 +147,7 @@ test("an incident and the stop it caused are one critical item naming both event
   const needs = lines.slice(from + 1, lines.indexOf("*What went wrong*")).filter((text) => text !== "");
   assert.deepEqual(needs, [
     "• Critical: A job was stopped: python:S1481 in tests/test_util.py, parked: the Fixer asked twice",
-    "• Critical: 20:20 EAT crew.incident unexpected error, crew.stop fatal: GitHub refused NIGHTCREW_GITHUB_TOKEN (permission_fail in tests/test_util.py)",
+    "• Critical: The crew hit an unexpected error, then the crew stopped with fatal at 20:20 EAT: GitHub refused NIGHTCREW_GITHUB_TOKEN (permission_fail in tests/test_util.py)",
   ]);
 });
 

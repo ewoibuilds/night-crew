@@ -73,7 +73,7 @@ test("the headline of a night with nothing merged says so first, then the main r
 
 test("the headline of a critical night leads with the critical item, and of a cut-short night with the stop", () => {
   const critical = [...GOOD_NIGHT.slice(0, -1), line("00:30", "crew.incident", "unexpected error", { note: "boom" }, null, true), GOOD_NIGHT.at(-1) as LogLine];
-  assert.match(reportFacts(critical, "UTC").headline, /^Critical first: crew\.incident unexpected error at 00:30 UTC; the crew also fixed 1 SonarQube issue/u);
+  assert.match(reportFacts(critical, "UTC").headline, /^Critical first: the crew hit an unexpected error at 00:30 UTC; the crew also fixed 1 SonarQube issue/u);
   const cut = [...GOOD_NIGHT.slice(0, -1), line("00:40", "crew.stop", "operator_stop")];
   assert.match(reportFacts(cut, "UTC").headline, /^Cut short: the night stopped with operator_stop at 00:40 UTC; before that the crew fixed 1 SonarQube issue/u);
 });
@@ -92,10 +92,10 @@ test("needs you is ordered: critical items, held pull requests, parks for a pers
   assert.equal(texts.length, 5, texts.join("\n"));
   // A job parked for a critical reason is a critical item, as the notifier sends it, so it leads with the others by time.
   assert.equal(texts[0], "Critical: A job was stopped: conflict: python:S1481 in arrow/core.py, parked because the branch conflicts with main");
-  assert.match(texts[1] ?? "", /^Critical: 00:05 UTC crew\.incident unexpected error: boom$/u);
+  assert.equal(texts[1], "Critical: The crew hit an unexpected error at 00:05 UTC: boom");
   assert.equal(texts[2], "Held for a person, by policy, other changes are pr-only: pull request 9");
   assert.deepEqual(facts.needsYou.items[2]?.links, [{ label: "pull request 9", url: "https://github.com/owner/fork/pull/9" }]);
-  assert.match(texts[3] ?? "", /^The model has been unreachable since 00:02 UTC/u);
+  assert.match(texts[3] ?? "", /^The model could not be reached at 00:02 UTC, and the log shows no recovery since/u);
   assert.match(texts[4] ?? "", /^Main's SonarQube gate is ERROR at 0123456 after pull request 3, so merges are held/u);
 });
 
@@ -196,7 +196,7 @@ test("the timeline holds the start, merges, parks, critical lines, restarts, wai
     { at: "00:05", kind: "wait", label: "waiting for pacing or a used-up limit", to: "00:08" },
     { at: "00:10", kind: "merge", label: "PR 7", pr: 7 },
     { at: "00:15", kind: "park", label: "parked because the SonarQube gate did not pass: python:S1481" },
-    { at: "00:20", kind: "critical", label: "model.unavailable " },
+    { at: "00:20", kind: "critical", label: "the model could not be reached" },
     { at: "00:20", kind: "outage", label: "model unreachable", to: "00:30" },
     { at: "00:42", kind: "restart", label: "picked up from step 4 of 6" },
     { at: "01:00", kind: "stop", label: "stop: window_closed" },

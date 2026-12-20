@@ -2,7 +2,7 @@ import { prNumberOf, pullRequestUrl, type LinkSettings } from "../domain/links.j
 import type { ParkReason } from "../domain/states.js";
 import { MAIN_RED_FIX } from "../process/hold-merges.js";
 import type { LogLine } from "../runlog/chain.js";
-import { endWords, isParkReason, CONTINUED_RUN, duration, HELD, NOTHING_NEEDS_YOU, parkWords, type NightStory, type ReportLink } from "./night-story.js";
+import { endWords, isParkReason, CONTINUED_RUN, duration, HELD, NOTHING_NEEDS_YOU, parkWords, type NeedItem, type NightStory, type ReportLink } from "./night-story.js";
 import { oneLine, plural, type ValueText } from "./plain.js";
 import { ruleWords } from "./rule-words.js";
 import { NO_SWITCHES, switchFacts, type Switches } from "./switches.js";
@@ -359,59 +359,84 @@ export class ChartFacts {
     return found;
   }
 
-  /** The "Decide this morning" list, most urgent first. Titles and suggestions are fixed words. */
-  flags(v: ValueText, suggestions: readonly RuleSuggestion[]): Flag[] {
-    const flags: Flag[] = [];
-    for (const item of this.story.criticalItems(v)) {
-      flags.push({ level: "critical", title: "A critical item", why: item.text.replace(/^Critical: /u, ""), suggestion: "read it first: the crew sent it to the critical channel" });
+  /** The flag of one item that needs you: critical or serious, so the headline and the closing line always name it. */
+  private needFlags(item: NeedItem, v: ValueText): Flag[] {
+    if (item.kind === "critical") {
+      return [{ level: "critical", title: "A critical item", why: item.text.replace(/^Critical: /u, ""), suggestion: "read it first: the crew sent it to the critical channel" }];
     }
-    const gate = this.story.redMainGate();
-    if (gate !== undefined) {
-      const pr = prNumberOf(gate.data?.["pr"]);
+    if (item.kind === "main_gate") {
+      const gate = item.lines?.[0];
+      const pr = prNumberOf(gate?.data?.["pr"]);
       const url = pullRequestUrl(this.links, pr);
-      flags.push({
-        level: "critical",
-        title: "Main's SonarQube gate is red",
-        why: `the gate read ${v(gate.data?.["status"])}${pr === undefined ? "" : ` after pull request ${pr}`}, so merges are held`,
-        suggestion: MAIN_RED_FIX,
-        ...(url === undefined || pr === undefined ? {} : { link: { label: `pull request ${pr}`, url } }),
+      return [
+        {
+          level: "critical",
+          title: "Main's SonarQube gate is red",
+          why: `the gate read ${v(gate?.data?.["status"])}${pr === undefined ? "" : ` after pull request ${pr}`}, so merges are held`,
+          suggestion: MAIN_RED_FIX,
+          ...(url === undefined || pr === undefined ? {} : { link: { label: `pull request ${pr}`, url } }),
+        },
+      ];
+    }
+    if (item.kind === "held") {
+      // One flag per held pull request, by the job's last line.
+      const jobs = new Set((item.lines ?? []).map(({ job_id: job }) => job));
+      return [...this.lastStates].flatMap(([job, line]) => {
+        if (!jobs.has(job) || line.data?.["state"] !== HELD) return [];
+        const pr = prNumberOf(line.data["pr"]);
+        const url = pullRequestUrl(this.links, pr);
+        const why = line.data["held"] === "switch" ? "merges were switched off" : `by policy, ${v(line.data["kind"])} changes are pr-only`;
+        return [
+          {
+            level: "serious" as const,
+            title: pr === undefined ? "A pull request waits for you" : `Pull request ${pr} waits for you`,
+            why: `${v(this.ruleOf(job))} in ${v(line.data["file"])}: ${why}`,
+            suggestion: "review it and merge or close it",
+            ...(url === undefined || pr === undefined ? {} : { link: { label: `pull request ${pr}`, url } }),
+          },
+        ];
       });
     }
+    if (item.kind === "park") {
+      return [{ level: "serious", title: "A parked job needs you", why: item.text.replace(/^Needs a person: /u, ""), suggestion: "read the job's lines in the log and decide whether it runs again" }];
+    }
+    const from = item.outage?.from;
+    return [
+      {
+        level: "serious",
+        title: "The model is still unreachable",
+        why: from === undefined ? "with no recovery in the log" : `unreachable since ${this.story.clock(new Date(from).toISOString())}, with no recovery in the log`,
+        suggestion: "sign in again before tonight's start",
+      },
+    ];
+  }
+
+  /**
+   * The "Decide this morning" list, most urgent first. Titles and suggestions are fixed words. Every item of the
+   * Needs-you list (`needs`) has a critical or serious flag here; the good flag is there only when it is empty.
+   */
+  flags(v: ValueText, suggestions: readonly RuleSuggestion[]): Flag[] {
+    const needs = this.story.needs(v);
+    const flags: Flag[] = needs.flatMap((item) => this.needFlags(item, v));
     const stop = this.story.stop();
     if (stop !== undefined && stop.result !== "window_closed") {
       flags.push({ level: "critical", title: "The crew stopped early", why: `it stopped with ${v(stop.result)} at ${this.story.time(stop.time)}`, suggestion: "read the incident file in runs/ and the last lines of the log before tonight's start" });
     }
-    for (const [job, line] of this.lastStates) {
-      if (line.data?.["state"] !== HELD) continue;
-      const pr = prNumberOf(line.data["pr"]);
-      const url = pullRequestUrl(this.links, pr);
-      const why = line.data["held"] === "switch" ? "merges were switched off" : `by policy, ${v(line.data["kind"])} changes are pr-only`;
-      flags.push({
-        level: "serious",
-        title: pr === undefined ? "A pull request waits for you" : `Pull request ${pr} waits for you`,
-        why: `${v(this.ruleOf(job))} in ${v(line.data["file"])}: ${why}`,
-        suggestion: "review it and merge or close it",
-        ...(url === undefined || pr === undefined ? {} : { link: { label: `pull request ${pr}`, url } }),
-      });
-    }
     const critical = new Set(this.story.criticalJobs().map(({ line }) => line.job_id));
+    const person = this.story.personParkJobs();
     const parked = new Map<ParkReason, number>();
     for (const [job, line] of this.lastStates) {
       const park = line.data?.["park"];
-      if (line.data?.["state"] === "PARKED" && isParkReason(park) && !critical.has(job)) parked.set(park, (parked.get(park) ?? 0) + 1);
+      if (line.data?.["state"] === "PARKED" && isParkReason(park) && !critical.has(job) && !person.has(job)) parked.set(park, (parked.get(park) ?? 0) + 1);
     }
     for (const [park, count] of parked) {
       const { level, suggestion } = PARK_ADVICE[park];
       flags.push({ level, title: `${plural(count, "job")} parked: ${parkWords(park) ?? park}`, why: `${plural(count, "job")} ended ${endWords("PARKED", park)}`, suggestion });
     }
+    // An outage that did not end is in Needs you; a long one that ended is flagged here.
     for (const outage of this.story.outages()) {
-      if (outage.ended && outage.to - outage.from <= LONG_OUTAGE_MS) continue;
-      flags.push({
-        level: "serious",
-        title: outage.ended ? "The model was unreachable for a long time" : "The model is still unreachable",
-        why: outage.ended ? `it was unreachable for ${duration(outage.to - outage.from)}` : `unreachable since ${this.story.clock(new Date(outage.from).toISOString())}, with no recovery in the log`,
-        suggestion: "sign in again before tonight's start",
-      });
+      if (!outage.ended || outage.to - outage.from <= LONG_OUTAGE_MS) continue;
+      flags.push({ level: "serious", title: "The model was unreachable for a long time", why: `it was unreachable for ${duration(outage.to - outage.from)}`, suggestion: "sign in again before tonight's start" });
     }
     const streaks = this.story.signInStreaks();
     const streakWords = this.story.signInStreakWords();
@@ -431,7 +456,7 @@ export class ChartFacts {
         suggestion: `${v(found.advice)}; ${RULE_TABLE_NOTE}`,
       });
     }
-    if (flags.length === 0) flags.push({ level: "good", title: NOTHING_NEEDS_YOU, why: "no critical line, no held pull request, no park for a person and no open outage", suggestion: "nothing to do" });
+    if (needs.length === 0 && flags.length === 0) flags.push({ level: "good", title: NOTHING_NEEDS_YOU, why: "no critical line, no held pull request, no park for a person and no open outage", suggestion: "nothing to do" });
     return flags.map((flag, index) => ({ flag, index })).sort((a, b) => LEVEL_RANK[a.flag.level] - LEVEL_RANK[b.flag.level] || a.index - b.index).map(({ flag }) => flag);
   }
 

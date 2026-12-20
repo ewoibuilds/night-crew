@@ -280,7 +280,8 @@ test("a job the model left twice in a row while the probe between reached it is 
   assert.deepEqual(attempts, ["discarded", "discarded"]);
   assert.equal(fixerRuns, 1, "only the other job's run counts");
   assert.equal(slack.received().filter(({ route }) => route === "critical").length, 1, "only the outage is critical");
-  assert.match(night.report(), /PARKED\(model\\_refused\) python:S1481 in library\/module\\_1\.py: the Fixer could not reach the model for this job twice in a row/u);
+  const needsYou = /## 1\. Needs you\n\n([^#]*)\n## 2\./u.exec(night.report())?.[1] ?? "";
+  assert.match(needsYou, /Needs a person: python:S1481 in library\/module\\_1\.py parked because the Fixer could not reach the model for this job twice in a row/u);
 
   // The outcomes memory never counts the park as a failure of the rule.
   const memory = new OutcomesMemory(join(night.root, "outcomes-check.json"));

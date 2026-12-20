@@ -103,8 +103,8 @@ test("still stale after the one restart: no second kill, and the crew-down recor
   assert.match(String(facts["log"]), /^written to the run log of night-1/);
   const last = readEvents(files.runsFolder).at(-1);
   assert.deepEqual([last?.event, last?.agent, last?.critical, last?.run_id], ["crew.down", "watchdog", true, "night-1"]);
-  assert.match(readFileSync(join(files.runsFolder, DATE, "morning-report-night-1.md"), "utf8"), /crew\.down/);
-  assert.match(readFileSync(join(files.runsFolder, DATE, "morning-report-night-1.html"), "utf8"), /crew\.down/);
+  assert.match(readFileSync(join(files.runsFolder, DATE, "morning-report-night-1.md"), "utf8"), /the Watchdog found the crew down/);
+  assert.match(readFileSync(join(files.runsFolder, DATE, "morning-report-night-1.html"), "utf8"), /the Watchdog found the crew down/);
 
   const again = await watch();
   assert.deepEqual([again.action, again.exitCode], ["already_down", 1]);
