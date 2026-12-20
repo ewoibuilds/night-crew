@@ -12,7 +12,15 @@ import type { CrewStore } from "../store/store.js";
 import type { Clock } from "../util/clock.js";
 import { sha256 } from "../util/hash.js";
 import { buildBlocks, type SlackContent } from "./blocks.js";
-import { criticalContent, modelReachableContent, modelUnavailableContent, nightStartContent, summaryContent, type SummaryFacts } from "./messages.js";
+import {
+  criticalContent,
+  criticalGroupContent,
+  modelReachableContent,
+  modelUnavailableContent,
+  nightStartContent,
+  summaryContent,
+  type SummaryFacts,
+} from "./messages.js";
 import { ACTIVE_ROUTES, ROUTES, routeOf, type MessageKind, type RouteName } from "./routes.js";
 import { SlackWebhook, type SendResult, type SlackSettings } from "./slack.js";
 
@@ -60,6 +68,44 @@ export interface MessageFacts {
   readonly kind: MessageKind;
   readonly key: string;
   readonly content: SlackContent;
+}
+
+/** The kinds sent for one job each. Several of one kind that come due in one pass go out as one message. */
+export type JobAlertKind = "critical_over_limits" | "critical_not_fixed";
+
+const GROUP_TITLES: Readonly<Record<JobAlertKind, (count: number) => string>> = {
+  critical_over_limits: (count) => `${count} critical issues are over the limits`,
+  critical_not_fixed: (count) => `${count} critical issues could not be fixed`,
+};
+
+/** A critical message about one job: its own message, and its line in a grouped one (`SEVERITY rule in file`). */
+export interface JobAlert extends MessageFacts {
+  readonly kind: JobAlertKind;
+  readonly item: string;
+}
+
+const isJobAlert = (message: MessageFacts): message is JobAlert => Object.hasOwn(GROUP_TITLES, message.kind) && "item" in message;
+
+/**
+ * Saves the job alerts of one kind as one message: a job's own message when only one is new, else the count, at most
+ * `GROUP_LINES` lines and "and N more". A job's key that any earlier message saved or covered is left out, however long
+ * ago, so a job never alerts twice, also after a restart. The message records every key it covers. Returns those keys.
+ */
+export function enqueueJobAlerts(
+  store: SlackMessageStore,
+  kind: JobAlertKind,
+  alerts: readonly JobAlert[],
+  { runId, mask, at }: { readonly runId: string; readonly mask: Mask; readonly at: Date },
+): readonly string[] {
+  const byKey = new Map(alerts.filter((alert) => alert.kind === kind).map((alert) => [alert.key, alert]));
+  const time = at.toISOString();
+  return store.enqueueCovering([...byKey.keys()], time, ONCE, (fresh) => {
+    const chosen = fresh.flatMap((key) => byKey.get(key) ?? []);
+    const only = chosen.length === 1 ? chosen[0] : undefined;
+    const content = only?.content ?? criticalGroupContent(GROUP_TITLES[kind](chosen.length), chosen.map(({ item }) => item));
+    const key = only?.key ?? `${kind}:group:${sha256(fresh.join("\n")).slice(0, 16)}`;
+    return { runId, kind, route: routeOf(kind), key, body: buildBlocks({ kind, content, runId, time }, mask) };
+  });
 }
 
 /** Saves a masked Block Kit message in the outbox. Returns false when its key was saved too recently. */
@@ -148,6 +194,8 @@ export class Notifier {
   private hour: string | undefined;
   private criticalLines = 0;
   private dropped = 0;
+  /** Job alerts that came due since the last pass; the next pass saves them, grouped by kind. */
+  private pending: JobAlert[] = [];
 
   constructor(private readonly options: NotifierOptions) {
     const { store, clock, mask, slack } = options;
@@ -161,6 +209,10 @@ export class Notifier {
       if (line.critical === true) this.criticalLines += 1;
       const message = this.messageFor(line);
       if (message === undefined) return;
+      if (isJobAlert(message)) {
+        this.pending.push(message);
+        return;
+      }
       this.enqueue(message, SENT_ONCE.has(message.kind) ? ONCE : DEDUPE_MS);
     } catch {
       // A message that cannot be saved is lost; the line itself is in the log and the Morning Report.
@@ -182,6 +234,7 @@ export class Notifier {
   /** Saves the report's message, then sends for at most `flushMs`. What is left goes out on the next start. */
   async finish(report: SlackContent | undefined): Promise<void> {
     this.quiet();
+    this.saveAlerts();
     if (report !== undefined) this.enqueue({ kind: "morning_report", key: `morning_report:${this.options.runId}:${this.options.clock.now().toISOString()}`, content: report }, DEDUPE_MS);
     this.stopping = true;
     this.wake?.();
@@ -201,7 +254,23 @@ export class Notifier {
     this.wake?.();
   }
 
-  private messageFor(line: CrewEvent): MessageFacts | undefined {
+  /** Saves the job alerts that came due since the last pass: one message per kind. */
+  private saveAlerts(): void {
+    if (this.pending.length === 0) return;
+    const pending = this.pending;
+    this.pending = [];
+    const { store, runId, mask, clock } = this.options;
+    for (const kind of new Set(pending.map(({ kind: found }) => found))) {
+      try {
+        const keys = new Set(pending.filter((alert) => alert.kind === kind).map(({ key }) => key));
+        this.dropped += keys.size - enqueueJobAlerts(store.slack, kind, pending, { runId, mask, at: clock.now() }).length;
+      } catch {
+        // Alerts that cannot be saved are lost; their lines are in the log and the Morning Report.
+      }
+    }
+  }
+
+  private messageFor(line: CrewEvent): MessageFacts | JobAlert | undefined {
     const { runId } = this.options;
     const note = typeof line.data?.["note"] === "string" ? line.data["note"] : undefined;
     const notes = note === undefined ? [] : [note];
@@ -264,16 +333,17 @@ export class Notifier {
     const about = `${severity} ${where}`;
     if (found.kind === "over_limits") {
       const content = criticalContent(`${found.lead}.`, about, [`${about} is over the limits`, ...notes]);
-      return { kind: "critical_over_limits", key: `critical_over_limits:${line.jobId}`, content };
+      return { kind: "critical_over_limits", key: `critical_over_limits:${line.jobId}`, content, item: about };
     }
     const content = criticalContent(`${found.lead}.`, about, [`${about} was not fixed (${line.result})`, ...notes]);
-    return { kind: "critical_not_fixed", key: `critical_not_fixed:${line.jobId}:${String(state)}`, content };
+    return { kind: "critical_not_fixed", key: `critical_not_fixed:${line.jobId}:${String(state)}`, content, item: `${about} (${line.result})` };
   }
 
   private async loop(): Promise<void> {
     while (!this.stopping) {
       try {
         this.tick();
+        this.saveAlerts();
         await this.sender.sendDue();
       } catch {
         // The next pass tries again.

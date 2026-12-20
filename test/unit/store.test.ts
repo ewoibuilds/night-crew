@@ -165,10 +165,15 @@ test("migration 11 gives a job the changed lines of its diff, empty for a job sa
 });
 
 const tablesOf = (store: CrewStore): unknown[] =>
-  store.db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('round_rankings', 'base_test_runs') ORDER BY name").all().map((row) => row["name"]);
+  store.db
+    .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('round_rankings', 'base_test_runs', 'slack_message_keys') ORDER BY name")
+    .all()
+    .map((row) => row["name"]);
 
-test("a database of schema version 11 reaches version 13 in one start, with the rankings and the base's test runs", (t) => {
-  assert.equal(SCHEMA_VERSION, 13);
+const NEW_TABLES = ["base_test_runs", "round_rankings", "slack_message_keys"];
+
+test("a database of schema version 11 reaches version 14 in one start, with the rankings, the base's test runs and the Slack keys", (t) => {
+  assert.equal(SCHEMA_VERSION, 14);
   const file = join(tempFolder(t, "schema"), "crew.sqlite");
   const old = new DatabaseSync(file);
   old.exec(SCHEMA);
@@ -178,16 +183,16 @@ test("a database of schema version 11 reaches version 13 in one start, with the 
   old.close();
   const store = CrewStore.open(file);
   t.after(() => store.close());
-  assert.equal(store.db.prepare("SELECT value FROM meta WHERE name = 'schema_version'").get()?.["value"], "13");
-  assert.deepEqual(tablesOf(store), ["base_test_runs", "round_rankings"]);
+  assert.equal(store.db.prepare("SELECT value FROM meta WHERE name = 'schema_version'").get()?.["value"], "14");
+  assert.deepEqual(tablesOf(store), NEW_TABLES);
   assert.equal(store.jobs.require(JOB_KEY).state, "DISCOVERED");
 });
 
-test("a new state folder starts on schema version 13, with the rankings and the base's test runs", (t) => {
+test("a new state folder starts on schema version 14, with the rankings, the base's test runs and the Slack keys", (t) => {
   const store = CrewStore.open(join(tempFolder(t, "schema"), "crew.sqlite"));
   t.after(() => store.close());
-  assert.equal(store.db.prepare("SELECT value FROM meta WHERE name = 'schema_version'").get()?.["value"], "13");
-  assert.deepEqual(tablesOf(store), ["base_test_runs", "round_rankings"]);
+  assert.equal(store.db.prepare("SELECT value FROM meta WHERE name = 'schema_version'").get()?.["value"], "14");
+  assert.deepEqual(tablesOf(store), NEW_TABLES);
 });
 
 test("rounds count up within a night, and the jobs of a round are counted by state", (t) => {

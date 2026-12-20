@@ -22,6 +22,25 @@ export function criticalContent(lead: string, fact: string, detail: readonly Lin
   };
 }
 
+/** At most this many issue lines in a grouped critical message; the rest are counted. */
+export const GROUP_LINES = 10;
+
+/**
+ * Several critical issues of one kind in one message: the title with the count, then at most `GROUP_LINES` lines
+ * (`SEVERITY rule in file`), then "and N more". The title is the crew's own words; the lines are masked by `buildBlocks`.
+ */
+export function criticalGroupContent(title: string, lines: readonly string[]): SlackContent {
+  const shown = lines.slice(0, GROUP_LINES);
+  const more = lines.length - shown.length;
+  const first = lines[0] ?? "";
+  return {
+    severity: "critical",
+    title,
+    fact: lines.length > 1 ? `${first} and ${lines.length - 1} more` : first,
+    parts: [{ type: "lines", heading: `${title}.`, lines: [...shown, ...(more > 0 ? [`and ${more} more`] : [])] }],
+  };
+}
+
 export interface SummaryFacts {
   readonly round: number;
   /** Jobs of this run by state. */
