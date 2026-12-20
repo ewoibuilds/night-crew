@@ -2,8 +2,10 @@ import assert from "node:assert/strict";
 import { mkdirSync } from "node:fs";
 import { test } from "node:test";
 import type { StopReason } from "../../src/domain/stop-reasons.js";
+import { localTime } from "../../src/report/local-time.js";
 import { CONTINUED_RUN, NEW_RUN } from "../../src/report/morning-report.js";
 import type { LogLine } from "../../src/runlog/chain.js";
+import { FakeSlack } from "../fakes/slack-server.js";
 import { FAST_LIMITS, TestNight } from "../support/night.js";
 
 const MINUTE = 60_000;
@@ -91,4 +93,24 @@ test("an open night whose window has passed is closed late at the next start, an
   assert.equal(closed?.result, `night night-1 was closed late, at the next start: its window ended at ${plus(began, WINDOW)}`);
   assert.deepEqual([closed?.run_id, closed?.data?.["run_id"], closed?.data?.["reason"]], [start.run_id, "night-1", "window_closed"]);
   assert.equal(night.withStore((store) => store.runs.unfinished()), undefined);
+});
+
+test("the start message says whether the night is new or continued, with its window end; a continued night is told once", async (t) => {
+  const slack = await FakeSlack.start(t);
+  const night = TestNight.with(t, { 1: {} });
+  const began = earlierStart(night, 30 * MINUTE, "stalled");
+  const options = { slack: { webhooks: slack.webhooks(), allowPlainHttp: true, pollMs: 5 } };
+  assert.equal(await night.run({ ...options, preflight: () => ["the disk is full"] }), "preflight_failed");
+  assert.equal(await night.run(options), "window_closed");
+  assert.deepEqual(night.events("crew.start").map(({ result }) => result), [CONTINUED_RUN, CONTINUED_RUN]);
+  const started = slack.received().filter(({ body }) => body.text.includes("Night Crew started"));
+  assert.equal(started.length, 1, "told once for the night");
+  const shown = JSON.stringify(started[0]?.body);
+  assert.ok(shown.includes(`This start continued the night that began at ${localTime(began, "UTC")}`), shown);
+  assert.ok(shown.includes(`its window ends at ${localTime(plus(began, WINDOW), "UTC")}`), shown);
+
+  const fresh = TestNight.with(t, { 1: {} });
+  assert.equal(await fresh.run(options), "window_closed");
+  const opened = slack.received().filter(({ body }) => body.text.includes("Night Crew started") && JSON.stringify(body).includes("This start opened a new night"));
+  assert.equal(opened.length, 1, JSON.stringify(slack.received().map(({ body }) => body.text)));
 });
