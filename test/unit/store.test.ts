@@ -304,11 +304,59 @@ test("a job keeps only its latest checkpoint", (t) => {
 test("a run is resumed until it ends for the night", (t) => {
   const store = storeWithJob(t);
   const first = store.runs.begin("night-1", 1, AT);
-  store.runs.end(first, "operator_stop", AT);
+  store.runs.end(first, "stalled", AT);
   assert.equal(store.runs.unfinished(), "night-1");
   const second = store.runs.begin("night-1", 2, AT);
   store.runs.countCheckpoint(second.id);
   assert.deepEqual(store.runs.recent(2).map((start) => start.checkpoints), [1, 0]);
   store.runs.end(second, "window_closed", AT);
   assert.equal(store.runs.unfinished(), undefined);
+});
+
+test("a stop that needs a person finishes the night; a hang-up, a stall, a failed preflight or no recorded stop does not", (t) => {
+  const store = storeWithJob(t);
+  for (const reason of ["window_closed", "operator_stop", "crash_loop", "fatal", "circuit_open"] as const) {
+    store.runs.end(store.runs.begin(`night-${reason}`, 1, AT), reason, AT);
+    assert.equal(store.runs.unfinished(), undefined, reason);
+  }
+  for (const reason of ["hangup", "stalled", "preflight_failed"] as const) {
+    store.runs.end(store.runs.begin("night-open", 1, AT), reason, AT);
+    assert.equal(store.runs.unfinished(), "night-open", reason);
+  }
+  store.runs.begin("night-open", 2, AT);
+  assert.equal(store.runs.unfinished(), "night-open", "no stop recorded");
+});
+
+const HOUR = 60 * 60_000;
+const later = (hours: number): Date => new Date(Date.parse(AT) + hours * HOUR);
+
+test("a start continues an open night within its window, with the window it already had", (t) => {
+  const store = storeWithJob(t);
+  store.runs.end(store.runs.begin("night-1", 1, AT), "stalled", later(1).toISOString());
+  assert.deepEqual(store.runs.chooseNight(later(2), 8 * HOUR), { continued: "night-1", closed: undefined });
+  store.runs.begin("night-1", 2, later(2).toISOString());
+  assert.equal(store.runs.startedAt("night-1"), AT, "the window still counts from the night's first start");
+});
+
+test("an open night whose window has passed is closed as window_closed and never continued", (t) => {
+  const store = storeWithJob(t);
+  store.runs.begin("night-1", 1, AT);
+  const windowEnd = later(8).toISOString();
+  assert.deepEqual(store.runs.chooseNight(later(9), 8 * HOUR), { continued: undefined, closed: { runId: "night-1", reason: "window_closed", windowEnd } });
+  assert.equal(store.runs.unfinished(), undefined);
+  assert.equal(store.runs.lastStart("night-1")?.endedAt, null, "the crashed start keeps its record");
+  assert.deepEqual(store.runs.chooseNight(later(9), 8 * HOUR), { continued: undefined, closed: undefined });
+});
+
+test("a night an older crew left open after a stop that needs a person is closed at that stop", (t) => {
+  const store = storeWithJob(t);
+  const stoppedAt = later(1).toISOString();
+  store.runs.begin("night-1", 1, AT);
+  // As an older crew wrote it: the stop is recorded, and the run stays open.
+  store.db.prepare("UPDATE starts SET ended_at = ?, stop_reason = 'circuit_open'").run(stoppedAt);
+  assert.deepEqual(store.runs.chooseNight(later(2), 8 * HOUR), {
+    continued: undefined,
+    closed: { runId: "night-1", reason: "circuit_open", windowEnd: later(8).toISOString() },
+  });
+  assert.equal(store.db.prepare("SELECT finished_at FROM runs").get()?.["finished_at"], stoppedAt);
 });

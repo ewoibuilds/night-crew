@@ -400,5 +400,8 @@ test("a dashboard write that throws at the stop changes neither the stop reason,
   assert.equal(night.report(), reportThen, "the report is unchanged");
   assert.equal(JSON.stringify(night.events()), logThen, "nothing is written to the log after it is closed");
   assert.deepEqual(verifyLog(night.folders.runs).problems, []);
-  assert.deepEqual(written, ["The crew dashboard runs/index.html was not refreshed at the stop: disk full\n"]);
+  // The start's own line about its night, then the one masked line of the failed write.
+  assert.equal(written.length, 2, JSON.stringify(written));
+  assert.match(written[0] ?? "", /^This start opened a new night; /u);
+  assert.equal(written[1], "The crew dashboard runs/index.html was not refreshed at the stop: disk full\n");
 });

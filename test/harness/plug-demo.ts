@@ -44,7 +44,8 @@ try {
   check.assertOneOfEverything(night);
   check.assertNothingRepeated(night);
   check.assertLogIsWhole(night);
-  say("Checked: no step ran twice, one push, one pull request and at most one merge per job, and the log chain is whole.");
+  check.assertOneNight(night);
+  say("Checked: no step ran twice, one push, one pull request and at most one merge per job, the log chain is whole, and the night went on with its own window.");
   say(`The log and the Morning Report are in ${night.folders.runs}`);
 } finally {
   for (const cleanup of cleanups) cleanup();

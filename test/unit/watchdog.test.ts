@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { RESTART_GRACE_MS, runWatchdog, type WatchdogMode, type WatchdogOptions } from "../../src/agents/watchdog.js";
 import { stateFiles } from "../../src/crew.js";
+import type { StopReason } from "../../src/domain/stop-reasons.js";
 import type { Beat } from "../../src/process/heartbeat.js";
 import { InstanceLock } from "../../src/process/lock.js";
 import { nightToResume } from "../../src/process/night-open.js";
@@ -253,24 +254,50 @@ test("--down passes over the Reporter's lines after the crew's own stop", async 
   assert.equal(readEvents(files.runsFolder).some(({ event }) => event === "crew.down"), false);
 });
 
-test("a reboot continues only a night that a crash, a kill or a failed preflight interrupted", (t) => {
+test("a reboot continues only a night that a crash, a kill, a hang-up, a stall or a failed preflight interrupted", (t) => {
   const file = join(tempFolder(t, "night-open"), "crew.sqlite");
   assert.equal(nightToResume(file).resume, false);
   const store = CrewStore.open(file);
   t.after(() => store.close());
   const at = "2026-12-17T00:00:00.000Z";
-  const startAndStop = (runId: string, reason?: "window_closed" | "operator_stop" | "preflight_failed" | "fatal" | "crash_loop" | "circuit_open") => {
-    const start = store.runs.begin(runId, 700, at);
-    if (reason !== undefined) store.runs.end(start, reason, at);
+  const soon = new Date("2026-12-17T01:00:00.000Z");
+  let starts = 0;
+  const startAndStop = (runId: string, reason?: StopReason) => {
+    // A second apart, so the newest night is the last one begun.
+    const begun = new Date(Date.parse(at) + 1_000 * starts++).toISOString();
+    const start = store.runs.begin(runId, 700, begun);
+    if (reason !== undefined) store.runs.end(start, reason, begun);
   };
   startAndStop("night-1");
-  assert.deepEqual(nightToResume(file), { resume: true, why: "Night night-1 was interrupted by a crash, a kill or a reboot." });
-  startAndStop("night-1", "preflight_failed");
-  assert.equal(nightToResume(file).resume, true);
-  for (const reason of ["operator_stop", "fatal", "crash_loop", "circuit_open"] as const) {
+  assert.deepEqual(nightToResume(file, soon), { resume: true, why: "Night night-1 was interrupted by a crash, a kill or a reboot." });
+  for (const reason of ["preflight_failed", "stalled", "hangup"] as const) {
     startAndStop("night-1", reason);
-    assert.match(nightToResume(file).why, new RegExp(`stopped with ${reason}, which needs a person`));
+    assert.equal(nightToResume(file, soon).resume, true, reason);
   }
   startAndStop("night-1", "window_closed");
-  assert.deepEqual(nightToResume(file), { resume: false, why: "The last night is finished." });
+  assert.deepEqual(nightToResume(file, soon), { resume: false, why: "The last night is finished." });
+  for (const reason of ["operator_stop", "fatal", "crash_loop", "circuit_open"] as const) {
+    startAndStop(`night-${reason}`, reason);
+    assert.deepEqual(nightToResume(file, soon), { resume: false, why: "The last night is finished." }, reason);
+  }
+});
+
+test("a reboot never starts a night a person stopped, even one an older crew left open, nor one whose window passed", (t) => {
+  const file = join(tempFolder(t, "night-open"), "crew.sqlite");
+  const store = CrewStore.open(file);
+  t.after(() => store.close());
+  const at = "2026-12-17T00:00:00.000Z";
+  const soon = new Date("2026-12-17T01:00:00.000Z");
+  store.runs.begin("night-1", 700, at);
+  for (const reason of ["operator_stop", "fatal", "crash_loop", "circuit_open"] as const) {
+    // As an older crew wrote it: the stop is recorded, and the run stays open.
+    store.db.prepare("UPDATE starts SET ended_at = ?, stop_reason = ?").run(at, reason);
+    assert.deepEqual(nightToResume(file, soon), { resume: false, why: `Night night-1 stopped with ${reason}, which needs a person.` });
+  }
+  store.db.prepare("UPDATE starts SET ended_at = NULL, stop_reason = NULL").run();
+  assert.equal(nightToResume(file, soon, 8 * 60 * 60_000).resume, true);
+  assert.deepEqual(nightToResume(file, new Date("2026-12-17T08:00:00.000Z"), 8 * 60 * 60_000), {
+    resume: false,
+    why: "Night night-1 is not finished, but its window ended at 2026-12-17T08:00:00.000Z; the next start opens a new night.",
+  });
 });

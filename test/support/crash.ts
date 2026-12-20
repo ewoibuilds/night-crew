@@ -14,6 +14,20 @@ export async function crash(night: TestNight, point: string, options: Partial<Cr
   assert.equal(await night.run({ ...options, hooks: crashAt(point) }), "fatal");
 }
 
+/**
+ * Leaves the state as a process killed without a clean stop leaves it (SIGKILL, power loss): the last start has no stop
+ * recorded and its night stays open, so the next start continues it. A `fatal` stop finishes the night (`endsNight`), so
+ * a test of what a kill keeps across the restart runs this after `crash`.
+ */
+export function asIfKilled(night: TestNight): void {
+  night.withStore((store) => {
+    const [last] = store.runs.recent(1);
+    assert.ok(last, "a start to turn into a kill");
+    store.db.prepare("UPDATE starts SET ended_at = NULL, stop_reason = NULL WHERE start_id = ?").run(last.id);
+    store.db.prepare("UPDATE runs SET finished_at = NULL WHERE run_id = ?").run(last.runId);
+  });
+}
+
 export function candidateOf(night: TestNight): string {
   const sha = night.withStore((store) => store.jobs.all()[0]?.candidateSha);
   assert.ok(sha);
