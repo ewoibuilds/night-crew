@@ -71,9 +71,10 @@ async function runOneJob(services: CrewServices, job: Job, { unanswered, denied 
   }
   // An outage of the model, SonarQube or GitHub is waited out with probes, so a job it sent back neither counts toward
   // the circuit nor starts the count again.
-  const inARow = modelOut || serviceOut ? unanswered : UNANSWERED.has(after.parkReason) ? unanswered + 1 : 0;
-  if (inARow >= limits.circuitBreaks) {
-    stop.ask({ reason: "circuit_open", note: circuitNote(inARow) });
+  let inARow = modelOut || serviceOut ? unanswered : UNANSWERED.has(after.parkReason) ? unanswered + 1 : 0;
+  if (inARow >= limits.circuitBreaks && stop.request === undefined) {
+    await coolDown(services, inARow);
+    inARow = 0;
   }
   const deniedInARow = after.parkReason === "permission_denied" ? denied + 1 : 0;
   if (deniedInARow >= limits.deniedInARow) {
@@ -83,11 +84,26 @@ async function runOneJob(services: CrewServices, job: Job, { unanswered, denied 
 }
 
 /**
- * The note of `circuit_open`. An outage never gets here: it is waited out. Only jobs that a service that answers left
- * without a usable answer count, so retries and probes cannot help.
+ * The reason of a cool-down. An outage never gets here: it is waited out. Only jobs that a service that answers left
+ * without a usable answer count, for example three gate readings whose analysis did not arrive in time.
  */
 export const circuitNote = (inARow: number): string =>
-  `${inARow} jobs in a row got no usable answer from an outside service that answers (a refusal, an answer that could not be used, or no answer again after it answered the probes); retries and probes cannot help`;
+  `${inARow} jobs in a row got no usable answer from an outside service that answers (a refusal, an answer that could not be used, or no answer again after it answered the probes)`;
+
+/**
+ * The circuit tripped: the crew starts no job for `circuitCooldownMs`, never past the window, with one
+ * `circuit.cooldown` line, and then carries on with the count at zero. Counting never ends the night.
+ */
+async function coolDown(services: CrewServices, inARow: number): Promise<void> {
+  const { journal, limits } = services;
+  const until = Math.min(nowMs(services) + limits.circuitCooldownMs, windowEnd(services));
+  const minutes = Math.ceil(Math.max(0, until - nowMs(services)) / MINUTE);
+  const reason = circuitNote(inARow);
+  const data = { reason, minutes, in_a_row: inARow, until: isoTime(until) };
+  journal.write({ agent: "supervisor", event: "circuit.cooldown", result: `${reason}; the crew starts no job for ${minutes} minutes, until ${data.until}, then carries on`, data });
+  journal.flush();
+  await waitUntil(services, until);
+}
 
 /** Writes each used-up limit once per start, and returns whether any is used up. */
 function noticeLimits(services: CrewServices, noticed: Set<string>): boolean {

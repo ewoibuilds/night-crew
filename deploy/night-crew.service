@@ -17,7 +17,8 @@ EnvironmentFile=-%h/.config/night-crew/env
 ExecStart=%h/.local/bin/node --disable-warning=ExperimentalWarning dist/src/main.js run
 
 # A crash, a kill by a signal, or exit 2 (preflight_failed, or the lock held) is restarted, with a growing pause.
-# Exit 0 (window_closed, operator_stop) is never restarted. Exit 3 (circuit_open, crash_loop) and 4 (fatal) need a person.
+# Exit 0 (window_closed, operator_stop) is never restarted. Exit 3 (crash_loop) and 4 (fatal) need a person. The
+# circuit no longer stops the crew (it cools down), so exit 3 for circuit_open comes only from an older crew.
 Restart=on-failure
 RestartPreventExitStatus=3 4
 RestartSec=30s

@@ -65,7 +65,9 @@ const PACING = new Set(["round.wait", "limit.reached"]);
 const NO_ANSWER = "scout.wait";
 const MODEL_WAIT = "model.wait";
 /** A wait for SonarQube or GitHub to answer a probe again during an outage. */
-const SERVICE_WAIT = "outage.wait";
+const SERVICE_WAIT = new Set(["outage.wait", "http.limited"]);
+/** A cool-down after jobs in a row got no usable answer. */
+const COOLDOWN = "circuit.cooldown";
 const ALIVE = "crew.alive";
 
 const RUN_FILE_ID = /^[A-Za-z0-9._-]{1,100}$/u;
@@ -113,6 +115,8 @@ interface TimeSplit {
   readonly modelWait: number;
   /** Waiting out an outage of SonarQube or GitHub, apart from working time. */
   readonly serviceWait: number;
+  /** Cool-downs after jobs in a row got no usable answer. */
+  readonly cooldown: number;
   readonly idle: number;
   readonly down: number;
 }
@@ -365,6 +369,7 @@ class Report {
     let noAnswer = 0;
     let modelWait = 0;
     let serviceWait = 0;
+    let cooldown = 0;
     let down = 0;
     // A wait ends at the next line that is not `crew.alive`, or at the last line when only those follow.
     const waitEnds: (number | undefined)[] = [];
@@ -384,10 +389,11 @@ class Report {
       if (event === "crew.idle") idle += length;
       if (event === NO_ANSWER) noAnswer += length;
       if (event === MODEL_WAIT) modelWait += length;
-      if (event === SERVICE_WAIT) serviceWait += length;
+      if (SERVICE_WAIT.has(event)) serviceWait += length;
+      if (event === COOLDOWN) cooldown += length;
     });
-    const worked = Math.max(0, end - start - pacing - idle - noAnswer - modelWait - serviceWait - down);
-    return { worked, pacing, noAnswer, modelWait, serviceWait, idle, down };
+    const worked = Math.max(0, end - start - pacing - idle - noAnswer - modelWait - serviceWait - cooldown - down);
+    return { worked, pacing, noAnswer, modelWait, serviceWait, cooldown, idle, down };
   }
 
   private timeLine(): string {
@@ -399,6 +405,7 @@ class Report {
       `waited for SonarQube or GitHub to answer the scout or plan ${duration(split.noAnswer)}`,
       ...(split.modelWait > 0 ? [`waited for the model ${duration(split.modelWait)}`] : []),
       ...(split.serviceWait > 0 ? [`waited out SonarQube or GitHub outages ${duration(split.serviceWait)}`] : []),
+      ...(split.cooldown > 0 ? [`cooled down after jobs in a row got no usable answer ${duration(split.cooldown)}`] : []),
       `idle ${duration(split.idle)}`,
       `down ${duration(split.down)}`,
     ];

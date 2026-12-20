@@ -2,6 +2,7 @@ export const STOP_EXIT_CODES = {
   window_closed: 0,
   operator_stop: 0,
   preflight_failed: 2,
+  // No longer asked: the circuit cools down (`circuit.cooldown`). Kept so that a night an older crew closed reads right.
   circuit_open: 3,
   crash_loop: 3,
   fatal: 4,

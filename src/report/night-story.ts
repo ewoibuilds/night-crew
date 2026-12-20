@@ -214,7 +214,7 @@ export interface TimelinePoint {
   readonly label: string;
   readonly endMs?: number;
   readonly pr?: number;
-  readonly wait?: "pacing" | "scout" | "model" | "service";
+  readonly wait?: "pacing" | "scout" | "model" | "service" | "cooldown";
   /** For an outage of SonarQube or GitHub: the service. Absent for the model. */
   readonly service?: string;
 }
@@ -269,7 +269,7 @@ export interface ServiceOutage extends Outage {
 }
 
 export interface WaitSpan {
-  readonly kind: "pacing" | "scout" | "model" | "service" | "idle";
+  readonly kind: "pacing" | "scout" | "model" | "service" | "cooldown" | "idle";
   readonly from: number;
   readonly to: number;
 }
@@ -282,6 +282,7 @@ const WAIT_KINDS: Readonly<Record<string, WaitSpan["kind"]>> = {
   "model.wait": "model",
   "outage.wait": "service",
   "http.limited": "service",
+  "circuit.cooldown": "cooldown",
   "crew.idle": "idle",
 };
 
@@ -1358,11 +1359,12 @@ export class NightStory {
   }
 }
 
-const WAIT_WORDS: Readonly<Record<"pacing" | "scout" | "model" | "service", string>> = {
+const WAIT_WORDS: Readonly<Record<"pacing" | "scout" | "model" | "service" | "cooldown", string>> = {
   pacing: "waiting for pacing or a used-up limit",
   scout: "waiting for SonarQube or GitHub",
   model: "waiting for the model",
   service: "waiting out an outage of SonarQube or GitHub",
+  cooldown: "cooling down after jobs in a row got no usable answer",
 };
 
 /**

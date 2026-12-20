@@ -202,7 +202,7 @@ test("a refusal or an answer that cannot be used parks the job as today, with no
   assert.equal(night.events("outage.started").length, 0);
 });
 
-test("a service that answers the probes but gives the same job no answer again parks it, and that counts toward the circuit", async (t) => {
+test("a service that answers the probes but gives the same job no answer again parks it, and that counts toward the circuit's cool-down", async (t) => {
   const night = TestNight.with(t, { 1: {}, 2: {}, 3: {}, 4: {} });
   const gate: QualityGate = {
     ...night.adapters.gate,
@@ -212,12 +212,12 @@ test("a service that answers the probes but gives the same job no answer again p
     ping: async () => undefined,
   };
   night.adapters = { ...night.adapters, gate };
-  assert.equal(await night.run(), "circuit_open");
-  assert.deepEqual(night.jobs().map(({ park }) => park), ["gate_unavailable", "gate_unavailable", "gate_unavailable", null]);
-  assert.equal(night.events("outage.started").length, 3, "each job waited once");
-  const note = String(night.events("crew.stop").at(-1)?.data?.["note"]);
-  assert.match(note, /an outside service that answers/);
-  assert.match(note, /retries and probes cannot help/);
+  assert.equal(await night.run(), "window_closed");
+  assert.deepEqual(night.jobs().map(({ park }) => park), ["gate_unavailable", "gate_unavailable", "gate_unavailable", "gate_unavailable"]);
+  assert.equal(night.events("outage.started").length, 4, "each job waited once");
+  const [cooldown] = night.events("circuit.cooldown");
+  assert.match(String(cooldown?.data?.["reason"]), /an outside service that answers/);
+  assert.match(String(cooldown?.result), /the crew starts no job for 20 minutes, until .*, then carries on$/u);
   assert.match(String(night.events("job.state").find(({ data }) => data?.["park"] === "gate_unavailable")?.data?.["note"]), /answered the probes but gave this job no answer again/);
 });
 

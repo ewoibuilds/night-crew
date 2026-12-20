@@ -155,10 +155,13 @@ leftover processes, asks the outside services what really happened, and goes on 
 ## A night in rounds
 
 A night is a series of rounds of scout, plan and jobs. When the jobs of a round have ended, the next round starts. The
-night ends when its window closes, when the operator stops it, when an outside service that answers its probes still
-gives three jobs in a row no usable answer (`circuit_open`: retries and probes cannot help), when Tirion denies a
-permission in three jobs in a row, or on an error that cannot be explained. Running out of work or of a limit does not
-end it, and neither does an outage of SonarQube or GitHub.
+night ends when its window closes, when the operator stops it, on a refused credential, when Tirion denies a permission
+in three jobs in a row, on the crew's own crash-loop guard, or on an error that cannot be explained (a broken
+invariant). Running out of work or of a limit does not end it, and neither does an outage of SonarQube or GitHub.
+Counting never ends it either: when an outside service that answers still gives three jobs in a row no usable answer
+(for example three gate readings whose analysis did not arrive in time because a CI queue is slow), the crew writes
+`circuit.cooldown` (reason, minutes), starts no job for `circuitCooldownMs` (20 minutes, never past the window), starts
+the count again and carries on. The Morning Report counts that time apart from working time.
 
 - **One job per file in each round.** After a merge the file has changed, so the other issues in that file are planned
   in a later round, against the new file.
@@ -191,7 +194,7 @@ end it, and neither does an outage of SonarQube or GitHub.
   one plain Slack message, no new job and no merge. The crew probes the service with one cheap GET after about 1, 2, 5,
   10, then every 15 minutes, with jitter and never past the window. The first answer writes `outage.ended` (service,
   start, end, minutes, probes) and the job goes on from where it stopped. A refusal (4xx) or an answer that was read and
-  was bad parks the job as before. An outage never counts toward `circuit_open`; a job that gets no answer again right
+  was bad parks the job as before. An outage never counts toward the circuit's cool-down; a job that gets no answer again right
   after the service answered the probes is parked and does count. An outage that lasts to the window's end ends the
   night with `window_closed`. If main's gate could not be read after a merge (no answer or no analysis in time), the
   crew holds merges with its own text in `state/HOLD_MERGES`; after an outage it reads main's gate again and lifts only
@@ -202,7 +205,7 @@ end it, and neither does an outage of SonarQube or GitHub.
   seconds and the header that set it. A service still limited after 3 waits, or asking for a wait over 300 s, is an
   outage of that service as above, except that the first probe waits for the reset time the headers named. The job
   keeps its state and is never parked for a limit, however often it comes back, and a limit never counts toward
-  `circuit_open`.
+  the circuit's cool-down.
 - **Limits.** Once a limit is used up, no new job starts and the crew watches until the window closes. The stop note
   names every used-up limit and when it was reached. The counts come from the database, so a restart resets nothing.
   The window also counts from the start of the run in the database.
@@ -477,7 +480,7 @@ decision.
 |---|---|
 | 0 | `window_closed`, `operator_stop` |
 | 2 | `preflight_failed`, or another crew is already running |
-| 3 | `circuit_open`, `crash_loop` |
+| 3 | `crash_loop`, or `circuit_open` of a night an older crew closed (the crew now cools down instead) |
 | 4 | `fatal` |
 | 5 | `stalled` |
 
@@ -757,7 +760,7 @@ shows the journal.
 | Exit 2: `preflight_failed`, or the lock is held | Restarts after 30 s, with a longer pause each time, up to 5 minutes |
 | A crash or a kill (a signal) | Restarts the same way, and the crew resumes the night from SQLite |
 | Exit 5: `stalled` | Restarts the same way, and the crew resumes the job from its last checkpoint. Three in a row without a new checkpoint are a crash loop |
-| Exit 3: `circuit_open`, `crash_loop`. Exit 4: `fatal` | Never restarts. The crew wrote its own report |
+| Exit 3: `crash_loop` (or an older crew's `circuit_open`). Exit 4: `fatal` | Never restarts. The crew wrote its own report |
 | More than 5 starts in an hour, or no Node | The unit stays failed, and `night-crew-down.service` writes the crew-down record |
 
 **Reboot.** `night-crew-boot.service` runs `night-open`. It starts the crew only when the newest night is unfinished and
