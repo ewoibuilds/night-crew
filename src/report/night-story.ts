@@ -1054,7 +1054,7 @@ export class NightStory {
     const supersededSteps = this.named("step.done").filter(({ data }) => typeof data?.["covered_by"] === "string");
     const numbers = [...known, ...supersededSteps].map(({ data }) => data?.["pr"]);
     const pullRequests = [...new Set(numbers.filter((pr): pr is number => Number.isInteger(pr)))].sort((a, b) => a - b);
-    return { issues: [...issues].sort(), jobs: covered.length, pullRequests };
+    return { issues: [...issues].sort((a, b) => (a < b ? -1 : Number(a > b))), jobs: covered.length, pullRequests };
   }
 
   /** "Already had a pull request: 1 issue (AZ-1), pull request 25.", or nothing when there is none. */

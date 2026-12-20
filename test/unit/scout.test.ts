@@ -232,7 +232,7 @@ test("a held job whose pull request was closed without a merge lets a new job st
   changeFileOnMain(night, PR_ONLY_FILE, "# another merge");
 
   assert.equal(await night.run(), "window_closed");
-  assert.deepEqual(jobStates(night).sort(), ["HELD_FOR_PERSON", "HELD_FOR_PERSON"], "the new job opened pull request 2");
+  assert.deepEqual(jobStates(night).sort((a, b) => (a < b ? -1 : Number(a > b))), ["HELD_FOR_PERSON", "HELD_FOR_PERSON"], "the new job opened pull request 2");
   assert.deepEqual(night.world.state.pullRequests.map(({ number, status }) => [number, status]), [[1, "closed"], [2, "open"]]);
   assert.deepEqual(lastNight(night, "scout.known").filter(({ data }) => data?.["round"] === 1), []);
 });
