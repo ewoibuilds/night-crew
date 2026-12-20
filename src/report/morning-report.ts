@@ -171,8 +171,13 @@ class Report {
     const items = this.story.needsYou(this.v);
     return list(
       items.map(({ text, links }) => `${text}${markdownLinks(links, this.links)}`),
-      NOTHING_NEEDS_YOU,
+      this.calm(),
     );
+  }
+
+  /** The Needs-you line when no item needs a person: what needs a look, else the calm words. */
+  private calm(): string {
+    return this.story.needsALook(this.v) ?? NOTHING_NEEDS_YOU;
   }
 
   private wentWrong(): string[] {
@@ -206,6 +211,7 @@ class Report {
       return count === undefined ? "not read" : String(count);
     };
     const needs = this.story.needsYou(this.v);
+    const look = this.story.needsALook(this.v);
     const wrong = this.story.wentWrong(this.v);
     const well = this.story.wentWell();
     const also = this.story.alsoHappened(this.v);
@@ -224,7 +230,8 @@ class Report {
       critical,
       headline: this.headline(),
       tone: this.story.tone(),
-      needsYou: { empty: needs.length === 0, items: needs.length === 0 ? [{ text: NOTHING_NEEDS_YOU }] : needs },
+      needsYou: { empty: needs.length === 0, items: needs.length === 0 ? [{ text: this.calm() }] : needs },
+      ...(look === undefined ? {} : { look }),
       wentWrong: { empty: wrong.length === 0, items: textItems(wrong.length === 0 ? [NOTHING_WENT_WRONG] : wrong) },
       wentWell: { empty: well.length === 0, items: textItems(well.length === 0 ? [NOTHING_WENT_WELL] : well) },
       alsoHappened: also,
@@ -256,7 +263,7 @@ class Report {
         { label: "Cost", value: tokens.cost() },
       ],
       sections: [
-        { id: "needs", title: "Needs you", lines: (needs.length === 0 ? [{ text: NOTHING_NEEDS_YOU }] : needs).map(bullet) },
+        { id: "needs", title: "Needs you", lines: (needs.length === 0 ? [{ text: this.calm() }] : needs).map(bullet) },
         { id: "wrong", title: "What went wrong", lines: wrong.length === 0 ? [NOTHING_WENT_WRONG, ...(close === undefined ? [] : [close])] : wrong.map((text) => `• ${text}`) },
         {
           id: "done",
@@ -435,6 +442,8 @@ export interface NightMoments {
 /** The figures and lines of a report, read from the log only. Part of no Markdown text. Values are on one line, unescaped. */
 export interface ReportFacts {
   readonly runId: string;
+  /** One short sentence on what needs a look when no item needs a person; with it the calm words are never written. */
+  readonly look?: string;
   readonly stop?: { readonly reason: string; readonly time: string };
   /** Jobs merged. Words say "fixed" only when SonarQube's before and after reads agree (`sonarAgrees`). */
   readonly fixed: number;

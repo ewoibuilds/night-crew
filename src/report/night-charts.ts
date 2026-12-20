@@ -209,6 +209,8 @@ export const flagsToCheck = (flags: readonly Flag[]): Flag[] => flags.filter(({ 
 export interface ClosingFacts {
   readonly charts: { readonly flags: readonly Flag[] };
   readonly needsYou: { readonly empty: boolean; readonly items: readonly { readonly text: string }[] };
+  /** What needs a look when nothing needs a person urgently (`NightStory.needsALook`). */
+  readonly look?: string;
 }
 
 /**
@@ -216,12 +218,12 @@ export interface ClosingFacts {
  * count and the first, which is a critical one when there is one. Without flags (a report made by hand), the Needs-you
  * count says it.
  */
-export function closingLine({ charts, needsYou }: ClosingFacts): string {
+export function closingLine({ charts, needsYou, look }: ClosingFacts): string {
   const check = flagsToCheck(charts.flags);
   const [first] = check;
   if (first === undefined) {
     const urgent = needsYou.empty ? 0 : needsYou.items.length;
-    return urgent === 0 ? NOTHING_NEEDS_YOU : `${plural(urgent, "thing")} ${urgent === 1 ? "needs" : "need"} you.`;
+    return urgent === 0 ? (look ?? NOTHING_NEEDS_YOU) : `${plural(urgent, "thing")} ${urgent === 1 ? "needs" : "need"} you.`;
   }
   return check.length === 1 ? `One thing to check: ${first.title.toLowerCase()}.` : `${check.length} things to check, first: ${first.title}.`;
 }
@@ -511,6 +513,8 @@ export class ChartFacts {
         suggestion: `${v(found.advice)}; ${RULE_TABLE_NOTE}`,
       });
     }
+    const look = this.story.needsALook(v);
+    if (needs.length === 0 && flags.length === 0 && look !== undefined) flags.push({ level: "warning", title: "Worth a look", why: look.replace(/^Worth a look: /u, ""), suggestion: "read the night's sections before the next night" });
     if (needs.length === 0 && flags.length === 0) flags.push({ level: "good", title: NOTHING_NEEDS_YOU, why: "no critical line, no held pull request, no park for a person and no open outage", suggestion: "nothing to do" });
     return flags.map((flag, index) => ({ flag, index })).sort((a, b) => LEVEL_RANK[a.flag.level] - LEVEL_RANK[b.flag.level] || a.index - b.index).map(({ flag }) => flag);
   }

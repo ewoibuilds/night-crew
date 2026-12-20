@@ -87,7 +87,7 @@ test("a Done line in Slack names the candidate and the update with retest", () =
   ];
   const lines = linesOf(message(events, "window_closed"));
   const done = lines.find((text) => text.includes("merged in pull request 4")) ?? "";
-  assert.match(done, /; candidate 2 of 2; candidate 1 failed because the Reviewer refused the candidate; updated to the latest main and retested$/u, lines.join("\n"));
+  assert.match(done, /; candidate 2 of 2; candidate 1 failed because the Reviewer refused the candidate; updated to the latest main and retested\. Attempt 1 \(commit not recorded\) failed the review; attempt 2 fixed it\.$/u, lines.join("\n"));
 });
 
 test("the At a glance fields come first, with figures from the log", () => {
@@ -104,7 +104,7 @@ test("the At a glance fields come first, with figures from the log", () => {
       "*Jobs parked*\n1",
       "*Critical items*\n2",
       "*Run time*\n50 min",
-      "*Cost*\nnot reported",
+      "*Cost*\nnot recorded",
     ],
   );
 });
@@ -130,7 +130,7 @@ test("only a window_closed stop is the Morning Report; any other is a stop repor
   assert.equal(message(calm, "window_closed").blocks[0]?.text?.text, ":white_check_mark: Ewoibuilds Night Crew: Morning Report");
   assert.equal(
     message(calm, "window_closed").text,
-    ":white_check_mark: Ewoibuilds Night Crew: Morning Report: Cut short: the log ends at 20:00 EAT with no recorded stop; before that the crew merged 0 fixes, and the after count was not read, no job was parked, and nothing needs you urgently.",
+    ":white_check_mark: Ewoibuilds Night Crew: Morning Report: Cut short: the log ends at 20:00 EAT with no recorded stop; before that the crew merged 0 fixes, and the after count was not read, no job was parked, and nothing is urgent, but something needs a look.",
     "the headline is the fact line",
   );
   assert.equal(message(calm, "window_closed").attachments?.[0]?.color, "#2EB67D");
