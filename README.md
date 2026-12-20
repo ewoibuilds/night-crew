@@ -178,7 +178,11 @@ the count again and carries on. The Morning Report counts that time apart from w
   crew writes `scout.wait` with the error and the next try, and tries the same round again after 1, 2, 4 and 8 minutes,
   then every 15 minutes (`scoutRetryMs`), while the window is open. This never ends the night.
 - **The model cannot be reached.** A Fixer or Reviewer run that ends without success before the model answered any
-  request (no model step, no token count, a `failed` event) is `model_unavailable`: the attempt is discarded as not
+  request (no model step, no token count, a `failed` event) is `model_unavailable`. So is a failed run, even after
+  model steps, whose `failed` event carries Tirion's words for a Claude plan whose usage limit is reached ("quota
+  exhausted; resets in", "the stated reset ... has passed", "out of quota") or whose sign-in lapsed ("Claude Code isn't
+  signed in", "not a Claude plan"); the reason names the limit or the sign-in in the crew's own words. In each case
+  the attempt is discarded as not
   started, the job goes back to PLANNED and no Fixer run is counted. Such a return never counts toward the circuit and
   is never a failure of the rule in the outcomes memory, so an outage cannot push a rule toward a skip. The crew
   starts no job and probes the model every `modelProbeMs` (one model request with the Fixer's model, in a throwaway
