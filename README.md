@@ -206,6 +206,12 @@ the count again and carries on. The Morning Report counts that time apart from w
   outage of that service as above, except that the first probe waits for the reset time the headers named. The job
   keeps its state and is never parked for a limit, however often it comes back, and a limit never counts toward
   the circuit's cool-down.
+- **A merge with no clear answer.** When a merge (or the opening of a pull request) got no clear answer and the job was
+  parked with that intent still open, the crew asks GitHub again at the start of each round, and only asks: the call is
+  never sent again. A pull request merged at the tested head makes the job MERGED with GitHub's merge commit, after the
+  same check of main's gate as any merge. A pull request that exists is recorded on the job, which stays parked.
+  Anything else leaves the job parked and resolves the intent. No answer leaves both for the next round. Each check is
+  one `intent.reconciled` line.
 - **Limits.** Once a limit is used up, no new job starts and the crew watches until the window closes. The stop note
   names every used-up limit and when it was reached. The counts come from the database, so a restart resets nothing.
   The window also counts from the start of the run in the database.

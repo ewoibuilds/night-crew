@@ -18,7 +18,11 @@ ANALYSING > REVIEWING FIXING PARKED QUARANTINED
 REVIEWING > GATE_OK FIXING PLANNED PARKED QUARANTINED
 GATE_OK > PR_OPEN PARKED QUARANTINED
 PR_OPEN > MERGED HELD_FOR_PERSON PARKED QUARANTINED
+PARKED > MERGED
 `;
+
+/** The one way out of a finished state: a merge whose call got no clear answer, which GitHub later shows as done. */
+const LATE_MERGE: JobState = "PARKED";
 
 const expected = new Map(
   ALLOWED.trim()
@@ -39,7 +43,7 @@ for (const from of JOB_STATES) {
 
 test("finished states lead nowhere, and only working states can be resumed from a checkpoint", () => {
   for (const state of JOB_STATES) {
-    assert.equal(TRANSITIONS[state].length === 0, isTerminal(state), state);
+    assert.equal(TRANSITIONS[state].length === 0, isTerminal(state) && state !== LATE_MERGE, state);
     assert.equal(NEXT_STEPS[state] !== undefined, isActive(state), state);
   }
 });

@@ -7,6 +7,7 @@ import {
 import { NoAnswerError } from "../adapters/ask.js";
 import { GitError } from "../adapters/types.js";
 import { countOpenIssues } from "../agents/scout.js";
+import { reconcileUnsettled } from "../resume/reconcile-intents.js";
 import { autonomyOfJob, autonomyReason } from "../config/autonomy.js";
 import { isActive, type ParkReason } from "../domain/states.js";
 import { passed } from "../domain/step-result.js";
@@ -174,6 +175,7 @@ async function workInRounds(services: CrewServices): Promise<void> {
   const noticed = new Set<string>();
   let inARow: InARow = { unanswered: 0, denied: 0 };
   let scoutTries = 0;
+  let reconciledRound: number | undefined;
   while (stop.request === undefined) {
     if (nowMs(services) >= windowEnd(services)) {
       stop.ask({ reason: "window_closed", note: windowNote(services) });
@@ -190,6 +192,12 @@ async function workInRounds(services: CrewServices): Promise<void> {
       continue;
     }
     const { round, idleUntil } = await roundNow(services);
+    // A merge or a pull request of a parked job that got no clear answer: GitHub is asked again, once a round.
+    if (round.number !== reconciledRound) {
+      reconciledRound = round.number;
+      await reconcileUnsettled(services);
+      if (stop.request !== undefined) break;
+    }
     if (idleUntil !== undefined) {
       const data = { round: round.number, until: isoTime(idleUntil) };
       journal.write({ agent: "supervisor", event: "crew.idle", result: `nothing to do, the next scout is at ${data.until}`, data });

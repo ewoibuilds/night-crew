@@ -21,7 +21,9 @@ export const TRANSITIONS: Readonly<Record<JobState, readonly JobState[]>> = {
   PR_OPEN: ["MERGED", "HELD_FOR_PERSON", ...STOPPED],
   MERGED: [],
   HELD_FOR_PERSON: [],
-  PARKED: [],
+  // Only when GitHub shows that the pull request of a merge whose call got no clear answer was merged at the tested
+  // head (`reconcileUnsettled`). Nothing else leaves PARKED.
+  PARKED: ["MERGED"],
   SUPERSEDED: [],
   QUARANTINED: [],
 };
