@@ -5,7 +5,7 @@ import { localDate, localTime } from "./local-time.js";
 import type { ReportFacts } from "./morning-report.js";
 import { NOT_RECORDED, type TimelinePoint } from "./night-story.js";
 import { NightPanels } from "./night-panels.js";
-import { hours, LABEL, money, TONE_CHIP, W, windowAndWorking, type DashboardOptions } from "./page-parts.js";
+import { hours, LABEL, money, n, placeLabels, TONE_CHIP, W, windowAndWorking, type DashboardOptions } from "./page-parts.js";
 
 export { DASHBOARD_CSP, escapeHtml } from "./html.js";
 export { PageParts, type DashboardOptions } from "./page-parts.js";
@@ -13,8 +13,6 @@ export { PageParts, type DashboardOptions } from "./page-parts.js";
 export const VERIFY = "node dist/src/main.js verify-log";
 const LEFT = 16;
 const RIGHT = W - 16;
-/** About how wide one character of a label is, in SVG units. */
-const CHAR = LABEL * 0.56;
 
 /** The night page's groups, in reading order: what needs me, what happened, how it compares, the detail. */
 export const NIGHT_SECTIONS: readonly NavItem[] = [
@@ -162,18 +160,11 @@ class Page extends NightPanels {
     );
   }
 
-  /** PR labels above their merges; a label closer to the last shown one than their widths is left out, its title stays. */
+  /** PR labels above their merges, placed so none overlaps another or leaves the drawing; a left-out one keeps its title. */
   private prLabels(timeline: readonly TimelinePoint[], x: (ms: number) => number): string {
-    let lastEnd = Number.NEGATIVE_INFINITY;
-    return timeline
-      .filter(({ kind }) => kind === "merge")
-      .flatMap(({ ms, label }) => {
-        const at = x(ms);
-        const half = (label.length * CHAR) / 2;
-        if (at - half < lastEnd + 8) return [];
-        lastEnd = at + half;
-        return [`<text x="${at}" y="62" font-size="${LABEL}" text-anchor="middle" aria-hidden="true">${this.v(label)}</text>`];
-      })
+    const merges = timeline.filter(({ kind }) => kind === "merge").map((point) => ({ item: point, text: this.v(point.label), x: x(point.ms) }));
+    return placeLabels(merges, 0, W)
+      .map(({ text, at }) => `<text x="${n(at)}" y="62" font-size="${LABEL}" text-anchor="middle" aria-hidden="true">${text}</text>`)
       .join("");
   }
 
