@@ -35,7 +35,9 @@ export async function breakCandidate(run: JobRun): Promise<StepResult> {
   const outcome = await services.adapters.behaviour.compare(context, { baseSha, candidateSha }, memoryOf(run));
   const ms = Math.round(performance.now() - started);
   const known = BEHAVIOUR_VERDICTS.find((name) => name === outcome.verdict) ?? "not_run";
-  const data = { attempt_id: attempt.id, behaviour: known, checks: "behaviour", check_ms: String(ms) };
+  const notes = typeof outcome.notes === "string" && outcome.notes.trim() !== "" ? { behaviour_notes: outcome.notes } : {};
+  // The Breaker's notes, already masked and cut, go into the log for the decision card and the report.
+  const data = { attempt_id: attempt.id, behaviour: known, checks: "behaviour", check_ms: String(ms), ...notes };
   const extra = { details: { behaviour: known }, data };
   if (known === "broken") {
     return failedAttempt(attempt.id, brokenReason(outcome.failedTests ?? []), [{ source: "breaker", text: outcome.notes }], extra);

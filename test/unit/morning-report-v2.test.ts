@@ -365,6 +365,24 @@ test("the night page: a dated title, short tiles, an HTML legend, a scrolling st
   assert.equal([...crowded.matchAll(/<title>[^<]*merged: PR \d+<\/title>/gu)].length, 6, "every merge keeps its title");
 });
 
+test("the night page's Behaviour cell shows the Breaker's notes after the verdict, filtered", () => {
+  const withBreak = (notes: string): LogLine[] => [
+    ...GOOD_NIGHT.slice(0, 2),
+    line("00:09", "step.done", "break: passed", { step: "break", behaviour: "not_covered", checks: "behaviour", check_ms: "5", behaviour_notes: notes }, "A"),
+    ...GOOD_NIGHT.slice(2),
+  ];
+  const facts = reportFacts(withBreak("no library code changed: the change touches only tests"), "UTC", { links: LINKS });
+  assert.equal(facts.changes[0]?.behaviourNote, "no library code changed: the change touches only tests");
+  assert.ok(dashboard(facts).includes('<td>not covered <span class="muted">no library code changed: the change touches only tests</span></td>'));
+  const held = reportFacts(withBreak("the base's tests pass against the change and ran 1 of its 1 changed library line."), "UTC", { links: LINKS });
+  assert.equal(held.changes[0]?.behaviourNote, "the base's tests pass against the change and ran 1 of its 1 changed library line");
+  for (const notes of ["see https://example.invalid", "<script>x</script>", "y".repeat(161), "run A failed in /home/me/arrow"]) {
+    const hostile = reportFacts(withBreak(notes), "UTC", { links: LINKS });
+    assert.equal(hostile.changes[0]?.behaviourNote, undefined, notes);
+    assert.ok(dashboard(hostile).includes("<td>not covered</td>"), notes);
+  }
+});
+
 test("the headline says fixed only when SonarQube agrees, else merged with what SonarQube shows", () => {
   const night = (before: number | undefined, after: number | undefined, count: number): LogLine[] => [
     line("00:00", "crew.start", "new run"),

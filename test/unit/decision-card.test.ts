@@ -239,6 +239,35 @@ test("a fact the crew did not record reads not recorded, and the card is still b
   assert.match(card({ checks: [{ name: "ruff", ms: undefined }] }), /\n\| Check ruff \| passed \| time not recorded \|\n/);
 });
 
+test("the behaviour row names the verdict and shows the Breaker's notes after it, filtered; only broken fails", () => {
+  const row = (facts: Partial<CardFacts>): string | undefined => rowsOf(card(facts)).find((line) => line.startsWith("| Behaviour proof "));
+  assert.equal(
+    row({ behaviour: "held", behaviourNotes: "the base's tests pass against the change and ran 1 of its 1 changed library line.", behaviourMs: 4_200 }),
+    "| Behaviour proof | held | the base's tests pass against the change and ran 1 of its 1 changed library line; 4.2 s |",
+  );
+  assert.equal(
+    row({ behaviour: "not_covered", behaviourNotes: "no library code changed: the change touches only tests", behaviourMs: 0 }),
+    "| Behaviour proof | not covered | no library code changed: the change touches only tests; only broken stops a merge; 0.0 s |",
+  );
+  assert.equal(
+    row({ behaviour: "not_run", behaviourNotes: "run B timed out after 600 s", behaviourMs: 600_100 }),
+    "| Behaviour proof | not run | run B timed out after 600 s; only broken stops a merge; 600.1 s |",
+  );
+  assert.equal(
+    row({ behaviour: "broken", behaviourNotes: "1 base test that passed on the base fails on the change: tests/test_core.py::test_value." }),
+    "| Behaviour proof | failed | broken: 1 base test that passed on the base fails on the change: tests/test\\_core.py::test\\_value |",
+  );
+  assert.equal(row({ behaviour: "broken" }), "| Behaviour proof | failed | broken: a base test that passed on the base fails on the change |");
+  assert.equal(row({ behaviour: "not_covered" }), "| Behaviour proof | not covered | no changed line was shown to run; only broken stops a merge |");
+  assert.equal(row({ behaviour: null }), "| Behaviour proof | not run | the behaviour check gave no verdict; only broken stops a merge |");
+  for (const notes of ["see https://example.invalid", "a|b <!channel>", "x".repeat(161), "run A failed in /home/me/arrow/tests", "hidden-value timed out"]) {
+    const body = pullRequestBody({ ...CARD_FACTS, behaviour: "not_run", behaviourNotes: notes }, createMask(["hidden-value"]));
+    assert.ok(body.includes("| Behaviour proof | not run | the behaviour check gave no verdict; only broken stops a merge |"), notes);
+    assert.ok(!body.includes(notes), notes);
+  }
+  assert.ok(!card({ behaviour: "not_covered" }).includes("not a floor today"));
+});
+
 test("a gate reading of another commit counts as not recorded, and the gate row names the commit it was read on", () => {
   const other = "0".repeat(40);
   assert.match(card({ gate: { status: "OK", sha: other } }), /\n\| SonarQube gate \| not recorded \|/);

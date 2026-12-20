@@ -3,7 +3,9 @@ import { behaviourWords } from "../domain/behaviour.js";
 import { criticalJob, isPolicySkippedCritical, type CriticalJob } from "../domain/critical-jobs.js";
 import { commitUrl, issueUrl, prNumberOf, pullRequestUrl, rulePageUrl, shortShaOf, type LinkSettings } from "../domain/links.js";
 import { redThenGreenLine } from "../domain/red-attempt.js";
+import { fittingReason } from "../domain/shown-reason.js";
 import { isCriticalPark, PARK_REASONS, type ParkReason } from "../domain/states.js";
+import { hidePaths } from "../notify/blocks.js";
 import { MAIN_RED_FIX } from "../process/hold-merges.js";
 import type { LogLine } from "../runlog/chain.js";
 import { isPickReason, NOTHING_TO_RANK, PICK_REASON_WORDS, type PickReason } from "../store/rankings.js";
@@ -197,6 +199,8 @@ export interface ReportChange {
   readonly updated: boolean;
   /** The behaviour verdict in words. */
   readonly behaviour: string;
+  /** The Breaker's notes on that verdict, when they were recorded and pass the reason filter. */
+  readonly behaviourNote?: string;
 }
 
 export type TimelineKind = "start" | "merge" | "park" | "critical" | "restart" | "wait" | "outage" | "stop";
@@ -343,6 +347,16 @@ export class NightStory {
       if (job !== null && data?.["step"] === "break" && typeof data["behaviour"] === "string") found.set(job, data["behaviour"]);
     }
     return found;
+  }
+
+  /**
+   * The notes of a job's last `break` step, when they pass the reason filter. The log is masked when written, so nothing
+   * is masked again here, and a closing full stop is dropped.
+   */
+  private behaviourNote(job: string | null): string | undefined {
+    const notes = job === null ? undefined : this.stepData(job, "break").at(-1)?.["behaviour_notes"];
+    if (typeof notes !== "string" || hidePaths(notes) !== notes) return undefined;
+    return fittingReason(notes, (text) => text)?.replace(/\.$/u, "");
   }
 
   private merged(): LogLine[] {
@@ -606,6 +620,7 @@ export class NightStory {
       const before = typeof number === "number" && job !== null ? this.stepData(job, "decide").findLast((step) => step["candidate"] === number - 1) : undefined;
       const failed = before?.["candidate_failed"];
       const failedSha = before?.["candidate_sha"];
+      const note = this.behaviourNote(job);
       return {
         jobId: job,
         prText: oneLine(data?.["pr"]),
@@ -626,6 +641,7 @@ export class NightStory {
         ...(typeof failedSha === "string" ? { candidateFailedSha: failedSha } : {}),
         updated: mergeStep?.["updated"] === true,
         behaviour: behaviourWords(job === null ? undefined : behaviours.get(job)),
+        ...(note === undefined ? {} : { behaviourNote: note }),
       };
     });
   }

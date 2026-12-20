@@ -9,6 +9,7 @@ import { limitText } from "../util/limit-text.js";
 import { BROKEN_REASON, testsOfBrokenReason } from "./behaviour.js";
 import { ISSUE, issueUrl, PROJECT, RULE, rulePageUrl, SHA } from "./links.js";
 import { redThenGreenLine } from "./red-attempt.js";
+import { shownReason } from "./shown-reason.js";
 
 /** The decision card is the pull request body. GitHub shows it whole; it stays well under its limit. */
 export const MAX_CARD_CHARS = 3_000;
@@ -50,6 +51,8 @@ export interface CardFacts {
   readonly behaviour: BehaviourVerdict | null;
   /** How long the Breaker's check took, when it was recorded. */
   readonly behaviourMs?: number;
+  /** The Breaker's notes in the crew's words, when they were recorded. Shown only when they pass the reason filter. */
+  readonly behaviourNotes?: string;
   /** The gate as read by the gate step, and the commit it was read on. */
   readonly gate?: { readonly status: string; readonly sha: string };
   readonly review?: { readonly approved: boolean; readonly model: string; readonly promptVersion: string; readonly reasons: number };
@@ -109,12 +112,22 @@ const lineCount = (count: number | undefined): string =>
 
 type Row = readonly [floor: string, result: string, detail: string];
 
-function behaviourRow(verdict: BehaviourVerdict | null, ms: number | undefined): Row {
+/** The words merges follow for a verdict other than held or broken. */
+export const ONLY_BROKEN_STOPS = "only broken stops a merge";
+
+/** The Breaker's notes when they pass the reason filter, without a closing full stop; else undefined. */
+function behaviourNote(notes: string | undefined, mask: Mask): string | undefined {
+  if (notes === undefined || hidePaths(notes) !== notes) return undefined;
+  return shownReason(notes, mask)?.replace(/\.$/u, "");
+}
+
+function behaviourRow({ behaviour: verdict, behaviourMs: ms, behaviourNotes }: CardFacts, mask: Mask): Row {
   const time = ms === undefined ? "" : `; ${seconds(ms)}`;
-  if (verdict === "held") return ["Behaviour proof", "held", `the base's tests pass against the change and ran the changed lines${time}`];
-  if (verdict === "broken") return ["Behaviour proof", "broken", `a base test that passed on the base fails on the change${time}`];
-  if (verdict === "not_covered") return ["Behaviour proof", "warning", `not covered; reported, not a floor today${time}`];
-  return ["Behaviour proof", "warning", `not run; reported, not a floor today${time}`];
+  const note = behaviourNote(behaviourNotes, mask);
+  if (verdict === "held") return ["Behaviour proof", "held", `${note ?? "the base's tests pass against the change and ran the changed lines"}${time}`];
+  if (verdict === "broken") return ["Behaviour proof", "failed", `broken: ${note ?? "a base test that passed on the base fails on the change"}${time}`];
+  if (verdict === "not_covered") return ["Behaviour proof", "not covered", `${note ?? "no changed line was shown to run"}; ${ONLY_BROKEN_STOPS}${time}`];
+  return ["Behaviour proof", "not run", `${note ?? "the behaviour check gave no verdict"}; ${ONLY_BROKEN_STOPS}${time}`];
 }
 
 /** Escapes a recorded value for the table. The crew's own words are not passed through it. */
@@ -149,7 +162,7 @@ function plannerRows(planner: CardFacts["planner"]): Row[] {
   return [["Planner", "model-ranked", `picked for ${planner.reason}: ${PICK_REASON_WORDS[planner.reason]}`]];
 }
 
-function rowsOf(facts: CardFacts, v: Value): Row[] {
+function rowsOf(facts: CardFacts, v: Value, mask: Mask): Row[] {
   const guards: Row =
     facts.guards === undefined
       ? ["Guards", NOT_RECORDED, "the verify facts of this attempt were not found"]
@@ -157,7 +170,7 @@ function rowsOf(facts: CardFacts, v: Value): Row[] {
   return [
     guards,
     ...checkRows(facts.checks, v),
-    behaviourRow(facts.behaviour, facts.behaviourMs),
+    behaviourRow(facts, mask),
     gateRow(facts.gate, facts.headSha, v),
     reviewerRow(facts.review, v),
     ...plannerRows(facts.planner),
@@ -345,7 +358,7 @@ export function minimalCard(facts: CardFacts, mask: Mask): string {
  */
 export function pullRequestBody(facts: CardFacts, mask: Mask): string {
   const value = (text: string): string => plain(limitText(hidePaths(mask(text)), MAX_CELL_BYTES));
-  const table = ["| Floor | Result | Detail |", "|---|---|---|", ...rowsOf(facts, value).map((row) => `| ${row.join(" | ")} |`)];
+  const table = ["| Floor | Result | Detail |", "|---|---|---|", ...rowsOf(facts, value, mask).map((row) => `| ${row.join(" | ")} |`)];
   const body = [firstLine(facts, mask), "", ...summary(facts, mask), "", ...table, "", closingLine(facts), "", footer(facts)].join("\n");
   return [...body].length <= MAX_CARD_CHARS ? body : minimalCard(facts, mask);
 }

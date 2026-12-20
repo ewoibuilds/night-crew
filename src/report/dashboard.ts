@@ -218,7 +218,9 @@ class Page extends NightPanels {
         `<code>${this.v(change.file)}</code>`,
         ...(withLine ? [change.line === undefined ? this.notRecorded() : String(change.line)] : []),
         change.candidate === undefined ? this.notRecorded() : `${change.candidate.number} of ${this.v(change.candidate.of)}`,
-        change.behaviour === "not run" ? "no check ran" : this.v(change.behaviour),
+        `${change.behaviour === "not run" ? "no check ran" : this.v(change.behaviour)}${
+          change.behaviourNote === undefined ? "" : ` <span class="muted">${this.v(change.behaviourNote)}</span>`
+        }`,
         this.v(this.time(change.mergedAt)),
         change.commitUrl === undefined || change.commit === undefined ? this.notRecorded() : this.linkOr({ label: change.commit, url: change.commitUrl }),
         change.issueUrl === undefined ? this.notRecorded() : this.linkOr({ label: "issue", url: change.issueUrl }, change.issue),
