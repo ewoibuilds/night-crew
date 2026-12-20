@@ -6,6 +6,19 @@ export const PICK_REASONS = ["high_severity", "proven_rule", "quick_win", "sprea
 
 export type PickReason = (typeof PICK_REASONS)[number];
 
+/** The reason of a round the rules ranked because no job was eligible. It says nothing about the model. */
+export const NOTHING_TO_RANK = "there was no eligible job to rank";
+
+/** Each reason code in plain words, for the sign-off, the briefing and the decision card. */
+export const PICK_REASON_WORDS: Readonly<Record<PickReason, string>> = {
+  high_severity: "its SonarQube severity is high",
+  proven_rule: "its rule has merged before",
+  quick_win: "it is a small test or docs change",
+  spread_files: "no recent job touched its file",
+  after_failure_lower: "its rule failed before, so it goes later",
+  other: "the model gave another reason",
+};
+
 export const isPickReason = (value: unknown): value is PickReason => PICK_REASONS.some((reason) => reason === value);
 
 export interface Pick {

@@ -11,6 +11,7 @@ import { RULE_PROVIDER_ID } from "../../src/omega/rule-provider.js";
 import { ModelAnswerError, TIRION_MODEL_PROVIDER_ID, TirionModelProvider } from "../../src/omega/tirion-model-provider.js";
 import { TIRION_ENV_NAMES } from "../../src/adapters/tirion-process.js";
 import { PICK_REASONS } from "../../src/store/rankings.js";
+import { handoverLines } from "../../src/report/voice.js";
 import { FAKE_PLANNER_MODEL, factsOf, fakePlanner, PLANNER_TOKENS } from "../fakes/planner.js";
 import { GOOD } from "../fakes/world.js";
 import { issue, TestNight } from "../support/night.js";
@@ -213,6 +214,16 @@ test("the model's order decides which planned job runs first, and its line names
   for (const line of others) assert.deepEqual([line.result, line.data?.["reason"]], ["rules_only", "there was no eligible job to rank"]);
   assert.equal(night.world.calls("planner").length, 1, "the model is asked only for a round with jobs to rank");
   assert.deepEqual(night.events("invariant.broken"), []);
+
+  const report = night.report();
+  const signOff = "Planner (Omega, model-ranked): ranked 6 jobs; first python:S1481 in library/module_6.py because its SonarQube severity is high.";
+  assert.ok(report.includes(signOff), report);
+  assert.match(report, /\n- Planner: 300 tokens in 1 run, estimated \$0\.00 at API prices\n/);
+  const cards = new Map(night.world.state.pullRequests.map(({ branch, body }) => [branch, body ?? ""]));
+  const card = [...cards].find(([branch]) => branch.includes("az-6") || branch.includes("AZ-6"))?.[1] ?? [...cards.values()].join("\n");
+  assert.match(card, /\n\| Planner \| model-ranked \| picked for high_severity: its SonarQube severity is high \|\n/);
+  const tally = { planner: { ranked: 6, first: { rule: "python:S1481", file: "library/module_6.py", reason: "quick_win" as const } } };
+  assert.deepEqual(handoverLines(tally), [["Planner", "Planner. I ranked 6 jobs with the model and put an unused local variable first, because it is a small test or docs change."]]);
 });
 
 test("the model only sees the crew's facts: no SonarQube message and no code", async (t) => {
@@ -255,6 +266,10 @@ for (const mode of ["fail", "junk"] as const) {
     assert.equal(first?.data?.["picked"], "");
     assert.equal(first?.data?.["tokens"], PLANNER_TOKENS, "the failed run's spend still counts");
     assert.doesNotMatch(JSON.stringify(night.events()), /I would start with the first job/, "no model text in the log");
+    assert.ok(night.report().includes(`Planner (Omega): ranked by rules only: ${reason}.`));
+    const card = night.world.state.pullRequests[0]?.body ?? "";
+    assert.match(card, /\n\| Planner \| rules only \| the round was ranked by the rules alone \|\n/);
+    assert.deepEqual(handoverLines({ planner: { ranked: 0, rulesOnly: { rounds: 1, reason } } }), [["Planner", `Planner. I ranked by the rules only, because ${reason}.`]]);
   });
 }
 

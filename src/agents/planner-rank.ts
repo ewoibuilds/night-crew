@@ -5,20 +5,10 @@ import { createRole, createRuntime, ROLE_PROVIDERS } from "../omega/runtime.js";
 import { timeOf, type CrewServices } from "../omega/services.js";
 import { ModelAnswerError, TirionModelProvider } from "../omega/tirion-model-provider.js";
 import type { Job } from "../store/jobs.js";
-import { isPickReason, PICK_REASONS, type Pick, type PickReason, type RankSpend, type RoundRanking } from "../store/rankings.js";
+import { isPickReason, NOTHING_TO_RANK, PICK_REASONS, type Pick, type RankSpend, type RoundRanking } from "../store/rankings.js";
 
 /** The most jobs the model ranks in one round. The rest of the eligible jobs follow in rule order. */
 export const MAX_RANKED = 12;
-
-/** Each reason code in plain words, for the sign-off, the briefing and the decision card. */
-export const PICK_REASON_WORDS: Readonly<Record<PickReason, string>> = {
-  high_severity: "its SonarQube severity is high",
-  proven_rule: "its rule has merged before",
-  quick_win: "it is a small test or docs change",
-  spread_files: "no recent job touched its file",
-  after_failure_lower: "its rule failed before, so it goes later",
-  other: "of another reason the model gave",
-};
 
 /** One job the rules made eligible, with the crew's facts about it. No SonarQube message, no code, no repository text. */
 export interface RankCandidate {
@@ -203,7 +193,7 @@ export async function rankRound(
   const ask = services.adapters.planner;
   const base = { runId, round, picks: [], model: null, promptVersion: null, spend: [] };
   let ranking: Omit<RoundRanking, "at">;
-  if (candidates.length === 0) ranking = { ...base, result: "rules_only", reason: "there was no eligible job to rank" };
+  if (candidates.length === 0) ranking = { ...base, result: "rules_only", reason: NOTHING_TO_RANK };
   else if (ask === undefined) ranking = { ...base, result: "rules_only", reason: "no model is set up for the Planner" };
   else {
     const provider = new TirionModelProvider(ask, services.stop.cancel);
