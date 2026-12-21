@@ -204,10 +204,15 @@ class CrewPage extends NightPanels {
         : `Latest night: ${this.v(latest.first === undefined ? NOT_RECORDED : localDate(latest.first, this.options.timeZone))}, run <code>${this.v(latest.runId)}</code>`;
     const facts = latest?.facts;
     const totals = this.totals();
+    // As on the night page: the short title in the display size, the full sentence under it as the lead.
+    const short = facts?.title;
+    const headline = facts === undefined ? "" : this.v(short ?? facts.headline);
+    const lead = facts === undefined || short === undefined ? {} : { lead: this.v(facts.headline) };
     return hero({
       title: CREW_NAME,
       sub,
-      headline: facts === undefined ? "" : this.v(facts.headline),
+      headline,
+      ...lead,
       status: facts === undefined ? "" : chip(TONE_CHIP[facts.tone].level, TONE_CHIP[facts.tone].word),
       figures: [totals.nights, totals.merged, totals.removed, totals.success],
     });

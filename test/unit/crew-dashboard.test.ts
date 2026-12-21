@@ -250,7 +250,10 @@ test("history groups by the local day it shows, newest first; short ids; success
     assert.match(html, /code\.id\{white-space:nowrap;overflow-wrap:normal\}/u, "an id never breaks across lines");
     assert.equal([...html.matchAll(/<table>/gu)].length, [...html.matchAll(/<div class="scroll tablecard[^"]*"><table>/gu)].length, "every table sits in a card that scrolls sideways");
 
-    assert.match(html, /<p class="headline">Rough night: (?:[^<]|<span class="key">|<\/span>)*3 candidates in a row ended with exit code 1/u);
+    // As on the night page: the short title in the display size, the full sentence once under it as the lead.
+    const band = html.slice(html.indexOf('<header class="hero">'), html.indexOf("</header>"));
+    assert.match(band, /<p class="headline">Rough night, <span class="key">\d+<\/span> fix(?:es)? merged<\/p><p class="lead">Rough night: [^<]*3 candidates in a row ended with exit code 1[^<]*<\/p>/u);
+    assert.equal(band.split("3 candidates in a row ended with exit code 1").length, 2, "the full sentence once, as the lead");
     assert.match(sectionOf(html, "Flags now"), /<span class="chip serious">.*?Candidates failed in a row with the same exit code.*?check the model sign-in before tonight/su);
     assert.match(html, /<dt>Merge success<\/dt><dd class="value">80%<\/dd><dd class="note">4 of 5 jobs tried; 4 skipped<\/dd>/u);
     const rules = sectionOf(html, "Rules across all nights");
