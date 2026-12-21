@@ -444,10 +444,10 @@ test("the stylesheet keeps to the palette: one lime accent never behind text, ca
   assert.ok(!/(?<![\w-])(white|black|red|green|blue|orange|purple|yellow|gr[ae]y)(?![\w-])|hsla?\(|oklch\(/iu.test(css), "no named or other colour");
   assert.ok(css.includes("--accent:#C6FF00") && css.includes("--bg:#0B0F19") && css.includes("--card:#1F2937") && css.includes("--fg:#F8FAF4"));
   for (const tone of ["good", "warning", "serious", "critical"]) assert.match(css, new RegExp(`--${tone}:#(?!C6FF00)[0-9A-F]{6}`, "u"), `${tone} is a calm tone, never lime`);
-  // Lime behind something only where there is no text: the shards, the small square markers and the empty meter bar.
+  // Lime behind something only where there is no text: the shards and the small square markers. The meter's bar is an SVG fill.
   for (const [, selectors = "", body = ""] of css.matchAll(/([^{}]+)\{([^{}]*)\}/gu)) {
     if (!/background[^;:]*:[^;}]*(var\(--accent\)|var\(--c3\)|#C6FF00)/iu.test(body)) continue;
-    for (const selector of selectors.split(",")) assert.match(selector.trim(), /::before$|^\.shard\.s[23]$|^\.meter span$/u, `lime behind ${selector.trim()}`);
+    for (const selector of selectors.split(",")) assert.match(selector.trim(), /::before$|^\.shard\.s[23]$/u, `lime behind ${selector.trim()}`);
   }
   assert.equal([...css.matchAll(/gradient\(/gu)].length, 1, "one gradient: the shard fading lime to charcoal");
   assert.match(css, /\.shard\.s2\{[^}]*linear-gradient\(200deg,var\(--accent\)[^,]*,var\(--bg\)/u);

@@ -154,6 +154,7 @@ li{margin:6px 0}
 code.id{white-space:nowrap;overflow-wrap:normal}
 .wide{min-width:720px}
 svg{display:block;width:100%;height:auto}
+.swatch{display:inline-block;width:14px;height:14px}
 svg text{fill:var(--fg);font-family:var(--sans);font-variant-numeric:tabular-nums}
 svg .axis{fill:var(--muted);font-family:var(--mono)}
 table{border-collapse:collapse;width:100%;font-size:14px;font-variant-numeric:tabular-nums}
@@ -171,7 +172,6 @@ summary{cursor:pointer;color:var(--muted);font-size:13px;min-height:24px}
 .flag .links{list-style:none;margin:0;padding:0;columns:3 260px;column-gap:24px;font-size:14px}
 .flag .links li{margin:0 0 4px;break-inside:avoid}
 .meter{display:inline-block;width:64px;height:8px;border-radius:4px;background:var(--grid);vertical-align:middle;margin-right:8px;overflow:hidden}
-.meter span{display:block;height:8px;border-radius:4px;background:var(--c3)}
 .cards.trends{grid-template-columns:repeat(2,minmax(0,1fr));margin-top:16px}
 .card h3{margin:0 0 12px}
 .card.trend svg{margin-top:4px}

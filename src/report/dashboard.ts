@@ -291,7 +291,7 @@ const KIND_WORDS: Readonly<Record<TimelinePoint["kind"], string>> = {
   stop: "stop",
 };
 
-const swatch = (shape: string): string => `<svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true" style="width:14px;height:14px;display:inline-block">${shape}</svg>`;
+const swatch = (shape: string): string => `<svg width="14" height="14" viewBox="0 0 14 14" class="swatch" aria-hidden="true">${shape}</svg>`;
 
 /** One HTML row of chips: a mark and its word, wrapping on a narrow screen. */
 const LEGEND = [
