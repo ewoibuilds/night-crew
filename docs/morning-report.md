@@ -1,7 +1,7 @@
 # The Morning Report
 
-No night is committed in `runs/` yet. The Morning Report, the night page and the crew dashboard described here are
-published there from the next night on.
+The Morning Reports, night pages and crew dashboard described here are in `runs/` and published at
+https://ewoibuilds.github.io/night-crew/runs/.
 
 The Reporter writes the Morning Report from the run log alone, never from the store or a service, at every stop.
 The stop also writes the story strip, the morning briefing and the crew dashboard `runs/index.html`. Each
@@ -32,7 +32,7 @@ briefing"; the Slack report names it.
 Both pages open with a night-blue band holding the title, the opening sentence, one status chip and four key figures,
 then a sticky row of anchor links (no script) and a skip link to the content. The night page reads Summary, Story,
 Timeline, Agents, Jobs, Rules, Controls, Changes; the crew dashboard reads Tonight, Trends, History, Rules, Controls.
-From the next night on, the night page's band also shows a short title of at most 10 words in display size, with the
+The night page's band also shows a short title of at most 10 words in display size, with the
 full opening sentence under it.
 
 The report opens with one plain sentence about the night: how many fixes merged, how many jobs were parked and
@@ -70,7 +70,7 @@ The night page also answers "what do I decide this morning?". Right under the op
 morning** holds one card per flag, most urgent first: a critical line, a red gate on main or an early stop (critical),
 a held pull request or a long model outage (serious), a group of parked jobs (serious or warning, by reason), a rule
 suggestion (warning). Each card has a level chip with an icon and a word, what happened, what to do and a link where
-there is one. From the next night on, a held item with two or more pull requests is one card that lists each of them,
+there is one. A held item with two or more pull requests is one card that lists each of them,
 and a critical card is titled with its line up to the first colon. A night with nothing to decide shows one card:
 "Nothing needs you. Go get coffee." Below it come the
 charts, each with a "Show the numbers" table and a tooltip on every mark: **Agent lanes** (one row per role, each job a

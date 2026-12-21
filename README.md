@@ -13,9 +13,9 @@ runs the base's own tests against the changed library, and a test that passed be
 
 ## Evidence
 
-- Night page and crew dashboard: https://ewoibuilds.github.io/night-crew/runs/ (published after the first submitted
-  night).
-- Run logs and Morning Reports: the `runs/` folder in this repository, from the first submitted night. Check that the
+- Night page and crew dashboard: https://ewoibuilds.github.io/night-crew/runs/ opens the crew dashboard, with links to
+  each night page from there.
+- Run logs and Morning Reports: the `runs/` folder in this repository. Check that the
   log chain is whole and unchanged with `node dist/src/main.js verify-log`: it checks the hash chain of the run log and
   each file against its pin in `runs/manifest.json`.
 - [Fork PR 15](https://github.com/ewoibuilds/arrow/pull/15) merged only on its second attempt, after the SonarQube
