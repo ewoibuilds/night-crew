@@ -6,7 +6,8 @@ import { join } from "node:path";
 import { noteSwitches } from "../../src/process/switches.js";
 import { buildDashboard } from "../../src/report/dashboard.js";
 import { buildReport, reportFacts } from "../../src/report/morning-report.js";
-import { closingLine, criticalTitle, SUGGEST } from "../../src/report/night-charts.js";
+import { PAGE_CSS } from "../../src/report/html.js";
+import { closingLine, criticalBody, criticalTitle, SUGGEST } from "../../src/report/night-charts.js";
 import { SWITCH_COMMANDS } from "../../src/report/switches.js";
 import { createMask } from "../../src/runlog/mask.js";
 import type { EventFacts } from "../../src/runlog/journal.js";
@@ -203,6 +204,50 @@ test("a critical card is named by its item: cut at the first colon and at 60 cha
   const [first] = charts(night).flags;
   assert.equal(first?.level, "critical");
   assert.equal(first?.title, "The crew hit an unexpected error at 21:00 UTC");
+});
+
+test("a critical card's body does not repeat Critical: and its title, and starts upper case", () => {
+  const text = "Critical: A job was stopped: unexplained: 4 jobs in 3 files";
+  assert.equal(criticalBody(text, criticalTitle(text)), "Unexplained: 4 jobs in 3 files");
+  assert.equal(criticalBody("A job was stopped: unexplained", "A job was stopped"), "Unexplained", "a reason without Critical: loses its title too");
+  assert.equal(criticalBody("Critical: something odd", "Another title"), "Something odd", "Critical: goes even when the title does not follow");
+  assert.equal(criticalBody("the gate read ERROR, so merges are held", "Main's SonarQube gate is red"), "the gate read ERROR, so merges are held", "a text with neither prefix is kept");
+  const long = "Critical: The Watchdog found the crew down for python:S1481 in arrow/parser.py at 03:12 EAT";
+  assert.equal(criticalBody(long, criticalTitle(long)), long.replace(/^Critical: /u, ""), "a cut title is not a prefix, so only Critical: goes");
+
+  const night = new NightLog("run-critical", "2026-12-16T21:00:00.000Z");
+  night.add(0, "supervisor", "crew.start", "new run");
+  night.job(10, "C", S1481("arrow/c.py"), { kind: "parked", critical: true });
+  night.add(480, "supervisor", "crew.stop", "window_closed");
+  const panel = sectionOf(page(night.lines), "Decide this morning");
+  assert.doesNotMatch(panel, /Critical: A job was stopped/u);
+  assert.match(panel, /<div class="title">A job was stopped<\/div><div class="why">Python:S1481 in arrow\/c\.py, parked because every candidate failed<\/div>/u);
+  const lines = reportFacts(night.lines, "UTC", { links: LINKS }).needsYou.items.map(({ text }) => text);
+  assert.ok(lines.includes("Critical: A job was stopped: python:S1481 in arrow/c.py, parked because every candidate failed"), "the Needs-you text is unchanged");
+});
+
+test("Decide this morning: cards keep their own height, the grouped card spans the row with its list in columns", () => {
+  assert.match(PAGE_CSS, /\.cards\.attention\{align-items:start\}/u);
+  assert.match(PAGE_CSS, /\.attention \.flag\.grouped\{grid-column:1\/-1\}/u);
+  assert.match(PAGE_CSS, /\.flag \.links\{[^}]*columns:3 260px[^}]*\}/u);
+  assert.match(PAGE_CSS, /\.flag \.links li\{[^}]*break-inside:avoid[^}]*\}/u);
+  assert.match(PAGE_CSS, /@media \(max-width:600px\)\{[^@]*\.flag \.links\{columns:1\}/u, "one column on narrow screens");
+
+  const panel = sectionOf(page(twoHeldNight()), "Decide this morning");
+  assert.equal([...panel.matchAll(/<div class="card flag serious grouped">/gu)].length, 1);
+  assert.match(panel, /2 pull requests wait for you<\/div><div class="why">by policy these changes are pr-only<\/div><ul class="links">/u);
+  assert.match(panel, /<\/ul><div class="do">review each one and merge or close it<\/div>/u);
+  assert.doesNotMatch(panel, /Held for a person/u, "the grouped card leaves the Needs-you line out");
+  assert.doesNotMatch(sectionOf(page(roughNight()), "Decide this morning"), / grouped"/u, "one held pull request is not a grouped card");
+});
+
+test("a grouped card lists a pull request with no URL as plain text, never dropping it", () => {
+  const flag = reportFacts(twoHeldNight(), "UTC", { links: {} }).charts.flags.find(({ title }) => title === "2 pull requests wait for you");
+  assert.deepEqual(flag?.links, [{ label: "pull request 31: python:S125 in arrow/b.py" }, { label: "pull request 32: python:S1481 in arrow/a.py" }]);
+  const html = buildDashboard(reportFacts(twoHeldNight(), "UTC", { links: {} }), { timeZone: "UTC", links: {}, mask: createMask(), markdownFile: "x/morning-report.md" });
+  const panel = sectionOf(html, "Decide this morning");
+  assert.match(panel, /<ul class="links"><li>pull request 31: python:S125 in arrow\/b\.py<\/li><li>pull request 32: python:S1481 in arrow\/a\.py<\/li><\/ul>/u);
+  assert.doesNotMatch(panel, /Held for a person/u);
 });
 
 const page = (lines: readonly LogLine[]): string =>

@@ -11,6 +11,7 @@ import { CREW_NAME } from "../../src/report/crew-name.js";
 import { buildDashboard, NIGHT_SECTIONS } from "../../src/report/dashboard.js";
 import { activeTabCss, DASHBOARD_CSP, escapeHtml, markKeyNumber, PAGE_CSS, type NavItem } from "../../src/report/html.js";
 import { buildReport, reportFacts, wavSeconds, type ReportFacts } from "../../src/report/morning-report.js";
+import { criticalBody } from "../../src/report/night-charts.js";
 import { CHAR, LABEL, W } from "../../src/report/page-parts.js";
 import { voiceScript } from "../../src/report/voice.js";
 import type { LogLine } from "../../src/runlog/chain.js";
@@ -258,7 +259,7 @@ function busyNight(): LogLine[] {
   return night.lines;
 }
 
-test("the night page folds Needs you into Decide this morning: every Needs-you line appears exactly once", () => {
+test("the night page folds Needs you into Decide this morning: every Needs-you line appears exactly once, as its card shows it", () => {
   const busy = reportFacts(busyNight(), "UTC", { links: LINKS });
   // A line no flag was made from still gets a card of its own.
   const extra = { text: "A line only Needs you holds, with a <tag>" };
@@ -271,7 +272,15 @@ test("the night page folds Needs you into Decide this morning: every Needs-you l
     const panel = partOf(html, "Decide this morning");
     if (facts.needsYou.empty) continue;
     for (const { text } of facts.needsYou.items) {
-      const shown = escapeHtml(text);
+      const flag = facts.charts.flags.find(({ need }) => need === text);
+      if (flag?.links !== undefined) {
+        // A grouped card leaves its Needs-you line out; its list names every item instead.
+        assert.equal(html.split(escapeHtml(text)).length - 1, 0, `a grouped card has no Needs-you line: ${text}`);
+        for (const { label } of flag.links) assert.ok(panel.includes(escapeHtml(label)), `listed: ${label}`);
+        continue;
+      }
+      // A critical card's body leaves out "Critical: " and the title it starts with.
+      const shown = escapeHtml(flag?.level === "critical" ? criticalBody(text, flag.title) : text);
       assert.equal(html.split(shown).length - 1, 1, `once on the page: ${text}`);
       assert.ok(panel.includes(shown), `in Decide this morning: ${text}`);
     }

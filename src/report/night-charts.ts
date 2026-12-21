@@ -125,14 +125,23 @@ const suggestion = (kind: SuggestionKind, rule: string, advice: string, evidence
 
 export type FlagLevel = "critical" | "serious" | "warning" | "good";
 
+/** One item of a grouped flag: its label, and its link when there is one. */
+export interface FlagEntry {
+  readonly label: string;
+  readonly url?: string;
+}
+
 export interface Flag {
   readonly level: FlagLevel;
   readonly title: string;
   readonly why: string;
   readonly suggestion: string;
   readonly link?: ReportLink;
-  /** One link per item a grouped flag stands for, such as each held pull request, in order. */
-  readonly links?: readonly ReportLink[];
+  /**
+   * One entry per item a grouped flag stands for, such as each held pull request, in order. An entry without a URL
+   * (no fork in the settings) is shown as plain text, so the card never drops one.
+   */
+  readonly links?: readonly FlagEntry[];
   /** The Needs-you line this flag was made from, on the first flag made from it, so a page shows the line once. */
   readonly need?: string;
 }
@@ -254,6 +263,18 @@ export function criticalTitle(text: string): string {
   const space = room.lastIndexOf(" ");
   const cut = (space > 0 ? room.slice(0, space) : room).replace(/[\s,;.]+$/u, "");
   return `${cut}…`;
+}
+
+/**
+ * A critical card's body for display: without a leading "Critical: " and, when it follows, the card's title with its
+ * ": ", the first letter of what is left upper case. A text with neither prefix, or with nothing after them, is kept.
+ */
+export function criticalBody(text: string, title: string): string {
+  const rest = text.replace(/^Critical: /u, "");
+  const body = rest.startsWith(`${title}: `) ? rest.slice(title.length + 2) : rest;
+  if (body === text) return text;
+  const shown = body.trim() === "" ? rest : body;
+  return `${shown.charAt(0).toUpperCase()}${shown.slice(1)}`;
 }
 
 const STEP = /^[a-z_]{1,30}$/u;
@@ -500,8 +521,9 @@ export class ChartFacts {
   }
 
   /**
-   * One serious flag for two or more held pull requests: their count, why they were held, and one link per pull request
-   * in pull-request order, labelled with its rule and file.
+   * One serious flag for two or more held pull requests: their count, why they were held, and one entry per pull request
+   * in pull-request order, labelled with its rule and file, with its link when there is one. A held job with no pull
+   * request number comes last.
    */
   private heldGroupFlag(
     held: readonly { readonly job: string; readonly line: LogLine; readonly pr: number | undefined; readonly url: string | undefined; readonly bySwitch: boolean }[],
@@ -510,16 +532,10 @@ export class ChartFacts {
     const switched = held.filter(({ bySwitch }) => bySwitch).length;
     const why = switched === held.length ? "merges were switched off" : switched === 0 ? "by policy these changes are pr-only" : "pr-only by policy or held by the switch";
     const links = held
-      .flatMap(({ job, line, pr, url }) => (pr === undefined || url === undefined ? [] : [{ pr, label: `pull request ${pr}: ${v(this.ruleOf(job))} in ${v(line.data?.["file"])}`, url }]))
-      .sort((a, b) => a.pr - b.pr)
-      .map(({ label, url }) => ({ label, url }));
-    return {
-      level: "serious",
-      title: `${held.length} pull requests wait for you`,
-      why,
-      suggestion: "review each one and merge or close it",
-      ...(links.length === 0 ? {} : { links }),
-    };
+      .map(({ job, line, pr, url }) => ({ pr, label: `${pr === undefined ? "a pull request" : `pull request ${pr}`}: ${v(this.ruleOf(job))} in ${v(line.data?.["file"])}`, url }))
+      .sort((a, b) => (a.pr ?? Number.POSITIVE_INFINITY) - (b.pr ?? Number.POSITIVE_INFINITY))
+      .map(({ label, url }): FlagEntry => (url === undefined ? { label } : { label, url }));
+    return { level: "serious", title: `${held.length} pull requests wait for you`, why, suggestion: "review each one and merge or close it", links };
   }
 
   /**
