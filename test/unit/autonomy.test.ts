@@ -107,12 +107,14 @@ test("a kind of change the table skips is skipped with the policy as its reason,
 });
 
 test("the rule table skips python:S6546 while the target is older than Python 3.10, and only then", () => {
-  assert.equal(TARGET_MIN_PYTHON, "3.8");
-  const [decision] = planJobs([{ ...JOB, rule: "python:S6546", file: "arrow/util.py" }], () => 0, { maxRisk: 3 }, AUTONOMY);
+  assert.equal(TARGET_MIN_PYTHON, "3.10");
+  const [decision] = planJobs([{ ...JOB, rule: "python:S6546", file: "arrow/util.py" }], () => 0, { maxRisk: 3 }, AUTONOMY, rulePolicy("3.8"));
   assert.deepEqual([decision?.to, decision?.mode], ["SKIPPED", "skip"]);
   assert.equal(decision?.note, "python:S6546 is skipped by policy: its fix needs Python 3.10 syntax, and the target declares Python 3.8");
   const [later] = planJobs([{ ...JOB, rule: "python:S6546", file: "arrow/util.py" }], () => 0, { maxRisk: 3 }, AUTONOMY, rulePolicy("3.10"));
   assert.deepEqual([later?.to, later?.mode], ["ELIGIBLE", "automerge"]);
+  const [now] = planJobs([{ ...JOB, rule: "python:S6546", file: "arrow/util.py" }], () => 0, { maxRisk: 3 }, AUTONOMY);
+  assert.deepEqual([now?.to, now?.mode], ["ELIGIBLE", "automerge"]);
   assert.deepEqual([pythonIsOlder("3.8", "3.10"), pythonIsOlder("3.9", "3.10"), pythonIsOlder("3.10", "3.10"), pythonIsOlder("3.11", "3.10")], [true, true, false, false]);
 });
 
@@ -180,6 +182,13 @@ test("the rule table makes python:S125 (commented-out code) pr-only in a library
   assert.deepEqual(decided("python:S125", "tests/test_parser.py").slice(0, 3), ["ELIGIBLE", "tests", "automerge"]);
 });
 
+test("a target on Python 3.10 has no row for python:S6546, so it gets the mode of its kind", () => {
+  assert.equal(rulePolicy("3.10").some(({ rule }) => rule === "python:S6546"), false);
+  assert.deepEqual(decided("python:S6546", "arrow/parser.py").slice(0, 3), ["ELIGIBLE", "library", "automerge"]);
+  assert.deepEqual(decided("python:S6546", "tests/test_parser.py").slice(0, 3), ["ELIGIBLE", "tests", "automerge"]);
+  assert.deepEqual(decided("python:S6546", "Makefile").slice(0, 3), ["ELIGIBLE", "other", "pr-only"]);
+});
+
 test("the new rows keep every earlier row, and none of them loosens a table that skips", () => {
   const rows = rulePolicy("3.8").map(({ rule, file, kind, mode }) => [rule, file ?? kind ?? "every file", mode]);
   assert.deepEqual(rows, [
@@ -208,8 +217,7 @@ test("a denied path still wins over the rule table, and a row never loosens the 
 test("a saved mode never loosens the rule table: the stricter of the saved mode and the table's mode now applies", () => {
   const saved = { ...JOB, file: "arrow/util.py", changeKind: "library", autonomyMode: "automerge" } as const;
   const s6546 = { ...saved, rule: "python:S6546" };
-  assert.deepEqual(autonomyOfJob(s6546, AUTONOMY), { kind: "library", mode: "skip" });
-  assert.equal(autonomyReason(s6546, AUTONOMY), "python:S6546 is skipped by policy: its fix needs Python 3.10 syntax, and the target declares Python 3.8");
+  assert.deepEqual(autonomyOfJob(s6546, AUTONOMY), { kind: "library", mode: "automerge" });
   const s1192 = { ...saved, rule: "python:S1192", file: "arrow/locales.py" };
   assert.deepEqual(autonomyOfJob(s1192, AUTONOMY), { kind: "library", mode: "skip" });
   assert.equal(autonomyReason(s1192, AUTONOMY), "python:S1192 is skipped by policy: sharing one string across unrelated languages is not a real fix");
@@ -237,13 +245,13 @@ test("a library diff over 30 lines is pr-only at the merge", () => {
   assert.deepEqual(autonomyOfJob(tests, AUTONOMY), { kind: "tests", mode: "automerge" }, "only a library diff");
 });
 
-test("a PLANNED python:S6546 job saved automerge is skipped before any Fixer run, with the Planner's words", async (t) => {
+test("a PLANNED python:S1192 job in arrow/locales.py saved automerge is skipped before any Fixer run, with the Planner's words", async (t) => {
   const night = TestNight.with(t, { 1: {} });
   const facts: IssueFacts = {
     issueKey: "AZ-9",
-    rule: "python:S6546",
+    rule: "python:S1192",
     severity: "MINOR",
-    file: "library/module_9.py",
+    file: "arrow/locales.py",
     line: 1,
     message: "Use the union type.",
     fileHash: sha256("original"),
@@ -261,7 +269,7 @@ test("a PLANNED python:S6546 job saved automerge is skipped before any Fixer run
     store.close();
   }
   assert.equal(await night.run(), "window_closed");
-  const note = "python:S6546 is skipped by policy: its fix needs Python 3.10 syntax, and the target declares Python 3.8";
+  const note = "python:S1192 is skipped by policy: sharing one string across unrelated languages is not a real fix";
   const job = night.withStore((saved) => saved.jobs.require(key));
   assert.deepEqual([job.state, job.planNote, job.autonomyMode], ["SKIPPED", note, "skip"]);
   assert.deepEqual(night.jobs().find(({ issue }) => issue === "AZ-9"), { issue: "AZ-9", state: "SKIPPED", park: null, attempts: 0 });

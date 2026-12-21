@@ -205,8 +205,9 @@ Some of the crew's early pull requests on the fork were wrong, and we say so fir
 now, through the rule table in [`src/config/autonomy.ts`](src/config/autonomy.ts) or the Scout.
 
 - **Fork PR 4**, `python:S6546` in `arrow/factory.py`: the fix used a newer union-type syntax that the library's Python
-  3.8 floor does not allow. The table now skips S6546, and any rule whose fix needs Python 3.10 syntax, while
-  `TARGET_MIN_PYTHON` is older than 3.10.
+  3.8 floor does not allow. The table skips S6546, and any rule whose fix needs Python 3.10 syntax, while
+  `TARGET_MIN_PYTHON` is older than 3.10. The fork now requires Python 3.10 and `TARGET_MIN_PYTHON` is 3.10, so
+  these issues are normal work for the crew again.
 - **Fork PRs 10 and 18**, `python:S1192` in `arrow/locales.py`: they replaced repeated locale strings with constants,
   which hurts a translation table, where each language's words should stand on their own. The table now skips S1192 in
   that file. Neither pull request is counted as a fix anywhere in this README.

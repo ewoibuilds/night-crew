@@ -47,7 +47,7 @@ export function kindOf(file: string): ChangeKind {
  * The oldest Python the fork supports. It follows `requires-python` in the fork's `pyproject.toml`. The crew reads no
  * file for it: change it here, by pull request, when the fork changes.
  */
-export const TARGET_MIN_PYTHON = "3.8";
+export const TARGET_MIN_PYTHON = "3.10";
 
 /** Rules whose usual fix needs syntax from Python 3.10, such as `X | Y` in `isinstance`. */
 export const RULES_NEEDING_PYTHON_310: readonly string[] = ["python:S6546"];
