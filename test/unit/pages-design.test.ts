@@ -10,6 +10,7 @@ import { buildCrewDashboard, CREW_SECTIONS, type RunEntry } from "../../src/repo
 import { CREW_NAME } from "../../src/report/crew-name.js";
 import { buildDashboard, NIGHT_SECTIONS } from "../../src/report/dashboard.js";
 import { activeTabCss, DASHBOARD_CSP, escapeHtml, markKeyNumber, PAGE_CSS, type NavItem } from "../../src/report/html.js";
+import { CREW_STYLESHEET_HREF, NIGHT_STYLESHEET_HREF, REPORT_CSS } from "../../src/report/stylesheet.js";
 import { buildReport, reportFacts, wavSeconds, type ReportFacts } from "../../src/report/morning-report.js";
 import { criticalBody } from "../../src/report/night-charts.js";
 import { CHAR, LABEL, W } from "../../src/report/page-parts.js";
@@ -65,9 +66,8 @@ const coveredNight = (): LogLine[] => [
 
 const crewPage = (): string => buildCrewDashboard(NIGHTS.map(entry), { mask: createMask(), timeZone: "UTC", links: LINKS });
 
-/** The text a person can see or hear: every text node (the style sheet left out) and the aria labels, alt text and titles. */
-function visibleText(html: string): string {
-  const page = html.replace(/<style>[\s\S]*?<\/style>/u, "");
+/** The text a person can see or hear: every text node and the aria labels, alt text and titles. */
+function visibleText(page: string): string {
   const labels = [...page.matchAll(/\s(?:aria-label|alt|title)="([^"]*)"/gu)].map(([, value]) => value ?? "");
   return [page.replace(/<[^>]+>/gu, " "), ...labels].join("\n");
 }
@@ -127,18 +127,23 @@ test("no visible text calls the strip a comic, and the heading counts its real f
   assert.deepEqual([4, 5, 6].map(framesHeading), ["Last night, in four frames", "Last night, in five frames", "Last night, in six frames"]);
 });
 
-/** The tab icon, the one element that names a source: a data: SVG, which the CSP's img-src allows. */
+/** The two elements that name a source: the tab icon, a data: SVG, which the CSP's img-src allows, and the stylesheet. */
 const ICON_LINK = /<link rel="icon" type="image\/svg\+xml" href="data:image\/svg\+xml,[^"]*">/u;
-const withoutIcon = (html: string): string => {
-  assert.equal([...html.matchAll(/<link\b/gu)].length, 1, "one link element");
-  assert.match(html, ICON_LINK, "the one link element is the data: icon");
-  return html.replace(ICON_LINK, "");
+const withoutHeadLinks = (html: string, stylesheet: string): string => {
+  const sheet = `<link rel="stylesheet" href="${stylesheet}">`;
+  assert.equal([...html.matchAll(/<link\b/gu)].length, 2, "two link elements");
+  assert.match(html, ICON_LINK, "one is the data: icon");
+  assert.equal(html.split(sheet).length, 2, `one is the stylesheet, ${stylesheet}`);
+  return html.replace(ICON_LINK, "").replace(sheet, "");
 };
 
-test("the CSP line is unchanged, no script, and links go only to the three allowed hosts", () => {
-  assert.equal(DASHBOARD_CSP, `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; media-src 'self'">`);
-  for (const page of [...NIGHTS.map((lines) => nightPage(lines)), crewPage()]) {
-    const html = withoutIcon(page);
+const allPages = (): (readonly [string, string])[] => [...NIGHTS.map((lines) => [nightPage(lines), NIGHT_STYLESHEET_HREF] as const), [crewPage(), CREW_STYLESHEET_HREF] as const];
+
+test("the CSP line allows styles only from the pages' own folder, no script, and links go only to the three allowed hosts", () => {
+  assert.equal(DASHBOARD_CSP, `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; img-src data:; media-src 'self'">`);
+  assert.ok(!DASHBOARD_CSP.includes("'unsafe-") && !DASHBOARD_CSP.includes("'nonce-") && !/'sha\d+-/u.test(DASHBOARD_CSP), "no unsafe source, nonce or hash");
+  for (const [page, stylesheet] of allPages()) {
+    const html = withoutHeadLinks(page, stylesheet);
     assert.equal(html.split(DASHBOARD_CSP).length, 2, "the CSP line, once");
     assert.ok(!/<script|<link\b|@import|url\(/iu.test(html), "no script and nothing loaded from elsewhere");
     for (const [, href] of html.matchAll(/href="([^"]*)"/gu)) {
@@ -147,6 +152,18 @@ test("the CSP line is unchanged, no script, and links go only to the three allow
       else assert.ok(href !== undefined && !href.includes(":") && !href.includes(".."), `${href} stays beside the page`);
     }
   }
+});
+
+test("no page carries CSS of its own: no style element and no style attribute, one link to the shared stylesheet", () => {
+  const voiced = nightPage(roughNight(), { wav: "morning-report-run-rough.wav", lines: ["Good morning."], seconds: 42 });
+  for (const [html, stylesheet] of [...allPages(), [voiced, NIGHT_STYLESHEET_HREF] as const]) {
+    assert.ok(!/<style/iu.test(html), "no style element");
+    assert.ok(!/\sstyle\s*=/iu.test(html), "no style attribute");
+    const head = html.slice(0, html.indexOf("</head>"));
+    assert.ok(head.indexOf(DASHBOARD_CSP) < head.indexOf(`<link rel="stylesheet" href="${stylesheet}">`), "the CSP line comes first, then the stylesheet");
+  }
+  assert.equal(NIGHT_STYLESHEET_HREF, "../report.css", "a night page sits one folder below its runs folder");
+  assert.equal(CREW_STYLESHEET_HREF, "report.css", "index.html sits in the runs folder");
 });
 
 test("a voice note's length comes from its WAV header, and an unreadable header gives none", () => {
@@ -435,7 +452,7 @@ test("the stylesheet keeps to the palette: one lime accent never behind text, ca
   const chartTints = ["#C9CBBE", "#64748B"];
   const statusTones = ["#6CC59A", "#E2B866", "#E3976F", "#E07070"];
   const allowed = new Set([...brandColours, ...chartTints, ...statusTones]);
-  const css = `${PAGE_CSS}${activeTabCss(NIGHT_SECTIONS)}`;
+  const css = REPORT_CSS;
   for (const [hex] of css.matchAll(/#[0-9a-f]{3,8}\b/giu)) assert.ok(allowed.has(hex.toUpperCase()), `${hex} is outside the palette`);
   for (const [, r, g, b] of css.matchAll(/rgba?\((\d+),\s*(\d+),\s*(\d+)/gu)) {
     const hex = `#${[r, g, b].map((part) => Number(part).toString(16).padStart(2, "0")).join("")}`.toUpperCase();
@@ -444,10 +461,10 @@ test("the stylesheet keeps to the palette: one lime accent never behind text, ca
   assert.ok(!/(?<![\w-])(white|black|red|green|blue|orange|purple|yellow|gr[ae]y)(?![\w-])|hsla?\(|oklch\(/iu.test(css), "no named or other colour");
   assert.ok(css.includes("--accent:#C6FF00") && css.includes("--bg:#0B0F19") && css.includes("--card:#1F2937") && css.includes("--fg:#F8FAF4"));
   for (const tone of ["good", "warning", "serious", "critical"]) assert.match(css, new RegExp(`--${tone}:#(?!C6FF00)[0-9A-F]{6}`, "u"), `${tone} is a calm tone, never lime`);
-  // Lime behind something only where there is no text: the shards, the small square markers and the empty meter bar.
+  // Lime behind something only where there is no text: the shards and the small square markers. The meter's bar is an SVG fill.
   for (const [, selectors = "", body = ""] of css.matchAll(/([^{}]+)\{([^{}]*)\}/gu)) {
     if (!/background[^;:]*:[^;}]*(var\(--accent\)|var\(--c3\)|#C6FF00)/iu.test(body)) continue;
-    for (const selector of selectors.split(",")) assert.match(selector.trim(), /::before$|^\.shard\.s[23]$|^\.meter span$/u, `lime behind ${selector.trim()}`);
+    for (const selector of selectors.split(",")) assert.match(selector.trim(), /::before$|^\.shard\.s[23]$/u, `lime behind ${selector.trim()}`);
   }
   assert.equal([...css.matchAll(/gradient\(/gu)].length, 1, "one gradient: the shard fading lime to charcoal");
   assert.match(css, /\.shard\.s2\{[^}]*linear-gradient\(200deg,var\(--accent\)[^,]*,var\(--bg\)/u);
@@ -474,17 +491,23 @@ test("the hero reads kicker, run line, headline with its key number in lime, sta
     const headline = /<p class="headline">(.*?)<\/p>/u.exec(band)?.[1] ?? "";
     assert.equal([...headline.matchAll(/<span class="key">/gu)].length, 1, headline);
     assert.match(headline, /<span class="key">\d+(?:\.\d+)?<\/span>/u);
-    const style = /<style>([\s\S]*?)<\/style>/u.exec(html)?.[1] ?? "";
     const [first] = sections;
-    assert.ok(style.includes(`body:not(:has(.group:target)) .sections a[href='#${first?.id}']`), "the first tab is active until a section is chosen");
-    for (const { id } of sections) assert.ok(style.includes(`body:has(#${id}:target) .sections a[href='#${id}']`), id);
-    assert.match(style, /\]\{border-bottom-color:var\(--accent\)\}/u, "a lime underline");
+    assert.ok(html.includes(`<nav class="sections" aria-label="Sections of this page"><ul><li><a href="#${first?.id}">`), "the first tab is the first list item");
+    for (const { id } of sections) assert.ok(REPORT_CSS.includes(`body:has(#${id}:target) .sections a[href='#${id}']`), id);
   }
+  // One rule in the shared stylesheet: the first tab until a section is chosen, then the chosen one, with a lime underline.
+  const rule = REPORT_CSS.split("\n").filter((line) => line.includes(":target"));
+  assert.equal(rule.length, 1, rule.join("\n"));
+  assert.ok(rule[0]?.startsWith("body:not(:has(.group:target)) .sections li:first-child>a,"), "the first tab is active until a section is chosen");
+  assert.match(rule[0] ?? "", /\]\{border-bottom-color:var\(--accent\)\}$/u, "a lime underline");
+  assert.equal([...(rule[0] ?? "").matchAll(/body:has\(#rules:target\)/gu)].length, 1, "an id both pages use, once");
+  assert.ok(REPORT_CSS.startsWith(PAGE_CSS.trimStart()), "the page stylesheet, then the tab rule");
   const words = escapeHtml("Critical first: the crew hit an error at 00:30 UTC on python:S1481 for $1.20 in run-7; it's fixed 3 issues and merged 2.");
   assert.equal(markKeyNumber(words), words.replace("fixed 3", 'fixed <span class="key">3</span>'), "not a time, a rule id, money, an id or an entity");
   assert.equal(markKeyNumber("Nothing merged tonight."), "Nothing merged tonight.");
   assert.equal(markKeyNumber("The crew merged 12.5 fixes"), 'The crew merged <span class="key">12.5</span> fixes');
   assert.equal(activeTabCss([{ id: "a b{", label: "x" }]), "", "an id that is not a plain name writes no CSS");
+  assert.ok(!activeTabCss([{ id: "ok", label: "x" }, { id: "a b{", label: "y" }]).includes("a b{"), "only plain names reach the stylesheet");
   assert.equal(activeTabCss([]), "");
 });
 

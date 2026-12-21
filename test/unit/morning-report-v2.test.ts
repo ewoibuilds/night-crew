@@ -201,7 +201,7 @@ test("the dashboard escapes every value with one function and carries the CSP li
   };
   const html = dashboard(hostile);
   assert.ok(html.includes(DASHBOARD_CSP));
-  assert.ok(html.includes(`content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; media-src 'self'"`));
+  assert.ok(html.includes(`content="default-src 'none'; style-src 'self'; img-src data:; media-src 'self'"`));
   assert.ok(html.includes("&lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt; &amp; &#39;y&#39;"));
   assert.ok(!/<script/iu.test(html), "no script");
   assert.ok(!html.includes("javascript:"), "no javascript: link");
@@ -211,10 +211,10 @@ test("the dashboard escapes every value with one function and carries the CSP li
 
 test("the dashboard has no script and links only to the three hosts, each with noopener noreferrer", () => {
   const page = dashboard(reportFacts(GOOD_NIGHT, "UTC", { links: LINKS }));
-  // The tab icon is the one href that is not a link: a data: SVG, which the CSP's img-src allows.
-  assert.equal([...page.matchAll(/<link\b/gu)].length, 1, "one link element");
-  const html = page.replace(/<link rel="icon" type="image\/svg\+xml" href="data:image\/svg\+xml,[^"]*">/u, "");
-  assert.ok(!/<link\b/u.test(html), "the one link element is the data: icon");
+  // The two hrefs that are not links: the tab icon, a data: SVG, which the CSP's img-src allows, and the shared stylesheet.
+  assert.equal([...page.matchAll(/<link\b/gu)].length, 2, "two link elements");
+  const html = page.replace(/<link rel="icon" type="image\/svg\+xml" href="data:image\/svg\+xml,[^"]*">/u, "").replace('<link rel="stylesheet" href="../report.css">', "");
+  assert.ok(!/<link\b/u.test(html), "the link elements are the data: icon and the stylesheet");
   assert.ok(!/<script/iu.test(html));
   const all = [...html.matchAll(/href="([^"]*)"/gu)].map(([, url]) => url ?? "");
   // In-page anchors (the skip link and the section navigation) go to an id on this page, never off it.

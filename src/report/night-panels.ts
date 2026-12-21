@@ -25,7 +25,7 @@ function spanFill(result: string): string {
 }
 
 const swatch = (fill: string, extra = ""): string =>
-  `<svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true" style="width:14px;height:14px;display:inline-block"><rect width="14" height="14" rx="3" fill="${fill}"${extra}/></svg>`;
+  `<svg width="14" height="14" viewBox="0 0 14 14" class="swatch" aria-hidden="true"><rect width="14" height="14" rx="3" fill="${fill}"${extra}/></svg>`;
 
 const legend = (items: readonly (readonly [string, string])[]): string => `<ul class="legend">${items.map(([mark, word]) => `<li>${mark}${word}</li>`).join("")}</ul>`;
 
@@ -132,7 +132,7 @@ export class NightPanels extends PageParts {
       [swatch(OUTCOME_FILL.parked), "failed or parked"],
       [swatch(OUTCOME_FILL.held), "held for a person"],
       [swatch("var(--critical)", ' opacity=".18"'), "model unreachable"],
-      [`<svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true" style="width:14px;height:14px;display:inline-block"><line x1="7" y1="0" x2="7" y2="14" stroke="var(--fg)" stroke-width="2"/></svg>`, "restart"],
+      [`<svg width="14" height="14" viewBox="0 0 14 14" class="swatch" aria-hidden="true"><line x1="7" y1="0" x2="7" y2="14" stroke="var(--fg)" stroke-width="2"/></svg>`, "restart"],
     ]);
     const rows = lanes.map(({ role, spans }) => [
       role,
@@ -253,7 +253,7 @@ export class NightPanels extends PageParts {
   /** Merged over tried jobs with a bar, or why there is no rate. */
   protected success(score: RuleScore): string {
     if (score.successRate === undefined) return `<span class="muted">${score.jobs === 0 ? notTriedWords(score) : NOT_RECORDED}</span>`;
-    return `<span class="meter" aria-hidden="true"><span style="width:${Math.round(score.successRate * 100)}%"></span></span>${percent(score.successRate)}`;
+    return `<svg class="meter" width="64" height="8" aria-hidden="true"><rect width="${Math.round(score.successRate * 100)}%" height="8" rx="4" fill="var(--c3)"/></svg>${percent(score.successRate)}`;
   }
 
   /** A switch in the control room: its name, a large on or off state with an icon and a word, what it does, the command. */

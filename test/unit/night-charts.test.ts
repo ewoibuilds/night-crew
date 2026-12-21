@@ -298,7 +298,12 @@ test("the charts: lanes, outcomes, park reasons, scorecard and SonarQube, each w
   assert.match(parked, /<title>2 parked: every candidate failed<\/title>/u);
   const card = sectionOf(html, "Rule scorecard");
   assert.match(card, /commented-out code.*python:S125.*suggest pr-only for python:S125 in arrow\/parser\.py/su);
-  assert.match(card, /<span class="meter" aria-hidden="true"><span style="width:50%"><\/span><\/span>50%/u);
+  assert.match(card, /<svg class="meter" width="64" height="8" aria-hidden="true"><rect width="50%" height="8" rx="4" fill="var\(--c3\)"\/><\/svg>50%/u, "the bar's width is the rate, as an attribute");
+  assert.match(PAGE_CSS, /\.meter\{display:inline-block;width:64px;height:8px;border-radius:4px;background:var\(--grid\)[^}]*overflow:hidden\}/u, "the bar's track");
+  const legend = sectionOf(html, "Agent lanes").match(/<ul class="legend">.*?<\/ul>/su)?.[0] ?? "";
+  assert.equal([...legend.matchAll(/<svg width="14" height="14" viewBox="0 0 14 14" class="swatch" aria-hidden="true">/gu)].length, 6, "every legend mark is a swatch");
+  assert.match(PAGE_CSS, /\n\.swatch\{display:inline-block;width:14px;height:14px\}/u, "a swatch stays 14 px, inline");
+  assert.ok(!html.includes('style="'), "no style attribute");
   assert.ok(!html.includes("<h3>SonarQube before and after"), "the hero holds the before and after counts");
   assert.match(html, /<dt>SonarQube open, before to after<\/dt><dd class="value">27&nbsp;&rarr;&nbsp;26<\/dd><dd class="note">1 fewer<\/dd>/u);
   assert.ok(sectionOf(page(restartNight()), "Agent lanes").includes('stroke="var(--fg)" stroke-width="2"><title>'), "the restart line crosses the lanes");
@@ -409,9 +414,9 @@ test("one rules table on the night page, and every wide table in a card that scr
   assert.ok(sectionOf(html, "Rule scorecard").includes("Mode now"));
   assert.equal([...html.matchAll(/<table>/gu)].length, [...html.matchAll(/<div class="scroll tablecard[^"]*"><table>/gu)].length, "every table sits in a card");
   assert.match(html, /<div class="scroll tablecard w960"><table><thead><tr><th scope="col">Rule<\/th>/u, "the scorecard keeps a minimum width");
-  assert.match(html, /\.tablecard\{overflow-x:auto;/u);
-  assert.match(html, /\.tablecard th:first-child,\.tablecard td:first-child\{position:sticky;left:0;/u, "the first column stays in view");
-  assert.match(html, /th\{[^}]*white-space:nowrap/u, "no column header is cut or wrapped");
+  assert.match(PAGE_CSS, /\.tablecard\{overflow-x:auto;/u);
+  assert.match(PAGE_CSS, /\.tablecard th:first-child,\.tablecard td:first-child\{position:sticky;left:0;/u, "the first column stays in view");
+  assert.match(PAGE_CSS, /th\{[^}]*white-space:nowrap/u, "no column header is cut or wrapped");
 });
 
 test("a crafted rule, file or job key is escaped in every chart, tooltip and table", () => {

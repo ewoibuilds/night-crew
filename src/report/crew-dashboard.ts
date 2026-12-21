@@ -9,7 +9,7 @@ import { writeFileAtomic } from "../util/atomic-file.js";
 import { safePath } from "../util/safe-path.js";
 import { comicStory } from "./comic.js";
 import { CREW_NAME } from "./crew-name.js";
-import { chip, escapeHtml, hero, numbersTable, pageShell, sectionNav, shortId, tableCard, type HeroFigure, type NavItem } from "./html.js";
+import { chip, escapeHtml, hero, numbersTable, pageShell, sectionNav, shortId, tableCard, type HeroFigure } from "./html.js";
 import { localDate, localDay, localDayKey, localStart, localTime, zoneLabel } from "./local-time.js";
 import { reportFacts, reportFiles, type ReportFacts } from "./morning-report.js";
 import { operatorNoteOption } from "./operator-notes.js";
@@ -17,6 +17,10 @@ import { scoreSuggestions, type RuleScore } from "./night-charts.js";
 import { NightPanels } from "./night-panels.js";
 import { NOT_RECORDED } from "./night-story.js";
 import { HOUR, LABEL, money, n, TONE_CHIP, vbarPath, windowAndWorking } from "./page-parts.js";
+import { CREW_SECTIONS } from "./sections.js";
+import { CREW_STYLESHEET_HREF, writeStylesheet } from "./stylesheet.js";
+
+export { CREW_SECTIONS } from "./sections.js";
 
 /** The dry run's own folder below `runs/` (src/main.ts `foldersFor`), and a kept copy of it such as `dry-run.1`. */
 export const DRY_RUN_FOLDER = "dry-run";
@@ -30,15 +34,6 @@ export const VERIFY_COMMAND = "node dist/src/main.js verify-log";
 export const SHORT_RUN_MS = 2 * HOUR;
 
 export type RunKind = "night" | "short run" | "dry run";
-
-/** The crew dashboard's groups, in reading order. */
-export const CREW_SECTIONS: readonly NavItem[] = [
-  { id: "tonight", label: "Tonight" },
-  { id: "trends", label: "Trends" },
-  { id: "history", label: "History" },
-  { id: "rules", label: "Rules" },
-  { id: "controls", label: "Controls" },
-];
 
 export interface RunEntry {
   readonly runId: string;
@@ -529,7 +524,7 @@ class CrewPage extends NightPanels {
       this.group("controls", "Controls", [latestSwitches]),
       `<footer><p>Built from the run logs only. Rebuild with <code>${DASHBOARD_COMMAND}</code>; check the logs with <code>${VERIFY_COMMAND}</code>.</p></footer>`,
     ].join("\n");
-    return pageShell(CREW_NAME, body, `${this.header()}${sectionNav(CREW_SECTIONS)}`, CREW_SECTIONS);
+    return pageShell(CREW_NAME, body, `${this.header()}${sectionNav(CREW_SECTIONS)}`, CREW_STYLESHEET_HREF);
   }
 }
 
@@ -540,11 +535,12 @@ export function buildCrewDashboard(runs: readonly RunEntry[], target: Omit<CrewT
 }
 
 /**
- * Writes `runs/index.html`, atomic, from the run logs only. It is derived: no hash chain or manifest holds it, and
- * `verify-log` reads only the hour files below the date folders.
+ * Writes `runs/index.html` and the stylesheet it links, `runs/report.css`, atomic, from the run logs only. Both are
+ * derived: no hash chain or manifest holds them, and `verify-log` reads only the hour files below the date folders.
  */
 export function writeCrewDashboard(target: CrewTarget): { readonly file: string; readonly runs: number } {
   const runs = crewRuns(target.runsFolder, target.timeZone, target.links ?? {});
+  writeStylesheet(target.runsFolder);
   writeFileAtomic(safePath(target.runsFolder, DASHBOARD_FILE), target.mask(buildCrewDashboard(runs, target)));
   return { file: DASHBOARD_FILE, runs: runs.length };
 }

@@ -1,31 +1,22 @@
 import { comicStory } from "./comic.js";
 import { CREW_NAME } from "./crew-name.js";
-import { chip, escapeHtml, hero, pageShell, sectionNav, tableCard, type HeroFigure, type Level, type NavItem } from "./html.js";
+import { chip, escapeHtml, hero, pageShell, sectionNav, tableCard, type HeroFigure, type Level } from "./html.js";
 import { localDate, localTime } from "./local-time.js";
 import type { ReportFacts } from "./morning-report.js";
 import { NOT_RECORDED, type TimelinePoint } from "./night-story.js";
 import { NightPanels } from "./night-panels.js";
 import { NOTES_HEADING } from "./operator-notes.js";
 import { hours, LABEL, money, n, placeLabels, TONE_CHIP, W, windowAndWorking, type DashboardOptions } from "./page-parts.js";
+import { NIGHT_SECTIONS } from "./sections.js";
+import { NIGHT_STYLESHEET_HREF } from "./stylesheet.js";
 
 export { DASHBOARD_CSP, escapeHtml } from "./html.js";
 export { PageParts, type DashboardOptions } from "./page-parts.js";
+export { NIGHT_SECTIONS } from "./sections.js";
 
 export const VERIFY = "node dist/src/main.js verify-log";
 const LEFT = 16;
 const RIGHT = W - 16;
-
-/** The night page's groups, in reading order: what needs me, what happened, how it compares, the detail. */
-export const NIGHT_SECTIONS: readonly NavItem[] = [
-  { id: "summary", label: "Summary" },
-  { id: "story", label: "Story" },
-  { id: "timeline", label: "Timeline" },
-  { id: "agents", label: "Agents" },
-  { id: "jobs", label: "Jobs" },
-  { id: "rules", label: "Rules" },
-  { id: "controls", label: "Controls" },
-  { id: "changes", label: "Changes" },
-];
 
 /** A length in seconds as minutes and seconds, such as 0:42. */
 export const clockLength = (seconds: number): string => {
@@ -276,7 +267,7 @@ class Page extends NightPanels {
       ...NIGHT_SECTIONS.map(({ id, label }) => this.group(id, label, parts[id] ?? [])),
       `<footer><p>Run <code>${this.v(runId)}</code>. Newest log hash when this page was written: <code>${hash}</code>.</p><p>Check the log chain with <code>${VERIFY}</code>. The same night in Markdown: <code>runs/${this.v(this.options.markdownFile)}</code>.</p></footer>`,
     ].join("\n");
-    return pageShell(this.title(), body, `${this.header()}${sectionNav(NIGHT_SECTIONS)}`, NIGHT_SECTIONS);
+    return pageShell(this.title(), body, `${this.header()}${sectionNav(NIGHT_SECTIONS)}`, NIGHT_STYLESHEET_HREF);
   }
 }
 
@@ -291,7 +282,7 @@ const KIND_WORDS: Readonly<Record<TimelinePoint["kind"], string>> = {
   stop: "stop",
 };
 
-const swatch = (shape: string): string => `<svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true" style="width:14px;height:14px;display:inline-block">${shape}</svg>`;
+const swatch = (shape: string): string => `<svg width="14" height="14" viewBox="0 0 14 14" class="swatch" aria-hidden="true">${shape}</svg>`;
 
 /** One HTML row of chips: a mark and its word, wrapping on a narrow screen. */
 const LEGEND = [

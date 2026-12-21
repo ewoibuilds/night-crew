@@ -31,6 +31,7 @@ import { list, oneLine, plain, type ValueText } from "./plain.js";
 import { TokensAndValue, type SpendFacts } from "./tokens-and-value.js";
 import { ChartFacts, flagsToCheck, type NightCharts } from "./night-charts.js";
 import { dashboardFolderOf, writeCrewDashboard } from "./crew-dashboard.js";
+import { writeStylesheet } from "./stylesheet.js";
 import { NOTES_HEADING, operatorNoteOption } from "./operator-notes.js";
 
 export { CONTINUED_RUN, NEW_RUN } from "./night-story.js";
@@ -566,8 +567,8 @@ export function writeMorningReport({ runsFolder, runId, mask, timeZone, links, w
 }
 
 /**
- * Writes the night page. When the voice note of the run exists beside it, the page plays it and shows its transcript.
- * Its events and facts are read again when not given.
+ * Writes the night page and the stylesheet it links, `report.css` in the runs folder. When the voice note of the run
+ * exists beside it, the page plays it and shows its transcript. Its events and facts are read again when not given.
  */
 export function writeNightPage(
   { runsFolder, runId, mask, timeZone, links }: ReportTarget,
@@ -585,6 +586,7 @@ export function writeNightPage(
     ...(hash === undefined ? {} : { lastHash: hash }),
     ...(voice === undefined ? {} : { voice }),
   });
+  writeStylesheet(runsFolder);
   writeFileAtomic(safePath(runsFolder, html), mask(page));
 }
 
