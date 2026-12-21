@@ -249,6 +249,19 @@ export function closingLine({ charts, needsYou, look }: ClosingFacts): string {
 /** The longest title a critical card gets, cut at a word boundary. */
 export const CRITICAL_TITLE_CHARS = 60;
 
+const TRAILING_MARKS = new Set([",", ";", "."]);
+
+/** The text without trailing whitespace, commas, semicolons and full stops, scanned from the end. */
+function dropTrailingMarks(text: string): string {
+  let end = text.length;
+  while (end > 0) {
+    const last = text.charAt(end - 1);
+    if (!TRAILING_MARKS.has(last) && last.trim() !== "") break;
+    end -= 1;
+  }
+  return text.slice(0, end);
+}
+
 /**
  * A critical card's title from its Needs-you text: without "Critical: ", up to the first ": ", at most 60 characters
  * cut at a word boundary with "…". "A critical item" only when nothing is left.
@@ -261,7 +274,7 @@ export function criticalTitle(text: string): string {
   if (head.length <= CRITICAL_TITLE_CHARS) return head;
   const room = head.slice(0, CRITICAL_TITLE_CHARS);
   const space = room.lastIndexOf(" ");
-  const cut = (space > 0 ? room.slice(0, space) : room).replace(/[\s,;.]+$/u, "");
+  const cut = dropTrailingMarks(space > 0 ? room.slice(0, space) : room);
   return `${cut}…`;
 }
 

@@ -206,6 +206,17 @@ test("a critical card is named by its item: cut at the first colon and at 60 cha
   assert.equal(first?.title, "The crew hit an unexpected error at 21:00 UTC");
 });
 
+test("a cut title drops the trailing commas, full stops and spaces at its end, and a long run of commas is quick", () => {
+  const lead = "The Watchdog found the crew down in arrow/parser.py at 03";
+  assert.equal(lead.length, 57);
+  assert.equal(criticalTitle(`Critical: ${lead},  then it came back`), `${lead}…`, "the cut ends in ', '");
+  assert.equal(criticalTitle(`Critical: ${lead} .  then it came back`), `${lead}…`, "the cut ends in ' .'");
+  assert.equal(criticalTitle(`Critical: ${lead};  then it came back`), `${lead}…`, "the cut ends in '; '");
+  const started = performance.now();
+  assert.equal(criticalTitle(",".repeat(10_000)), "…");
+  assert.ok(performance.now() - started < 1000, "10000 commas take under a second");
+});
+
 test("a critical card's body does not repeat Critical: and its title, and starts upper case", () => {
   const text = "Critical: A job was stopped: unexplained: 4 jobs in 3 files";
   assert.equal(criticalBody(text, criticalTitle(text)), "Unexplained: 4 jobs in 3 files");
