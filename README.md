@@ -22,6 +22,52 @@ runs the base's own tests against the changed library, and a test that passed be
   quality gate failed the first: [The gate stopped the crew](#the-gate-stopped-the-crew).
 - The service was killed with SIGKILL in the middle of a fix and picked up from its last step:
   [Pull the plug](#pull-the-plug).
+- What the crew sends to Slack, with screenshots of real messages from two runs:
+  [What the crew sends to Slack](docs/slack.md).
+
+## The runs
+
+One row per run that has a Morning Report in `runs/`. The run id is the last six characters of the full id in the
+run log. Times are UTC; the reports themselves show EAT (UTC+3). "Ran" is the time from the first start to the last
+stop, and "down" is the part of it when the process was not running.
+
+| Run | Start (UTC) | Ran | Merged by the crew | Held for a person | How it ended | Page |
+|---|---|---|---|---|---|---|
+| 66e1aa | 18 Dec 16:30 | 8 h, 2 h 33 min of it down | 3 (2, 3, 4) | 0 | The night window closed | [2026-12-18/morning-report.md](https://ewoibuilds.github.io/night-crew/runs/2026-12-18/morning-report.md) |
+| fd055c | 19 Dec 08:40 | 8 h | 10 (11 to 20) | 0 | The night window closed | [2026-12-19/morning-report.md](https://ewoibuilds.github.io/night-crew/runs/2026-12-19/morning-report.md) |
+| c91f09 | 20 Dec 07:47 | 8 h, 2 h 00 min of it down | 7 (21, 23, 27, 28, 30, 32, 34) | 11 (22, 24, 25, 26, 29, 31, 33, 35, 36, 37, 38) | The night window closed | [2026-12-20/morning-report-2026-12-20T07-47-33Z-c91f09.html](https://ewoibuilds.github.io/night-crew/runs/2026-12-20/morning-report-2026-12-20T07-47-33Z-c91f09.html) |
+| 642e9f | 20 Dec 15:50 | 8 h | 0 | 0 | The night window closed | [2026-12-20/morning-report-2026-12-20T15-50-14Z-642e9f.html](https://ewoibuilds.github.io/night-crew/runs/2026-12-20/morning-report-2026-12-20T15-50-14Z-642e9f.html) |
+| 1bbea1 | 21 Dec 05:14 | 6 min, 2 min of it down | 0 | 0 | A person stopped it with the kill switch | [2026-12-21/morning-report-2026-12-21T05-14-43Z-1bbea1.html](https://ewoibuilds.github.io/night-crew/runs/2026-12-21/morning-report-2026-12-21T05-14-43Z-1bbea1.html) |
+| 601cd1 | 21 Dec 05:28 | 8 h | 0 | 1 (40) | The night window closed | [2026-12-21/morning-report-2026-12-21T05-28-47Z-601cd1.html](https://ewoibuilds.github.io/night-crew/runs/2026-12-21/morning-report-2026-12-21T05-28-47Z-601cd1.html) |
+
+- Runs 642e9f and 601cd1 each ran 8 hours with no person acting on the crew or the fork, and each stopped by itself
+  when its window closed. In 642e9f the Scout read 142 open issues and found no job the rules allowed, so nothing was
+  attempted. In 601cd1 one pull request (40) was held for a person and one job was parked after its candidates failed.
+  A night that merges nothing because the rules allow nothing is the crew working as designed.
+- 66e1aa: a person stopped it with the kill switch at 16:39, 18:00 and 23:49, and it stopped by itself as `fatal` at
+  17:01 and 18:08, both times over Tirion's permission settings. After each stop the log shows a start
+  that continued the same run (16:59, 17:54, 18:05, 19:03 and 00:10 on 19 Dec). The log does not show who started it
+  again. The run ended when its window closed at 00:30 on 19 Dec.
+- fd055c ran without a stop until its window closed. It used up its 10 merges at 15:57.
+- c91f09 stopped by itself at 12:06 as `circuit_open`: 3 jobs in a row got no usable answer from an outside service.
+  The log shows a start that continued the same run at 14:07. The log does not show who started it again. The run
+  ended when its window closed at 15:47.
+- 1bbea1: the log records a crash during a fix, then a start at 05:16 that continued the same run from step 4 of 17
+  (fix). The run log does not show who started it again; [Pull the plug](#pull-the-plug) describes this test. A person
+  stopped it with the kill switch at 05:20.
+- Run 71c6fe ran from 19 Dec 00:30 to 08:30 and ended when its window closed. Its log is in `runs/2026-12-19/`, but it
+  has no Morning Report in `runs/`, so it has no row. The log shows it merged pull requests 5, 7, 8, 9 and 10.
+- A person merged fork pull request 6, a CI change, at 01:18 on 19 Dec. That time is inside the window of run 71c6fe.
+
+### What merged
+
+On the fork, the crew's bot account `ewoibuilds-nightcrew` merged 25 pull requests by itself: 2, 3, 4, 5, 7 to 21, 23,
+27, 28, 30, 32 and 34 ([the bot's merged pull requests](https://github.com/ewoibuilds/arrow/pulls?q=is%3Apr+is%3Amerged+author%3Aewoibuilds-nightcrew);
+the search filters by author, not by who merged, so it can also show pull requests the crew opened and a person
+merged). 4 of the 25 are the wrong fixes described in [What we learned](#what-we-learned): 4, 10, 12 and 18, so the 25
+are not 25 correct fixes. 8 more pull requests that the crew opened and held for a person were merged by a person on
+21 Dec between 04:08 and 04:09: 22, 24, 25, 29, 31, 33, 37 and 38. A person closed 3 without merging: 26, 35 and 36.
+1 is open and held for a person: 40. Pull requests 1, 6 and 39 are CI or setup changes by a person, not crew fixes.
 
 ## See it working
 
@@ -172,6 +218,13 @@ now, through the rule table in [`src/config/autonomy.ts`](src/config/autonomy.ts
 - **Fork PR 26**, `python:S5843` in `arrow/formatter.py`, was closed by a person: it built the same pattern string from
   parts, which hides the regular expression from the analyser without making it simpler. S5843 in a library file is
   pr-only.
+- **Fork PRs 16, 21 and 27**, `python:S5778` in `tests/test_arrow.py`: three merged pull requests each say they fix
+  the same SonarQube issue,
+  [AaKBFL-FJ1DnRdTVV3Ja](https://sonarcloud.io/project/issues?id=ewoibuilds_arrow&open=AaKBFL-FJ1DnRdTVV3Ja). Pull request 21 names line 683 and pull request 27 names line
+  688. We have not established why SonarQube kept the key open. So 25 merges are fewer than 25 distinct issues. All
+  three merged before crew PR 30. Now the Scout makes no job for an issue key that has an open pull request or one
+  merged less than 24 hours ago ([A night in rounds](docs/night-in-rounds.md)), and an attempt fails when it leaves a
+  new SonarQube issue in its file ([The real services](docs/real-services.md)).
 
 ## What it does
 
