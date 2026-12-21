@@ -10,6 +10,7 @@ import { reportFiles, writeMorningReport } from "../../src/report/morning-report
 import { hashLine, FIRST_HASH, type LogLine } from "../../src/runlog/chain.js";
 import { hourFile } from "../../src/runlog/log-files.js";
 import { createMask } from "../../src/runlog/mask.js";
+import { REPORT_CSS, STYLESHEET_FILE } from "../../src/report/stylesheet.js";
 import { verifyLog } from "../../src/runlog/verify.js";
 import { STOP_EXIT_CODES } from "../../src/domain/stop-reasons.js";
 import { cleanNight, NightLog, restartNight, roughNight, S1481, signInNight } from "../support/night-logs.js";
@@ -183,10 +184,10 @@ test("the crew page has no script, the CSP line, only the three hosts, and relat
     writeMorningReport({ runsFolder: runs, runId: "run-rough", mask, links: LINKS });
     writeMorningReport({ runsFolder: join(runs, "dry-run"), runId: "dry-now", mask, links: LINKS });
     const page = readFileSync(join(runs, DASHBOARD_FILE), "utf8");
-    // The tab icon is the one href that is not a link: a data: SVG, which the CSP's img-src allows.
-    assert.equal([...page.matchAll(/<link\b/gu)].length, 1, "one link element");
-    const html = page.replace(/<link rel="icon" type="image\/svg\+xml" href="data:image\/svg\+xml,[^"]*">/u, "");
-    assert.ok(!/<link\b/u.test(html), "the one link element is the data: icon");
+    // The two hrefs that are not links: the tab icon, a data: SVG, which the CSP's img-src allows, and the shared stylesheet.
+    assert.equal([...page.matchAll(/<link\b/gu)].length, 2, "two link elements");
+    const html = page.replace(/<link rel="icon" type="image\/svg\+xml" href="data:image\/svg\+xml,[^"]*">/u, "").replace('<link rel="stylesheet" href="report.css">', "");
+    assert.ok(!/<link\b/u.test(html), "the link elements are the data: icon and the stylesheet");
     assert.ok(html.includes(DASHBOARD_CSP) && !/<script/iu.test(html));
     assert.ok(!/<(form|button|input)\b/iu.test(html), "read-only");
     const hrefs = [...html.matchAll(/href="([^"]*)"/gu)].map(([, url]) => url ?? "");
@@ -246,8 +247,9 @@ test("history groups by the local day it shows, newest first; short ids; success
     );
     assert.match(history, /title="night-fd055c">fd055c<\/code>.*?<span class="chip warning"><span class="icon" aria-hidden="true">&#x25B2;<\/span>rough<\/span>/su);
     assert.match(history, /<a href="2026-12-18\/morning-report-night-fd055c\.html" rel="noopener noreferrer" title="night page of run night-fd055c">night page<\/a>/u);
-    assert.match(html, /\.tablecard\{overflow-x:auto;/u);
-    assert.match(html, /code\.id\{white-space:nowrap;overflow-wrap:normal\}/u, "an id never breaks across lines");
+    const css = readFileSync(join(runs, STYLESHEET_FILE), "utf8");
+    assert.match(css, /\.tablecard\{overflow-x:auto;/u);
+    assert.match(css, /code\.id\{white-space:nowrap;overflow-wrap:normal\}/u, "an id never breaks across lines");
     assert.equal([...html.matchAll(/<table>/gu)].length, [...html.matchAll(/<div class="scroll tablecard[^"]*"><table>/gu)].length, "every table sits in a card that scrolls sideways");
 
     // As on the night page: the short title in the display size, the full sentence once under it as the lead.
@@ -318,6 +320,41 @@ test("a crafted rule, file and run id are escaped on the crew page", () => {
     assert.ok(html.includes("r&quot;&gt;&lt;script&gt;alert(1)&lt;/script&gt;") && html.includes("python:S1&lt;img src=x&gt;"));
     const { html: page } = reportFiles(night.lines, night.runId);
     assert.ok(!page.includes("<") && !page.includes('"'), "the report's file name is made safe");
+  } finally {
+    rmSync(runs, { recursive: true, force: true });
+  }
+});
+
+test("the night pages and the crew page link one stylesheet, report.css in their runs folder, and carry no CSS of their own", () => {
+  withFixture((runs) => {
+    writeMorningReport({ runsFolder: runs, runId: "run-rough", mask, links: LINKS, timeZone: "UTC", warn: (note) => assert.fail(note) });
+    writeMorningReport({ runsFolder: join(runs, "dry-run"), runId: "dry-now", mask, links: LINKS, timeZone: "UTC", warn: (note) => assert.fail(note) });
+    for (const folder of [runs, join(runs, "dry-run")]) assert.equal(readFileSync(join(folder, STYLESHEET_FILE), "utf8"), REPORT_CSS, `${folder}/report.css`);
+    const dry = join(runs, "dry-run");
+    // Each page, the href it should use, and the runs folder whose stylesheet that href must reach.
+    const pages = [
+      [join(runs, reportFiles(roughNight(), "run-rough").html), "../report.css", runs],
+      [join(dry, reportFiles(dryRun("dry-now", "2026-12-19T08:00:00.000Z"), "dry-now").html), "../report.css", dry],
+      [join(runs, DASHBOARD_FILE), "report.css", runs],
+    ] as const;
+    for (const [file, href, folder] of pages) {
+      const html = readFileSync(file, "utf8");
+      const links = [...html.matchAll(/<link rel="stylesheet" href="([^"]*)">/gu)].map(([, url]) => url);
+      assert.deepEqual(links, [href], `${file} links the stylesheet once`);
+      assert.ok(html.indexOf(`<link rel="stylesheet"`) < html.indexOf("</head>"), "in the head");
+      assert.equal(resolve(dirname(file), href), join(folder, STYLESHEET_FILE), "the runs folder's own stylesheet");
+      assert.ok(!html.includes('style="') && !/<style/iu.test(html), `${file}: no inline style`);
+    }
+  });
+});
+
+test("writeCrewDashboard alone writes report.css beside index.html", () => {
+  const runs = mkdtempSync(join(tmpdir(), "crew-css-"));
+  try {
+    writeLog(runs, cleanNight());
+    writeCrewDashboard({ runsFolder: runs, mask, timeZone: "UTC" });
+    assert.equal(readFileSync(join(runs, STYLESHEET_FILE), "utf8"), REPORT_CSS);
+    assert.ok(readFileSync(join(runs, DASHBOARD_FILE), "utf8").includes('<link rel="stylesheet" href="report.css">'));
   } finally {
     rmSync(runs, { recursive: true, force: true });
   }

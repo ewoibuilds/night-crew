@@ -414,9 +414,9 @@ test("one rules table on the night page, and every wide table in a card that scr
   assert.ok(sectionOf(html, "Rule scorecard").includes("Mode now"));
   assert.equal([...html.matchAll(/<table>/gu)].length, [...html.matchAll(/<div class="scroll tablecard[^"]*"><table>/gu)].length, "every table sits in a card");
   assert.match(html, /<div class="scroll tablecard w960"><table><thead><tr><th scope="col">Rule<\/th>/u, "the scorecard keeps a minimum width");
-  assert.match(html, /\.tablecard\{overflow-x:auto;/u);
-  assert.match(html, /\.tablecard th:first-child,\.tablecard td:first-child\{position:sticky;left:0;/u, "the first column stays in view");
-  assert.match(html, /th\{[^}]*white-space:nowrap/u, "no column header is cut or wrapped");
+  assert.match(PAGE_CSS, /\.tablecard\{overflow-x:auto;/u);
+  assert.match(PAGE_CSS, /\.tablecard th:first-child,\.tablecard td:first-child\{position:sticky;left:0;/u, "the first column stays in view");
+  assert.match(PAGE_CSS, /th\{[^}]*white-space:nowrap/u, "no column header is cut or wrapped");
 });
 
 test("a crafted rule, file or job key is escaped in every chart, tooltip and table", () => {

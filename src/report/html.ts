@@ -1,12 +1,12 @@
 /**
  * What the night page and the crew dashboard share: the one escape, the CSP line, the stylesheet, status chips and the
- * page shell. No script, no request: inline styles only, images only as data, media only from the page's own folder (the
- * night's voice note).
+ * page shell. No script and no inline style: one stylesheet beside the pages, images only as data, media only from the
+ * page's own folder (the night's voice note).
  */
 import { FAVICON, LOGO, MAKER, MARK, MOTTO } from "./brand.js";
 import { CREW_NAME } from "./crew-name.js";
 
-export const DASHBOARD_CSP = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; media-src 'self'">`;
+export const DASHBOARD_CSP = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; img-src data:; media-src 'self'">`;
 
 /** The one escape for every value that goes into a page, in text or in an attribute. */
 export const escapeHtml = (value: unknown): string =>
@@ -288,14 +288,14 @@ export const sectionNav = (items: readonly NavItem[]): string =>
 const CSS_ID = /^[a-z][a-z0-9-]*$/u;
 
 /**
- * The active tab's lime underline, without script: the tab of the section in the address's fragment, else the first. A
- * browser without `:has()` drops the rule and shows no marker.
+ * The active tab's lime underline, without script: the tab of the section in the address's fragment, else the first tab.
+ * One rule for every page in the shared stylesheet, so `items` holds the sections of all of them. A browser without
+ * `:has()` drops the rule and shows no marker.
  */
 export function activeTabCss(items: readonly NavItem[]): string {
-  const ids = items.map(({ id }) => id).filter((id) => CSS_ID.test(id));
-  const [first] = ids;
-  if (first === undefined) return "";
-  const selectors = [`body:not(:has(.group:target)) .sections a[href='#${first}']`, ...ids.map((id) => `body:has(#${id}:target) .sections a[href='#${id}']`)];
+  const ids = [...new Set(items.map(({ id }) => id).filter((id) => CSS_ID.test(id)))];
+  if (ids.length === 0) return "";
+  const selectors = ["body:not(:has(.group:target)) .sections li:first-child>a", ...ids.map((id) => `body:has(#${id}:target) .sections a[href='#${id}']`)];
   return `${selectors.join(",")}{border-bottom-color:var(--accent)}\n`;
 }
 
@@ -307,10 +307,10 @@ export const brandFooter = (): string =>
   `<footer class="brand-footer">${MARK === "" ? "" : `<span class="mark" aria-hidden="true">${MARK}</span>`}<p>${escapeHtml(CREW_NAME)}, by ${escapeHtml(MAKER)}</p><p class="motto">${escapeHtml(MOTTO)}</p></footer>`;
 
 /**
- * A whole page: the CSP line, no script, no referrer, the shared stylesheet. `top` (the hero and the navigation) comes
- * before `<main>`; `nav` is the navigation's sections, for the active tab's marker.
+ * A whole page: the CSP line, no script, no referrer, a link to the shared stylesheet. `top` (the hero and the
+ * navigation) comes before `<main>`; `stylesheet` is the stylesheet's address relative to the page.
  */
-export function pageShell(title: string, body: string, top = "", nav: readonly NavItem[] = []): string {
+export function pageShell(title: string, body: string, top: string, stylesheet: string): string {
   return [
     "<!doctype html>",
     '<html lang="en">',
@@ -321,7 +321,7 @@ export function pageShell(title: string, body: string, top = "", nav: readonly N
     '<meta name="referrer" content="no-referrer">',
     `<title>${title}</title>`,
     faviconLink(),
-    `<style>${PAGE_CSS}${activeTabCss(nav)}</style>`,
+    `<link rel="stylesheet" href="${escapeHtml(stylesheet)}">`,
     "</head>",
     '<body><a class="skip" href="#main">Skip to the main content</a>',
     top,
