@@ -1,0 +1,9 @@
+Reporter: Good morning. This is the Ewoibuilds Night Crew with your handover.
+Reporter: Critical first: A job was stopped: unexplained for python:S1135 in arrow/api.py at 12:04 EAT (4 jobs) (and 17 more critical items); the crew also fixed 7 SonarQube issues and merged 7 pull requests, 10 jobs were parked, and 6 things need you.
+Scout: Scout here. I read 150 open issues and picked 28 worth doing.
+Planner: Planner. I ranked 28 jobs with the model and put a test using try and fail instead of a dedicated assertion first, because it is a small test or docs change.
+Tirion: Tirion. 32 attempts, 18 passed every check.
+Reviewer: Reviewer. I looked at 23 candidates and turned 4 down. I stand by all 4.
+Breaker: Breaker. I ran the base's tests against the change for 25 candidates.
+Supervisor: 16 things to check, first: A critical item.
+Voices made offline by Kokoro.
