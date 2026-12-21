@@ -44,7 +44,7 @@ stricter, the Planner reads it, and a denied path still wins:
 
 | Rule or change | Mode | Why |
 |---|---|---|
-| `python:S6546`, and any rule whose fix needs Python 3.10 syntax | `skip` while `TARGET_MIN_PYTHON` is older than 3.10 | The fork supports Python 3.8. The constant follows the fork's `requires-python`; the crew reads no file for it |
+| `python:S6546`, and any rule whose fix needs Python 3.10 syntax | `skip` while `TARGET_MIN_PYTHON` is older than 3.10 | The fork requires Python 3.10, so the rule is not skipped now; it is skipped whenever `TARGET_MIN_PYTHON` is older than 3.10. The constant follows the fork's `requires-python`; the crew reads no file for it |
 | `python:S1192` in `arrow/locales.py` | `skip` | Sharing one string across unrelated languages is not a real fix |
 | `python:S3776` (cognitive complexity) in a library file | `pr-only` | A person reviews the change |
 | `python:S1135` (TODO note) and `python:S1134` (FIXME note) | `pr-only` | The note names work a person must decide on |
