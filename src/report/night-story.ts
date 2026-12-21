@@ -1319,6 +1319,28 @@ export class NightStory {
     return "clean";
   }
 
+  /**
+   * The page's short title: one line of at most 10 words from fixed templates, keyed on how the night went. Every figure
+   * is from the log. The full sentence is `headline`; this only names the night at a glance.
+   */
+  title(v: ValueText): string {
+    const { fixed } = this.counts();
+    const fixes = `${plural(fixed, "fix", "fixes")} merged`;
+    const tone = this.tone();
+    if (tone === "critical") {
+      const count = Math.max(this.criticalCount(), 1);
+      return `${plural(count, "critical item")} ${count === 1 ? "needs" : "need"} you, ${fixes}`;
+    }
+    if (tone === "cut_short") {
+      const stop = this.stop();
+      return stop === undefined ? `Cut short, ${fixes}` : `Cut short at ${v(this.time(stop.time))}, ${fixes}`;
+    }
+    if (tone === "did_nothing") return "Nothing merged tonight";
+    if (tone === "recovered") return this.restarts().some(({ crashed }) => crashed) ? `Crashed and recovered, ${fixes}` : "Stopped and recovered";
+    if (tone === "rough") return `Rough night, ${fixes}`;
+    return `Quiet night, ${fixes}`;
+  }
+
   /** The main reason nothing merged: the largest group of jobs that ended without a merge, held ones included. */
   private mainReason(v: ValueText): string | undefined {
     const groups = this.parkedGroups().map((group) => {

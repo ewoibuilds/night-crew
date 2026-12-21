@@ -59,9 +59,11 @@ export class NightPanels extends PageParts {
    * Needs-you line it was made from, the line takes the reason's place when it holds the reason or the suggestion (it is
    * then the whole statement), else it follows the reason; a suggestion the line already holds is not repeated.
    */
-  flagCard({ level, title, why, suggestion, link }: Flag, need?: ReportItem): string {
+  flagCard({ level, title, why, suggestion, link, links }: Flag, need?: ReportItem): string {
     const shown = link === undefined ? "" : this.link(link);
-    const needLine = need === undefined ? "" : this.needLine(need, link?.url);
+    const shownUrls = new Set([...(link === undefined ? [] : [link.url]), ...(links ?? []).map(({ url }) => url)]);
+    const needLine = need === undefined ? "" : this.needLine(need, shownUrls);
+    const list = (links ?? []).map((item) => this.link(item) || this.v(item.label));
     const saysDo = need !== undefined && need.text.includes(suggestion);
     const reasons = need === undefined ? [this.v(why)] : need.text.includes(why) || saysDo ? [needLine] : [this.v(why), needLine];
     return [
@@ -69,6 +71,7 @@ export class NightPanels extends PageParts {
       `<div>${chip(level)}</div>`,
       `<div class="title">${this.v(title)}</div>`,
       ...reasons.map((reason) => `<div class="why">${reason}</div>`),
+      list.length === 0 ? "" : `<ul class="links">${list.map((item) => `<li>${item}</li>`).join("")}</ul>`,
       saysDo ? "" : `<div class="do">${this.v(suggestion)}</div>`,
       shown === "" ? "" : `<div class="small">${shown}</div>`,
       `</div>`,
@@ -81,9 +84,9 @@ export class NightPanels extends PageParts {
     return `<div class="card flag ${level}"><div>${chip(level)}</div><div class="title">${this.needLine(need)}</div></div>`;
   }
 
-  /** A Needs-you line with its links, leaving out the link its flag card already shows. */
-  private needLine({ text, links }: ReportItem, shownUrl?: string): string {
-    const extra = (links ?? []).filter(({ url }) => url !== shownUrl).map((link) => this.link(link)).filter((html) => html !== "");
+  /** A Needs-you line with its links, leaving out the links its flag card already shows. */
+  private needLine({ text, links }: ReportItem, shownUrls: ReadonlySet<string> = new Set()): string {
+    const extra = (links ?? []).filter(({ url }) => !shownUrls.has(url)).map((link) => this.link(link)).filter((html) => html !== "");
     return `${this.v(text)}${extra.length === 0 ? "" : ` (${extra.join(", ")})`}`;
   }
 

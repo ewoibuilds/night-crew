@@ -246,6 +246,7 @@ class Report {
       parked,
       critical,
       headline: this.headline(),
+      title: this.story.title(this.v),
       tone: this.story.tone(),
       needsYou: { empty: needs.length === 0, items: needs.length === 0 ? [{ text: this.calm() }] : needs },
       ...(look === undefined ? {} : { look }),
@@ -485,6 +486,8 @@ export interface ReportFacts {
   readonly critical: number;
   /** One plain sentence from fixed templates. */
   readonly headline: string;
+  /** The night page's short title, at most 10 words (`NightStory.title`); the headline goes under it. */
+  readonly title?: string;
   readonly tone: NightTone;
   /** Most urgent first. */
   readonly needsYou: ReportList;

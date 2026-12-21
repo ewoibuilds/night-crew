@@ -44,9 +44,12 @@ class Page extends NightPanels {
   private header(): string {
     const { window, runId, tone } = this.facts;
     const status = chip(TONE_CHIP[tone].level, TONE_CHIP[tone].word);
-    const headline = this.v(this.facts.headline);
+    // The short title in the display size, the full sentence under it as the lead.
+    const short = this.facts.title;
+    const headline = this.v(short ?? this.facts.headline);
+    const lead = short === undefined ? {} : { lead: this.v(this.facts.headline) };
     if (window === undefined) {
-      return hero({ title: this.title(), sub: `Run <code>${this.v(runId)}</code>`, headline, status, figures: this.heroFigures() });
+      return hero({ title: this.title(), sub: `Run <code>${this.v(runId)}</code>`, headline, ...lead, status, figures: this.heroFigures() });
     }
     const zone = localTime(window.start, this.options.timeZone).split(" ").slice(1).join(" ");
     const span = `${this.v(this.time(window.start))} to ${this.v(this.time(window.end))}`;
@@ -54,6 +57,7 @@ class Page extends NightPanels {
       title: this.title(),
       sub: `Run <code>${this.v(runId)}</code>, ${span}, times in ${this.v(zone)}`,
       headline,
+      ...lead,
       status,
       figures: this.heroFigures(),
     });

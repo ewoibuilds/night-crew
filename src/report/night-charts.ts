@@ -131,6 +131,8 @@ export interface Flag {
   readonly why: string;
   readonly suggestion: string;
   readonly link?: ReportLink;
+  /** One link per item a grouped flag stands for, such as each held pull request, in order. */
+  readonly links?: readonly ReportLink[];
   /** The Needs-you line this flag was made from, on the first flag made from it, so a page shows the line once. */
   readonly need?: string;
 }
@@ -235,6 +237,25 @@ export function closingLine({ charts, needsYou, look }: ClosingFacts): string {
   }
   return check.length === 1 ? `One thing to check: ${first.title.toLowerCase()}.` : `${check.length} things to check, first: ${first.title}.`;
 }
+/** The longest title a critical card gets, cut at a word boundary. */
+export const CRITICAL_TITLE_CHARS = 60;
+
+/**
+ * A critical card's title from its Needs-you text: without "Critical: ", up to the first ": ", at most 60 characters
+ * cut at a word boundary with "…". "A critical item" only when nothing is left.
+ */
+export function criticalTitle(text: string): string {
+  const rest = text.replace(/^Critical: /u, "");
+  const at = rest.indexOf(": ");
+  const head = (at < 0 ? rest : rest.slice(0, at)).trim();
+  if (head === "") return "A critical item";
+  if (head.length <= CRITICAL_TITLE_CHARS) return head;
+  const room = head.slice(0, CRITICAL_TITLE_CHARS);
+  const space = room.lastIndexOf(" ");
+  const cut = (space > 0 ? room.slice(0, space) : room).replace(/[\s,;.]+$/u, "");
+  return `${cut}…`;
+}
+
 const STEP = /^[a-z_]{1,30}$/u;
 const isLane = (agent: string): agent is LaneRole => (LANE_ORDER as readonly string[]).includes(agent);
 
@@ -429,7 +450,7 @@ export class ChartFacts {
   /** The flag of one item that needs you: critical or serious, so the headline and the closing line always name it. */
   private needFlags(item: NeedItem, v: ValueText): Flag[] {
     if (item.kind === "critical") {
-      return [{ level: "critical", title: "A critical item", why: item.text.replace(/^Critical: /u, ""), suggestion: "read it first: the crew sent it to the critical channel" }];
+      return [{ level: "critical", title: criticalTitle(item.text), why: item.text.replace(/^Critical: /u, ""), suggestion: "read it first: the crew sent it to the critical channel" }];
     }
     if (item.kind === "main_gate") {
       const gate = item.lines?.[0];
@@ -448,23 +469,21 @@ export class ChartFacts {
       ];
     }
     if (item.kind === "held") {
-      // One flag per held pull request, by the job's last line.
+      // One flag per held pull request, by the job's last line; two or more are one grouped flag.
       const jobs = new Set((item.lines ?? []).map(({ job_id: job }) => job));
-      return [...this.lastStates].flatMap(([job, line]) => {
+      const held = [...this.lastStates].flatMap(([job, line]) => {
         if (!jobs.has(job) || line.data?.["state"] !== HELD) return [];
         const pr = prNumberOf(line.data["pr"]);
-        const url = pullRequestUrl(this.links, pr);
-        const why = line.data["held"] === "switch" ? "merges were switched off" : `by policy, ${v(line.data["kind"])} changes are pr-only`;
-        return [
-          {
-            level: "serious" as const,
-            title: pr === undefined ? "A pull request waits for you" : `Pull request ${pr} waits for you`,
-            why: `${v(this.ruleOf(job))} in ${v(line.data["file"])}: ${why}`,
-            suggestion: "review it and merge or close it",
-            ...(url === undefined || pr === undefined ? {} : { link: { label: `pull request ${pr}`, url } }),
-          },
-        ];
+        return [{ job, line, pr, url: pullRequestUrl(this.links, pr), bySwitch: line.data["held"] === "switch" }];
       });
+      if (held.length >= 2) return [this.heldGroupFlag(held, v)];
+      return held.map(({ job, line, pr, url, bySwitch }) => ({
+        level: "serious" as const,
+        title: pr === undefined ? "A pull request waits for you" : `Pull request ${pr} waits for you`,
+        why: `${v(this.ruleOf(job))} in ${v(line.data?.["file"])}: ${bySwitch ? "merges were switched off" : `by policy, ${v(line.data?.["kind"])} changes are pr-only`}`,
+        suggestion: "review it and merge or close it",
+        ...(url === undefined || pr === undefined ? {} : { link: { label: `pull request ${pr}`, url } }),
+      }));
     }
     if (item.kind === "park") {
       return [{ level: "serious", title: "A parked job needs you", why: item.text.replace(/^Needs a person: /u, ""), suggestion: "read the job's lines in the log and decide whether it runs again" }];
@@ -478,6 +497,29 @@ export class ChartFacts {
         suggestion: "sign in again before tonight's start",
       },
     ];
+  }
+
+  /**
+   * One serious flag for two or more held pull requests: their count, why they were held, and one link per pull request
+   * in pull-request order, labelled with its rule and file.
+   */
+  private heldGroupFlag(
+    held: readonly { readonly job: string; readonly line: LogLine; readonly pr: number | undefined; readonly url: string | undefined; readonly bySwitch: boolean }[],
+    v: ValueText,
+  ): Flag {
+    const switched = held.filter(({ bySwitch }) => bySwitch).length;
+    const why = switched === held.length ? "merges were switched off" : switched === 0 ? "by policy these changes are pr-only" : "pr-only by policy or held by the switch";
+    const links = held
+      .flatMap(({ job, line, pr, url }) => (pr === undefined || url === undefined ? [] : [{ pr, label: `pull request ${pr}: ${v(this.ruleOf(job))} in ${v(line.data?.["file"])}`, url }]))
+      .sort((a, b) => a.pr - b.pr)
+      .map(({ label, url }) => ({ label, url }));
+    return {
+      level: "serious",
+      title: `${held.length} pull requests wait for you`,
+      why,
+      suggestion: "review each one and merge or close it",
+      ...(links.length === 0 ? {} : { links }),
+    };
   }
 
   /**

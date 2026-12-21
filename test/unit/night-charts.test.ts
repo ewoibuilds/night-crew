@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { noteSwitches } from "../../src/process/switches.js";
 import { buildDashboard } from "../../src/report/dashboard.js";
 import { buildReport, reportFacts } from "../../src/report/morning-report.js";
-import { SUGGEST } from "../../src/report/night-charts.js";
+import { closingLine, criticalTitle, SUGGEST } from "../../src/report/night-charts.js";
 import { SWITCH_COMMANDS } from "../../src/report/switches.js";
 import { createMask } from "../../src/runlog/mask.js";
 import type { EventFacts } from "../../src/runlog/journal.js";
@@ -149,6 +149,60 @@ test("flags: most urgent first, in fixed words, and one good flag on a night wit
   const flags = charts(critical).flags;
   assert.equal(flags[0]?.level, "critical");
   assert.ok(flags.some(({ title }) => title === "The crew stopped early"));
+});
+
+/** Two held pull requests, the higher number first in the log. */
+function twoHeldNight(held = "policy"): LogLine[] {
+  const night = new NightLog("run-held", "2026-12-16T21:00:00.000Z");
+  night.add(0, "supervisor", "crew.start", "new run");
+  night.job(10, "H2", S1481("arrow/a.py"), { kind: "held", pr: 32 });
+  night.job(60, "H1", { rule: "python:S125", file: "arrow/b.py" }, { kind: "held", pr: 31 });
+  night.job(120, "M", S1481("arrow/m.py"), { kind: "merged", pr: 33 });
+  night.add(480, "supervisor", "crew.stop", "window_closed");
+  return night.lines.map((found) => (found.data?.["state"] === "HELD_FOR_PERSON" ? { ...found, data: { ...found.data, held } } : found));
+}
+
+test("two held pull requests are one grouped flag with one link each, in pull-request order; one keeps its own flag", () => {
+  const flags = charts(twoHeldNight()).flags;
+  const held = flags.filter(({ title }) => /pull requests? .*wait/iu.test(title));
+  assert.equal(held.length, 1);
+  assert.deepEqual(held[0], {
+    level: "serious",
+    title: "2 pull requests wait for you",
+    why: "by policy these changes are pr-only",
+    suggestion: "review each one and merge or close it",
+    links: [
+      { label: "pull request 31: python:S125 in arrow/b.py", url: "https://github.com/owner/fork/pull/31" },
+      { label: "pull request 32: python:S1481 in arrow/a.py", url: "https://github.com/owner/fork/pull/32" },
+    ],
+    need: held[0]?.need,
+  });
+  assert.match(held[0]?.need ?? "", /^Held for a person, /u);
+  assert.equal(charts(twoHeldNight("switch")).flags.find(({ title }) => title === "2 pull requests wait for you")?.why, "merges were switched off");
+  const facts = reportFacts(twoHeldNight(), "UTC", { links: LINKS });
+  assert.equal(closingLine(facts), "One thing to check: 2 pull requests wait for you.", "the flags to check name the grouped card");
+
+  const panel = sectionOf(page(twoHeldNight()), "Decide this morning");
+  assert.match(panel, /<ul class="links"><li><a href="https:\/\/github\.com\/owner\/fork\/pull\/31" [^>]*>pull request 31: python:S125 in arrow\/b\.py<\/a><\/li><li><a href="https:\/\/github\.com\/owner\/fork\/pull\/32" [^>]*>pull request 32: python:S1481 in arrow\/a\.py<\/a><\/li><\/ul>/u);
+  assert.equal([...panel.matchAll(/pull\/31"/gu)].length, 1, "the Needs-you line does not repeat a listed link");
+
+  const one = charts(roughNight()).flags.filter(({ title }) => /waits? for you/u.test(title));
+  assert.deepEqual(one.map(({ title, links }) => [title, links]), [["Pull request 21 waits for you", undefined]]);
+});
+
+test("a critical card is named by its item: cut at the first colon and at 60 characters on a word", () => {
+  assert.equal(criticalTitle("Critical: A job was stopped: unexplained for python:S1135 in arrow/api.py at 12:04 EAT"), "A job was stopped");
+  assert.equal(criticalTitle("Critical: A CRITICAL issue was not fixed: python:S1481 in arrow/core.py, parked"), "A CRITICAL issue was not fixed");
+  const long = criticalTitle("Critical: The Watchdog found the crew down for python:S1481 in arrow/parser.py at 03:12 EAT");
+  assert.equal(long, "The Watchdog found the crew down for python:S1481 in…");
+  assert.ok(long.length <= 61, long);
+  assert.equal(criticalTitle("Critical: "), "A critical item");
+  assert.equal(criticalTitle("Critical: : boom"), "A critical item");
+  const night = cleanNight();
+  night.splice(3, 0, { ...(cleanNight()[0] as LogLine), event: "crew.incident", result: "unexpected error", data: { note: "boom" }, critical: true });
+  const [first] = charts(night).flags;
+  assert.equal(first?.level, "critical");
+  assert.equal(first?.title, "The crew hit an unexpected error at 21:00 UTC");
 });
 
 const page = (lines: readonly LogLine[]): string =>
