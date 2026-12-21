@@ -1,0 +1,9 @@
+Reporter: Good morning. This is the Ewoibuilds Night Crew with your handover.
+Reporter: Nothing merged tonight, the main reason: 1 job was parked every candidate failed, and 1 thing needs you.
+Scout: Scout here. I read 134 open issues and picked 1 worth doing.
+Planner: Planner. I ranked 1 job with the model and put a FIXME left in the code first, because no recent job touched its file.
+Tirion: Tirion. 1 attempt, 1 passed every check.
+Reviewer: Reviewer. I looked at 2 candidates and turned 1 down. I stand by that.
+Breaker: Breaker. I ran the base's tests against the change for 1 candidate.
+Supervisor: One thing to check: pull request 40 waits for you.
+Voices made offline by Kokoro.

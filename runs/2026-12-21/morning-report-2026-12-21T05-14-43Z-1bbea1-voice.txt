@@ -1,0 +1,8 @@
+Reporter: Good morning. This is the Ewoibuilds Night Crew with your handover.
+Reporter: Critical first: A CRITICAL issue is over the limits for python:S3776 in arrow/parser.py at 08:15 EAT (4 jobs) (and 3 more critical items); the crew also merged 0 fixes, and the after count was not read, no job was parked, and 1 thing needs you.
+Scout: Scout here. I read 134 open issues and picked 1 worth doing.
+Planner: Planner. I ranked 1 job with the model and put a regular expression too complicated to read first, because no recent job touched its file.
+Tirion: Tirion. 1 attempt, none passed every check.
+Breaker: Breaker. I ran the base's tests against the change for 1 candidate.
+Supervisor: 2 things to check, first: A critical item.
+Voices made offline by Kokoro.
