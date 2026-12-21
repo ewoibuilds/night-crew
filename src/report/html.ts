@@ -83,6 +83,7 @@ body{margin:0;background:var(--bg);color:var(--fg);font:500 15px/1.6 var(--sans)
 .hero .muted{color:var(--hero-muted)}
 .hero .headline{font:700 clamp(24px,3.2vw,38px)/1.18 var(--display);letter-spacing:-.02em;margin:28px 0 0;max-width:28em;color:var(--hero-fg)}
 .hero .headline .key{color:var(--accent)}
+.hero .lead{font-size:1.2rem;line-height:1.5;max-width:70ch;margin:16px 0 0;color:var(--hero-muted)}
 .hero .status{display:flex;flex-wrap:wrap;align-items:center;gap:12px;margin:24px 0 0;color:var(--hero-muted);font:500 12px/1 var(--mono);letter-spacing:.08em;text-transform:uppercase}
 .hero .chip{background:var(--hero-chip);border-color:var(--hero-line);color:var(--hero-fg);font:700 14px/1 var(--sans);letter-spacing:0;text-transform:none;padding:8px 16px 8px 8px}
 .hero .chip .icon{width:20px;height:20px;font-size:12px}
@@ -120,6 +121,8 @@ code{font:500 13px/1.4 var(--mono);overflow-wrap:anywhere}
 .card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:20px}
 .cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:12px}
 .cards .card{padding:16px 18px}
+.cards.attention{align-items:start}
+.attention .flag.grouped{grid-column:1/-1}
 .attention .flag{border-left:4px solid var(--c0)}
 .flag.critical{border-left-color:var(--critical)}.flag.serious{border-left-color:var(--serious)}.flag.warning{border-left-color:var(--warning)}.flag.good{border-left-color:var(--good)}
 .calm{display:flex;gap:12px;align-items:center;border-left:4px solid var(--good)}
@@ -161,10 +164,12 @@ td.num,th.num{text-align:right;font-variant-numeric:tabular-nums}
 .tablecard tbody tr:nth-child(even) td:first-child{background:var(--card)}
 details{margin-top:12px}
 summary{cursor:pointer;color:var(--muted);font-size:13px;min-height:24px}
-.flag{display:grid;gap:6px;align-content:start}
+.flag{display:grid;gap:6px;align-content:start;font-size:15px;line-height:1.45}
 .flag .title{font-weight:700}
-.flag .why{color:var(--muted);font-size:14px}
-.flag .do{font-size:14px}
+.flag .why{color:var(--muted);font-size:15px}
+.flag .do{font-size:15px}
+.flag .links{list-style:none;margin:0;padding:0;columns:3 260px;column-gap:24px;font-size:14px}
+.flag .links li{margin:0 0 4px;break-inside:avoid}
 .meter{display:inline-block;width:64px;height:8px;border-radius:4px;background:var(--grid);vertical-align:middle;margin-right:8px;overflow:hidden}
 .meter span{display:block;height:8px;border-radius:4px;background:var(--c3)}
 .cards.trends{grid-template-columns:repeat(2,minmax(0,1fr));margin-top:16px}
@@ -215,7 +220,7 @@ footer{margin-top:72px;padding-top:20px;border-top:1px solid var(--line);color:v
 @media (max-width:720px){.figures{grid-template-columns:repeat(2,minmax(0,1fr))}.figures .value{font-size:30px}
 .cards.trends{grid-template-columns:minmax(0,1fr)}.frames,.frames.n5{grid-template-columns:repeat(3,minmax(0,1fr))}.frames.n4{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media (max-width:600px){:root{--shards:132px}.shards{height:72px}.hero h1,.hero .sub{padding-right:0}main{padding:4px 16px 56px}.hero .wrap{padding:24px 16px 32px}.brand svg{width:136px}
-h1{font-size:28px}.headline{font-size:17px}.part>h3,.group>.lead+h3{font-size:20px}.tile .value{font-size:24px}.big .value{font-size:36px}.card{padding:16px}.group{margin-top:56px}.brand-footer{padding:24px 16px 40px}.brand-footer .motto{margin-left:0;flex-basis:100%}}
+h1{font-size:28px}.headline{font-size:17px}.part>h3,.group>.lead+h3{font-size:20px}.tile .value{font-size:24px}.big .value{font-size:36px}.card{padding:16px}.group{margin-top:56px}.brand-footer{padding:24px 16px 40px}.brand-footer .motto{margin-left:0;flex-basis:100%}.flag .links{columns:1}}
 @media (max-width:480px){.frames,.frames.n5,.frames.n4{grid-template-columns:repeat(2,minmax(0,1fr))}.runs{grid-template-columns:repeat(2,minmax(0,1fr))}.figures{gap:8px}.figures>div{padding:14px 14px 16px}.figures .value{font-size:26px}}
 @media print{:root{color-scheme:light;--bg:${BRAND.cream};--fg:${BRAND.charcoal};--muted:${BRAND.graphite};--line:${BRAND.slate};--grid:${BRAND.slate};--card:${BRAND.cream};--soft:${BRAND.cream};--zebra:${BRAND.cream};--link:${BRAND.charcoal};
 --nav:${BRAND.cream};--hero-fg:${BRAND.charcoal};--hero-muted:${BRAND.graphite};--hero-line:${BRAND.slate};--hero-chip:${BRAND.cream}}
@@ -236,6 +241,8 @@ export interface HeroParts {
   readonly title: string;
   readonly sub: string;
   readonly headline: string;
+  /** The full sentence under a short headline, in the muted lead size. */
+  readonly lead?: string;
   readonly status: string;
   readonly figures: readonly HeroFigure[];
 }
@@ -253,7 +260,7 @@ const KEY_NUMBER = /(?<![\w&#.:$/-])\d+(?:\.\d+)?(?![\w:]|[.,]\d)/u;
 export const markKeyNumber = (headline: string): string => headline.replace(KEY_NUMBER, (number) => `<span class="key">${number}</span>`);
 
 /** The band at the top of a page: the logo, what the night was, in one sentence, one chip and four figures. */
-export function hero({ title, sub, headline, status, figures }: HeroParts): string {
+export function hero({ title, sub, headline, lead, status, figures }: HeroParts): string {
   const figure = ({ label, value, note }: HeroFigure): string =>
     `<div><dt>${label}</dt><dd class="value">${value}</dd>${note === undefined || note === "" ? "" : `<dd class="note">${note}</dd>`}</div>`;
   return [
@@ -261,6 +268,7 @@ export function hero({ title, sub, headline, status, figures }: HeroParts): stri
     brandLogo(),
     `<h1>${title}</h1><p class="sub">${sub}</p>`,
     headline === "" ? "" : `<p class="headline">${markKeyNumber(headline)}</p>`,
+    lead === undefined || lead === "" ? "" : `<p class="lead">${lead}</p>`,
     status === "" ? "" : `<p class="status"><span>Status</span>${status}</p>`,
     figures.length === 0 ? "" : `<dl class="figures">${figures.map(figure).join("")}</dl>`,
     `</div></header>`,

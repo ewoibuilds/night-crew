@@ -114,7 +114,7 @@ test("the closing line says what the flags and the headline say: nothing, one se
   assert.match(serious.headline, /one thing to check: candidates failed in a row with the same exit code\.$/u);
   assert.equal(closing(serious), "One thing to check: candidates failed in a row with the same exit code.");
   const critical = streakNight(true);
-  assert.equal(closing(critical), "2 things to check, first: A critical item.");
+  assert.equal(closing(critical), "2 things to check, first: The crew hit an unexpected error at 00:10 UTC.");
   for (const script of [voiceScript(serious), voiceScript(critical)]) assert.ok(!script.some(({ text }) => /go get (?:a )?coffee|nothing needs you/iu.test(text)));
 });
 

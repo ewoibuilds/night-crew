@@ -1,5 +1,5 @@
 import { chip, numbersTable, OTHER, switchChip, tableCard } from "./html.js";
-import { notTriedWords, type Flag, type LaneRole, type LaneSpan, type RuleScore } from "./night-charts.js";
+import { criticalBody, notTriedWords, type Flag, type LaneRole, type LaneSpan, type RuleScore } from "./night-charts.js";
 import type { ReportList } from "./morning-report.js";
 import { duration, NOT_RECORDED, type ReportItem } from "./night-story.js";
 import { barPath, LABEL, n, PageParts, W } from "./page-parts.js";
@@ -58,17 +58,24 @@ export class NightPanels extends PageParts {
    * One flag: a coloured left edge by level, the level chip, the title, the reason and the suggestion. With the
    * Needs-you line it was made from, the line takes the reason's place when it holds the reason or the suggestion (it is
    * then the whole statement), else it follows the reason; a suggestion the line already holds is not repeated.
+   * A critical card's reason does not repeat "Critical: " and its title. A grouped card (with `links`) spans the row and
+   * leaves the Needs-you line out: its list names every item, as a link or, without a URL, as plain text.
    */
-  flagCard({ level, title, why, suggestion, link }: Flag, need?: ReportItem): string {
+  flagCard({ level, title, why, suggestion, link, links }: Flag, need?: ReportItem): string {
     const shown = link === undefined ? "" : this.link(link);
-    const needLine = need === undefined ? "" : this.needLine(need, link?.url);
-    const saysDo = need !== undefined && need.text.includes(suggestion);
-    const reasons = need === undefined ? [this.v(why)] : need.text.includes(why) || saysDo ? [needLine] : [this.v(why), needLine];
+    const grouped = links !== undefined && links.length > 0;
+    const body = (text: string): string => (level === "critical" ? criticalBody(text, title) : text);
+    const shownUrls = new Set([...(link === undefined ? [] : [link.url])]);
+    const needLine = need === undefined ? "" : this.needLine({ ...need, text: body(need.text) }, shownUrls);
+    const list = (links ?? []).map(({ label, url }) => (url === undefined ? "" : this.link({ label, url })) || this.v(label));
+    const saysDo = !grouped && need !== undefined && need.text.includes(suggestion);
+    const reasons = need === undefined || grouped ? [this.v(body(why))] : need.text.includes(why) || saysDo ? [needLine] : [this.v(body(why)), needLine];
     return [
-      `<div class="card flag ${level}">`,
+      `<div class="card flag ${level}${grouped ? " grouped" : ""}">`,
       `<div>${chip(level)}</div>`,
       `<div class="title">${this.v(title)}</div>`,
       ...reasons.map((reason) => `<div class="why">${reason}</div>`),
+      list.length === 0 ? "" : `<ul class="links">${list.map((item) => `<li>${item}</li>`).join("")}</ul>`,
       saysDo ? "" : `<div class="do">${this.v(suggestion)}</div>`,
       shown === "" ? "" : `<div class="small">${shown}</div>`,
       `</div>`,
@@ -81,9 +88,9 @@ export class NightPanels extends PageParts {
     return `<div class="card flag ${level}"><div>${chip(level)}</div><div class="title">${this.needLine(need)}</div></div>`;
   }
 
-  /** A Needs-you line with its links, leaving out the link its flag card already shows. */
-  private needLine({ text, links }: ReportItem, shownUrl?: string): string {
-    const extra = (links ?? []).filter(({ url }) => url !== shownUrl).map((link) => this.link(link)).filter((html) => html !== "");
+  /** A Needs-you line with its links, leaving out the links its flag card already shows. */
+  private needLine({ text, links }: ReportItem, shownUrls: ReadonlySet<string> = new Set()): string {
+    const extra = (links ?? []).filter(({ url }) => !shownUrls.has(url)).map((link) => this.link(link)).filter((html) => html !== "");
     return `${this.v(text)}${extra.length === 0 ? "" : ` (${extra.join(", ")})`}`;
   }
 

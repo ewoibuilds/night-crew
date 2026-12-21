@@ -79,6 +79,47 @@ test("the headline of a critical night leads with the critical item, and of a cu
   assert.match(reportFacts(cut, "UTC").headline, /^Cut short: the night stopped with operator_stop at 00:40 UTC; before that the crew fixed 1 SonarQube issue/u);
 });
 
+test("the page title is one short line per tone, at most 10 words, with the night's own figures", () => {
+  const stop = GOOD_NIGHT.at(-1) as LogLine;
+  const before = GOOD_NIGHT.slice(0, -1);
+  const restart = (crashed: boolean): LogLine => line("00:20", "crew.start", CONTINUED_RUN, { stopped_at: "2026-12-17T00:15:00.000Z", crashed });
+  const nights: [string, readonly LogLine[], string][] = [
+    ["clean", GOOD_NIGHT, "Quiet night, 1 fix merged"],
+    ["critical", [...before, line("00:30", "crew.incident", "unexpected error", { note: "boom" }, null, true), stop], "1 critical item needs you, 1 fix merged"],
+    [
+      "critical",
+      [...before, line("00:30", "crew.incident", "unexpected error", { note: "boom" }, null, true), line("00:35", "crew.incident", "unexpected error", { note: "bang" }, null, true), stop],
+      "2 critical items need you, 1 fix merged",
+    ],
+    ["cut_short", [...before, line("00:40", "crew.stop", "operator_stop")], "Cut short at 00:40 UTC, 1 fix merged"],
+    ["cut_short", before, "Cut short, 1 fix merged"],
+    ["did_nothing", [line("00:00", "crew.start", "new run"), stop], "Nothing merged tonight"],
+    ["recovered", [...before, restart(true), stop], "Crashed and recovered, 1 fix merged"],
+    ["recovered", [...before, restart(false), stop], "Stopped and recovered"],
+    ["rough", [...before, line("00:30", "log.repaired", "repaired"), stop], "Rough night, 1 fix merged"],
+  ];
+  for (const [tone, events, title] of nights) {
+    const facts = reportFacts(events, "UTC", { links: LINKS });
+    assert.equal(facts.tone, tone, title);
+    assert.equal(facts.title, title);
+    assert.ok(!/[\n;]/u.test(title) && title.split(" ").length <= 10, title);
+    const merged = /(\d+) fix(?:es)? merged/u.exec(title)?.[1];
+    if (merged !== undefined) assert.equal(Number(merged), facts.fixed, title);
+    const critical = /^(\d+) critical/u.exec(title)?.[1];
+    if (critical !== undefined) assert.equal(Number(critical), facts.critical, title);
+  }
+  const many = [...before, ...merged("B", "00:20", 8), ...merged("C", "00:30", 9), stop];
+  assert.equal(reportFacts(many, "UTC").title, "Quiet night, 3 fixes merged");
+});
+
+test("the night page shows the short title in the display size and the full headline under it as the lead", () => {
+  const facts = reportFacts(GOOD_NIGHT, "UTC", { links: LINKS });
+  const html = buildDashboard(facts, { timeZone: "UTC", links: LINKS, mask: createMask(), markdownFile: "x/morning-report.md" });
+  assert.ok(html.includes(`<p class="headline">Quiet night, <span class="key">1</span> fix merged</p><p class="lead">${escapeHtml(facts.headline)}</p>`), html);
+  assert.ok(buildReport(GOOD_NIGHT, "UTC").includes(facts.headline), "the Markdown report keeps the whole sentence");
+  assert.ok(!buildReport(GOOD_NIGHT, "UTC").includes(facts.title ?? "none"), "and has no short title");
+});
+
 test("needs you is ordered: critical items, held pull requests, parks for a person, open outages, a red main gate", () => {
   const events = [
     line("00:00", "crew.start", "new run"),

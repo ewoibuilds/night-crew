@@ -69,7 +69,7 @@ test("the end panel says what the flags and the headline say: nothing, one serio
 
   const critical = streakNight(true);
   assert.equal(critical.charts.flags[0]?.level, "critical");
-  assert.match(endOf(critical), /\. 2 things to check, first: A critical item\.$/u);
+  assert.match(endOf(critical), /\. 2 things to check, first: The crew hit an unexpected error at 00:10 UTC\.$/u);
   assert.ok(!endOf(critical).includes("Go get coffee"));
 });
 
