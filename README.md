@@ -11,6 +11,18 @@ and tested against local fakes, and `night-crew probe` checks the services again
 host in a preflight and starts the night; `run --dry-run` does the same and stops before the first push. The Breaker
 runs the base's own tests against the changed library, and a test that passed before and fails now fails the attempt.
 
+## Evidence
+
+- Night page and crew dashboard: https://ewoibuilds.github.io/night-crew/runs/ (published after the first submitted
+  night).
+- Run logs and Morning Reports: the `runs/` folder in this repository, from the first submitted night. Check that the
+  log chain is whole and unchanged with `node dist/src/main.js verify-log`: it checks the hash chain of the run log and
+  each file against its pin in `runs/manifest.json`.
+- [Fork PR 15](https://github.com/ewoibuilds/arrow/pull/15) merged only on its second attempt, after the SonarQube
+  quality gate failed the first: [The gate stopped the crew](#the-gate-stopped-the-crew).
+- The service was killed with SIGKILL in the middle of a fix and picked up from its last step:
+  [Pull the plug](#pull-the-plug).
+
 ## See it working
 
 Omega agents hand every code change to Tirion, and nothing merges until SonarQube passes it. The agents find the
@@ -55,6 +67,9 @@ Planner's order of a round's jobs, which a model ranks inside those rules. Tirio
 reviews code. [How it works](docs/how-it-works.md) follows one fix through the source files and lists the Omega
 primitives the crew uses.
 
+The fork's public pull requests 21 to 40 show this: titles in the form `fix(sonar): <rule> in <file>`, handoff comments
+on each pull request, the model-ranked Planner and the real Breaker. Fork PR 40 shows a Reviewer handoff comment.
+
 - [Target fork and the crew's merged pull requests](https://github.com/ewoibuilds/arrow/pulls?q=is%3Apr+is%3Amerged+author%3Aewoibuilds-nightcrew)
 - [SonarQube Cloud, the crew](https://sonarcloud.io/summary/overall?id=ewoibuilds_night-crew)
 - [SonarQube Cloud, the fork](https://sonarcloud.io/summary/overall?id=ewoibuilds_arrow)
@@ -63,7 +78,23 @@ primitives the crew uses.
   Morning Report and the one-page dashboard. Check that a log is whole and unchanged with
   `node dist/src/main.js verify-log`.
 
-### SonarQube checks our own code too
+## The gate stopped the crew
+
+### On the fork
+
+- The S1481 job (`python:S1481`): attempt 1 pushed a candidate whose SonarQube quality gate failed on 19 Dec at
+  11:54 UTC, with a C maintainability rating
+  ([attempt 1](https://sonarcloud.io/summary/new_code?id=ewoibuilds_arrow&branch=nightcrew%2FAaKBFMEmJ1DnRdTVV3Le.python_3a_S1481.2ea05511562879d1699ff1151bb27a0a2bb0720b62f0ed0a95a5a4a8b2311813%2Fattempt-1)).
+  The Reviewer was skipped. Attempt 2 started with the gate's findings, passed the gate and merged as
+  [fork PR 15](https://github.com/ewoibuilds/arrow/pull/15).
+- An S1135 job (`python:S1135`) failed the gate on both of its attempts on 18 Dec
+  ([attempt 1](https://sonarcloud.io/summary/new_code?id=ewoibuilds_arrow&branch=nightcrew%2FAaKBFME7J1DnRdTVV3Ls.python_3a_S1135.89b607f6cbc6b6fa19d82169f5219dbd3a4badfff7a634da4b43fc5c2fb03a1d%2Fattempt-1),
+  [attempt 2](https://sonarcloud.io/summary/new_code?id=ewoibuilds_arrow&branch=nightcrew%2FAaKBFME7J1DnRdTVV3Ls.python_3a_S1135.89b607f6cbc6b6fa19d82169f5219dbd3a4badfff7a634da4b43fc5c2fb03a1d%2Fattempt-2))
+  and never merged.
+- On the fork, a candidate whose gate fails never merges: its findings go to Tirion for a second candidate, or the job
+  is parked and the Morning Report says why.
+
+### On this repository
 
 - [Pull request 4](https://github.com/ewoibuilds/night-crew/pull/4) (connecting the real services): the quality gate
   [failed](https://github.com/ewoibuilds/night-crew/runs/155063226528) with a B security rating on new code (git run by
@@ -82,8 +113,65 @@ primitives the crew uses.
   SonarCloud Code Analysis check failed on 5516b22 with a path traversal finding in the voice script
   (`pythonsecurity:S8707`, a C security rating on new code). Tirion fixed it (commit b57a09a): the script now takes
   bare file names inside its sandbox work folder.
-- On the fork, a candidate whose gate fails never merges: its findings go to Tirion for a second candidate, or the job
-  is parked and the Morning Report says why.
+- [Pull request 27](https://github.com/ewoibuilds/night-crew/pull/27) (the real Breaker) was red on its first commit
+  3e78c73, with a D reliability rating. The fix 0d3ea8b turned it green, and only then did it merge.
+
+### No way around it
+
+Both repositories have a GitHub ruleset on the default branch that requires a pull request and the SonarCloud Code
+Analysis check, with no bypass. The crew's merge step also waits for the Tests and SonarQube checks on the tested
+commit.
+
+## Pull the plug
+
+On 21 Dec, in the middle of a fix, the service was killed with SIGKILL at 05:16:13 UTC. systemd started it again at
+05:16:44 UTC, 31 seconds later. At 05:16:54 the run log records `crew.resumed` "from step 4 of 17: fix", with `crashed`
+true. The job went on to verify, break and analyse, and pushed its branch. A person then created `state/STOP`: the crew
+ended with `operator_stop`, and `verify-log` reported 42 files, 4675 lines and "The hash chain is whole."
+
+### Try it yourself
+
+```sh
+scripts/pull-the-plug.sh
+```
+
+It starts the crew against fake services, kills it with `kill -9` at a random step, starts it again, and prints where it
+went on, that it continued the same night with the same window end, and how every job ended. You can choose the point
+and the signal:
+
+```sh
+scripts/pull-the-plug.sh state:VERIFYING
+scripts/pull-the-plug.sh effect:merge SIGHUP
+scripts/pull-the-plug.sh round:start:2
+```
+
+The full suite does this at 26 points, with `SIGKILL` and with `SIGHUP`: every lifecycle state, after every saved intent
+and after every side effect, between rounds 1 and 2 (`round:end:1`, `round:start:2`), and during the scout and plan of
+round 2 (`round:scouted:2`):
+
+```sh
+node scripts/run-tests.mjs "dist/test/plug/*.test.js"
+```
+
+## What we learned
+
+Some of the crew's early pull requests on the fork were wrong, and we say so first. Each one changed what the crew does
+now, through the rule table in [`src/config/autonomy.ts`](src/config/autonomy.ts) or the Scout.
+
+- **Fork PR 4**, `python:S6546` in `arrow/factory.py`: the fix used a newer union-type syntax that the library's Python
+  3.8 floor does not allow. The table now skips S6546, and any rule whose fix needs Python 3.10 syntax, while
+  `TARGET_MIN_PYTHON` is older than 3.10.
+- **Fork PRs 10 and 18**, `python:S1192` in `arrow/locales.py`: they replaced repeated locale strings with constants,
+  which hurts a translation table, where each language's words should stand on their own. The table now skips S1192 in
+  that file. Neither pull request is counted as a fix anywhere in this README.
+- **Fork PR 12**, `python:S3776` in `arrow/factory.py`: a complexity refactor of a central function is too big for an
+  unreviewed merge. S3776 in a library file is now pr-only: the crew opens the pull request and a person decides.
+- **Fork PRs 35 and 36** were duplicates of 25 and 29, the same S1135 issue in `arrow/parser.py`, and a person closed
+  them. Since crew PR 30 the Scout makes no job for an issue that already has an open or recently merged pull request
+  ([A night in rounds](docs/night-in-rounds.md)). S1135 is pr-only in the table too.
+- **Fork PR 26**, `python:S5843` in `arrow/formatter.py`, was closed by a person: it built the same pattern string from
+  parts, which hides the regular expression from the analyser without making it simpler. S5843 in a library file is
+  pr-only.
 
 ## What it does
 
@@ -171,30 +259,6 @@ The checks for the installed packages need the network:
 node scripts/check-lock-age.mjs
 npm audit signatures
 npm audit --audit-level=high
-```
-
-## Pull the plug yourself
-
-```sh
-scripts/pull-the-plug.sh
-```
-
-It starts the crew against fake services, kills it with `kill -9` at a random step, starts it again, and prints where it
-went on, that it continued the same night with the same window end, and how every job ended. You can choose the point
-and the signal:
-
-```sh
-scripts/pull-the-plug.sh state:VERIFYING
-scripts/pull-the-plug.sh effect:merge SIGHUP
-scripts/pull-the-plug.sh round:start:2
-```
-
-The full suite does this at 26 points, with `SIGKILL` and with `SIGHUP`: every lifecycle state, after every saved intent
-and after every side effect, between rounds 1 and 2 (`round:end:1`, `round:start:2`), and during the scout and plan of
-round 2 (`round:scouted:2`):
-
-```sh
-node scripts/run-tests.mjs "dist/test/plug/*.test.js"
 ```
 
 ## Known limits
