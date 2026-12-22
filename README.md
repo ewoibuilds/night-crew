@@ -13,14 +13,15 @@ runs the base's own tests against the changed library, and a test that passed be
 
 ## At a glance
 
-- The crew's bot merged 25 fork pull requests by itself. 4 of them were wrong fixes:
-  [What merged](#what-merged).
+- The crew's bot merged 40 fork pull requests by itself. 4 of them, all among the first 25, were wrong fixes; a
+  reviewer read each diff of the 15 that run 6ab8a2 merged and found no wrong fix: [What merged](#what-merged).
 - The SonarQube quality gate on the fork's main read OK after the crew's merges: of the 17 readings after a merge in
   the run logs (19 and 20 Dec), 16 were OK and 1 could not be read in a network outage; the next start read that same
-  commit as OK. The gate passes on this repository's main: [The gate stopped the crew](#the-gate-stopped-the-crew),
+  commit as OK. In run 6ab8a2 (22 Dec), all 15 readings after a merge were OK. The gate passes on this repository's main: [The gate stopped the crew](#the-gate-stopped-the-crew),
   [SonarQube Cloud, the fork](https://sonarcloud.io/summary/overall?id=ewoibuilds_arrow),
   [SonarQube Cloud, the crew](https://sonarcloud.io/summary/overall?id=ewoibuilds_night-crew).
-- Two 8-hour runs, 642e9f and 601cd1, with no person acting on the crew or the fork: [The runs](#the-runs).
+- Three 8-hour runs, 642e9f, 601cd1 and 6ab8a2, with no person acting on the crew or the fork; 6ab8a2 merged 15
+  pull requests: [The runs](#the-runs).
 - Killed with SIGKILL in the middle of a fix, the service was running again 31 seconds later and went on from the step
   it was on: [Pull the plug](#pull-the-plug).
 - The crew sends a summary to Slack every hour, and a critical message as soon as it records one:
@@ -42,7 +43,8 @@ runs the base's own tests against the changed library, and a test that passed be
 
 ## The runs
 
-One row per run that has a Morning Report in `runs/`. The run id is the last six characters of the full id in the
+One row per run that has a Morning Report in `runs/`, except a start that a person stopped within minutes, before any
+job began. The run id is the last six characters of the full id in the
 run log. Times are UTC; the reports themselves show EAT (UTC+3). "Ran" is the time from the first start to the last
 stop, and "down" is the part of it when the process was not running.
 
@@ -54,15 +56,24 @@ stop, and "down" is the part of it when the process was not running.
 | 642e9f | 20 Dec 15:50 | 8 h | 0 | 0 | The night window closed | [2026-12-20/morning-report-2026-12-20T15-50-14Z-642e9f.html](https://ewoibuilds.github.io/night-crew/runs/2026-12-20/morning-report-2026-12-20T15-50-14Z-642e9f.html) |
 | 1bbea1 | 21 Dec 05:14 | 6 min, 2 min of it down | 0 | 0 | A person stopped it with the kill switch | [2026-12-21/morning-report-2026-12-21T05-14-43Z-1bbea1.html](https://ewoibuilds.github.io/night-crew/runs/2026-12-21/morning-report-2026-12-21T05-14-43Z-1bbea1.html) |
 | 601cd1 | 21 Dec 05:28 | 8 h | 0 | 1 (40) | The night window closed | [2026-12-21/morning-report-2026-12-21T05-28-47Z-601cd1.html](https://ewoibuilds.github.io/night-crew/runs/2026-12-21/morning-report-2026-12-21T05-28-47Z-601cd1.html) |
+| 16f4bf | 21 Dec 19:57 | 8 h | 0 | 0 | The night window closed | [2026-12-21/morning-report-2026-12-21T19-57-01Z-16f4bf.html](https://ewoibuilds.github.io/night-crew/runs/2026-12-21/morning-report-2026-12-21T19-57-01Z-16f4bf.html) |
+| 6ab8a2 | 22 Dec 04:35 | 8 h | 15 (42 to 53, 55 to 57) | 1 (54) | The night window closed | [2026-12-22/morning-report-2026-12-22T04-35-08Z-6ab8a2.html](https://ewoibuilds.github.io/night-crew/runs/2026-12-22/morning-report-2026-12-22T04-35-08Z-6ab8a2.html) |
 
-The merged column adds up to 20. Run 71c6fe, which has no row, merged the other 5 of the 25 in
+The merged column adds up to 35. Run 71c6fe, which has no row, merged the other 5 of the 40 in
 [What merged](#what-merged). By run, from the `merge` lines of the run logs: 66e1aa merged 2, 3 and 4; 71c6fe merged 5,
-7, 8, 9 and 10; fd055c merged 11 to 20; c91f09 merged 21, 23, 27, 28, 30, 32 and 34.
+7, 8, 9 and 10; fd055c merged 11 to 20; c91f09 merged 21, 23, 27, 28, 30, 32 and 34; 6ab8a2 merged 42 to 53 and 55
+to 57.
 
 - Runs 642e9f and 601cd1 each ran 8 hours with no person acting on the crew or the fork, and each stopped by itself
   when its window closed. In 642e9f the Scout read 142 open issues and found no job the rules allowed, so nothing was
   attempted. In 601cd1 one pull request (40) was held for a person and one job was parked after its candidates failed.
   A night that merges nothing because the rules allow nothing is the crew working as designed.
+- 6ab8a2 ran 8 hours with no person acting on the crew or the fork, and stopped by itself when its window closed. It
+  used up its 15 merges at 12:07, and SonarQube's count went from 134 open issues to 119. It held pull request 54
+  (`python:S1135`, pr-only by policy) for a person and parked one job as a conflict
+  ([What each night taught us](#what-each-night-taught-us)).
+- 16f4bf also ran 8 hours with no person acting on the crew or the fork and stopped by itself when its window closed,
+  but it attempted nothing: the idle night in [What we learned](#what-we-learned).
 - 66e1aa: a person stopped it with the kill switch at 16:39, 18:00 and 23:49, and it stopped by itself as `fatal` at
   17:01 and 18:08, both times over Tirion's permission settings. After each stop the log shows a start
   that continued the same run (16:59, 17:54, 18:05, 19:03 and 00:10 on 19 Dec). The log does not show who started it
@@ -80,17 +91,18 @@ The merged column adds up to 20. Run 71c6fe, which has no row, merged the other 
 
 ### What merged
 
-On the fork, the crew's bot account `ewoibuilds-nightcrew` merged 25 pull requests by itself: 2, 3, 4, 5, 7 to 21, 23,
-27, 28, 30, 32 and 34 ([the bot's merged pull requests](https://github.com/ewoibuilds/arrow/pulls?q=is%3Apr+is%3Amerged+author%3Aewoibuilds-nightcrew);
+On the fork, the crew's bot account `ewoibuilds-nightcrew` merged 40 pull requests by itself: 2, 3, 4, 5, 7 to 21, 23,
+27, 28, 30, 32, 34, 42 to 53 and 55 to 57 ([the bot's merged pull requests](https://github.com/ewoibuilds/arrow/pulls?q=is%3Apr+is%3Amerged+author%3Aewoibuilds-nightcrew);
 the search filters by author, not by who merged, so it can also show pull requests the crew opened and a person
-merged). 4 of the 25 are the wrong fixes described in [What we learned](#what-we-learned): 4, 10, 12 and 18, so the 25
-are not 25 correct fixes. 8 more pull requests that the crew opened and held for a person were merged by a person on
+merged). 4 of the first 25 are the wrong fixes described in [What we learned](#what-we-learned): 4, 10, 12 and 18, so
+the first 25 are not 25 correct fixes. The other 15, 42 to 53 and 55 to 57 from run 6ab8a2, each change `typing.Union`
+hints to the `|` form (`python:S6546`); a reviewer read each of their diffs and found no wrong fix. 8 more pull requests that the crew opened and held for a person were merged by a person on
 21 Dec between 04:08 and 04:09: 22, 24, 25, 29, 31, 33, 37 and 38. A person closed 3 without merging: 26, 35 and 36.
-1 is open and held for a person: 40. Pull requests 1, 6 and 39 are CI or setup changes by a person, not crew fixes.
+1 is open and held for a person: 40. Run 6ab8a2 held 54 (`python:S1135`) for a person. Pull requests 1, 6 and 39 are CI or setup changes by a person, not crew fixes.
 
 ## What each night taught us
 
-One row per run in [The runs](#the-runs), and one for run 16f4bf, whose logs are not in `runs/` yet. Times are UTC.
+One row per run in [The runs](#the-runs). Times are UTC.
 "What changed afterwards" lists only changes that this repository shows, by crew pull request and commit; a blank cell
 means none could be shown.
 
@@ -102,7 +114,8 @@ means none could be shown.
 | 642e9f, 20 Dec | 8 h with no person acting on the crew or the fork. The Scout read 142 open issues and found no job the rules allowed, so nothing was attempted. | |
 | 1bbea1, 21 Dec | The pull-the-plug test: killed with SIGKILL during a fix, started again by systemd 31 seconds later, and continued from step 4 of 17 (fix). A person stopped it with the kill switch at 05:20. | |
 | 601cd1, 21 Dec | 8 h with no person acting on the crew or the fork. 0 merges; pull request 40 was held for a person, and a `python:S5843` job was parked after every candidate failed. | |
-| 16f4bf, 21 Dec (no row in The runs: its logs are not in `runs/` yet) | Started at 19:57 with an 8 h window, ran 8 h 00 min with no person acting on the crew or the fork, and stopped by itself when its window closed. It attempted nothing: 134 open issues before and after, 0 merges. Cause: 62 `python:S6546` issues were skipped earlier, while the fork required Python 3.8 or later. After the target was raised to Python 3.10 ([crew PR 40](https://github.com/ewoibuilds/night-crew/pull/40)), their jobs stayed in the terminal `SKIPPED` state, because a job key is the issue key, the rule and the file hash, and none of them changed. The crew has no step that reopens a skipped job. A person reopened the jobs with a one-off script before the next run. | |
+| 16f4bf, 21 Dec | Started at 19:57 with an 8 h window, ran 8 h 00 min with no person acting on the crew or the fork, and stopped by itself when its window closed. It attempted nothing: 134 open issues before and after, 0 merges. Cause: 62 `python:S6546` issues were skipped earlier, while the fork required Python 3.8 or later. After the target was raised to Python 3.10 ([crew PR 40](https://github.com/ewoibuilds/night-crew/pull/40)), their jobs stayed in the terminal `SKIPPED` state, because a job key is the issue key, the rule and the file hash, and none of them changed. The crew has no step that reopens a skipped job. A person reopened the jobs with a one-off script before the next run. | |
+| 6ab8a2, 22 Dec | The first run after a person reopened the 62 skipped `python:S6546` jobs. Started at 04:35 with an 8 h window, ran 8 h with no person acting on the crew or the fork, and stopped by itself when its window closed. It merged 15 pull requests, 42 to 53 and 55 to 57, all `python:S6546` changes from a `Union` hint to the `\|` form, and used up its 15 merges at 12:07. Main's gate read OK after every merge (15 of 15). A reviewer read each of the 15 diffs and found no wrong fix. Open issues went from 134 to 119. Pull request 54 (`python:S1135`) was held for a person by policy. One `python:S6546` job in `arrow/api.py` was parked as a conflict: the reopened job reused its branch name, which still existed on the fork from an attempt in run 66e1aa on 19 Dec (commit e71d5d2), so the push was not a fast forward. The fix is to delete stale crew branches on the fork before reopening jobs. Cost: $3.45 at API prices. | |
 
 ## See it working
 
@@ -264,8 +277,10 @@ now, through the rule table in [`src/config/autonomy.ts`](src/config/autonomy.ts
   new SonarQube issue in its file ([The real services](docs/real-services.md)).
 - **The idle night, run 16f4bf**: a policy skip is terminal, so lifting a policy does not bring the skipped issues
   back. After the target was raised to Python 3.10, 62 `python:S6546` jobs skipped under the old target stayed
-  `SKIPPED`, and the 8-hour run attempted nothing ([What each night taught us](#what-each-night-taught-us)). A person
-  reopened the jobs with a one-off script before the next run. The crew does not do this itself.
+  `SKIPPED`, and the 8-hour run attempted nothing ([What each night taught us](#what-each-night-taught-us)). It ran
+  8 hours with no person acting on the crew or the fork, but it is not counted as a successful run. A person reopened
+  the jobs with a one-off script before the next run, 6ab8a2, which merged 15 `python:S6546` fixes. The crew does not
+  reopen jobs itself.
 
 ## What it does
 
@@ -368,6 +383,9 @@ npm audit --audit-level=high
 - A Slack message can repeat once, when the process dies between Slack's answer and saving the send. A webhook gives no
   way to prevent that.
 - A job the rule table skipped stays skipped when the rule is lifted later: the crew has no step that reopens it.
+- A reopened job reuses its branch name. If that branch still exists on the fork from an earlier attempt, the push is
+  not a fast forward and the job is parked as a conflict, as one job was in run 6ab8a2. Delete stale crew branches on
+  the fork before reopening jobs.
 
 ## AI tools used
 
