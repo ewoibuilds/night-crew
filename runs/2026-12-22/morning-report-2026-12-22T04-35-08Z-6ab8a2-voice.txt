@@ -1,0 +1,9 @@
+Reporter: Good morning. This is the Ewoibuilds Night Crew with your handover.
+Reporter: Critical first: A job was stopped: conflict for python:S6546 in arrow/api.py at 09:12 EAT (and 18 more critical items); the crew also fixed 15 SonarQube issues and merged 15 pull requests, 1 job was parked, and 3 things need you.
+Scout: Scout here. I read 134 open issues and picked 18 worth doing.
+Planner: Planner. I ranked 18 jobs with the model and put an old-style typing dot Union hint first, because the model gave another reason.
+Tirion: Tirion. 18 attempts, 16 passed every check.
+Reviewer: Reviewer. I looked at 16 candidates and turned none down.
+Breaker: Breaker. I ran the base's tests against the change for 18 candidates.
+Supervisor: 3 things to check, first: A job was stopped.
+Voices made offline by Kokoro.

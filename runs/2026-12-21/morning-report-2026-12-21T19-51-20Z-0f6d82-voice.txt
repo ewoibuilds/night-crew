@@ -1,0 +1,6 @@
+Reporter: Good morning. This is the Ewoibuilds Night Crew with your handover.
+Reporter: Critical first: A CRITICAL issue is over the limits for python:S3776 in arrow/parser.py at 22:51 EAT (3 jobs) (and 2 more critical items); the crew also merged 0 fixes, and the after count was not read, no job was parked, and 1 thing needs you.
+Scout: Scout here. I read 134 open issues and picked none worth doing.
+Planner: Planner. I ranked by the rules only, because there was no eligible job to rank.
+Supervisor: 2 things to check, first: A CRITICAL issue is over the limits.
+Voices made offline by Kokoro.
