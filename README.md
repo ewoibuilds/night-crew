@@ -11,6 +11,21 @@ and tested against local fakes, and `night-crew probe` checks the services again
 host in a preflight and starts the night; `run --dry-run` does the same and stops before the first push. The Breaker
 runs the base's own tests against the changed library, and a test that passed before and fails now fails the attempt.
 
+## At a glance
+
+- The crew's bot merged 25 fork pull requests by itself. 4 of them were wrong fixes:
+  [What merged](#what-merged).
+- The SonarQube quality gate on the fork's main read OK after the crew's merges: of the 17 readings after a merge in
+  the run logs (19 and 20 Dec), 16 were OK and 1 could not be read in a network outage; the next start read that same
+  commit as OK. The gate passes on this repository's main: [The gate stopped the crew](#the-gate-stopped-the-crew),
+  [SonarQube Cloud, the fork](https://sonarcloud.io/summary/overall?id=ewoibuilds_arrow),
+  [SonarQube Cloud, the crew](https://sonarcloud.io/summary/overall?id=ewoibuilds_night-crew).
+- Two 8-hour runs, 642e9f and 601cd1, with no person acting on the crew or the fork: [The runs](#the-runs).
+- Killed with SIGKILL in the middle of a fix, the service was running again 31 seconds later and went on from the step
+  it was on: [Pull the plug](#pull-the-plug).
+- The crew sends a summary to Slack every hour, and a critical message as soon as it records one:
+  [What the crew sends to Slack](docs/slack.md).
+
 ## Evidence
 
 - Night page and crew dashboard: https://ewoibuilds.github.io/night-crew/runs/ opens the crew dashboard, with links to
@@ -40,6 +55,10 @@ stop, and "down" is the part of it when the process was not running.
 | 1bbea1 | 21 Dec 05:14 | 6 min, 2 min of it down | 0 | 0 | A person stopped it with the kill switch | [2026-12-21/morning-report-2026-12-21T05-14-43Z-1bbea1.html](https://ewoibuilds.github.io/night-crew/runs/2026-12-21/morning-report-2026-12-21T05-14-43Z-1bbea1.html) |
 | 601cd1 | 21 Dec 05:28 | 8 h | 0 | 1 (40) | The night window closed | [2026-12-21/morning-report-2026-12-21T05-28-47Z-601cd1.html](https://ewoibuilds.github.io/night-crew/runs/2026-12-21/morning-report-2026-12-21T05-28-47Z-601cd1.html) |
 
+The merged column adds up to 20. Run 71c6fe, which has no row, merged the other 5 of the 25 in
+[What merged](#what-merged). By run, from the `merge` lines of the run logs: 66e1aa merged 2, 3 and 4; 71c6fe merged 5,
+7, 8, 9 and 10; fd055c merged 11 to 20; c91f09 merged 21, 23, 27, 28, 30, 32 and 34.
+
 - Runs 642e9f and 601cd1 each ran 8 hours with no person acting on the crew or the fork, and each stopped by itself
   when its window closed. In 642e9f the Scout read 142 open issues and found no job the rules allowed, so nothing was
   attempted. In 601cd1 one pull request (40) was held for a person and one job was parked after its candidates failed.
@@ -68,6 +87,22 @@ merged). 4 of the 25 are the wrong fixes described in [What we learned](#what-we
 are not 25 correct fixes. 8 more pull requests that the crew opened and held for a person were merged by a person on
 21 Dec between 04:08 and 04:09: 22, 24, 25, 29, 31, 33, 37 and 38. A person closed 3 without merging: 26, 35 and 36.
 1 is open and held for a person: 40. Pull requests 1, 6 and 39 are CI or setup changes by a person, not crew fixes.
+
+## What each night taught us
+
+One row per run in [The runs](#the-runs), and one for run 16f4bf, whose logs are not in `runs/` yet. Times are UTC.
+"What changed afterwards" lists only changes that this repository shows, by crew pull request and commit; a blank cell
+means none could be shown.
+
+| Night | What happened | What changed afterwards |
+|---|---|---|
+| 66e1aa, 18 Dec | It stopped by itself as `fatal` at 17:01 ("The Reviewer cannot run: Tirion asked for a permission it may not ask for") and at 18:08 ("Tirion denied a permission in 3 jobs in a row"). A person stopped it three times with the kill switch. Every start continued the same night with its old window, the last at 00:10 with 20 minutes of it left. It merged 2, 3 and 4; 4 was a wrong fix. | [Crew PR 10](https://github.com/ewoibuilds/night-crew/pull/10) ([9a75093](https://github.com/ewoibuilds/night-crew/commit/9a75093)), merged at 17:54: a denied permission parks the job instead of stopping the night. [Crew PR 11](https://github.com/ewoibuilds/night-crew/pull/11) ([6658467](https://github.com/ewoibuilds/night-crew/commit/6658467)), merged at 19:03: the Fixer no longer asks, and a denied ask is recorded. [Crew PR 20](https://github.com/ewoibuilds/night-crew/pull/20) ([cb4a792](https://github.com/ewoibuilds/night-crew/commit/cb4a792)): the rule table skips `python:S6546` while the target allows Python older than 3.10. [Crew PR 31](https://github.com/ewoibuilds/night-crew/pull/31) ([79d16dc](https://github.com/ewoibuilds/night-crew/commit/79d16dc)): `fatal` and the kill switch finish the night, and the next start opens a new one with a full window ([Run it under systemd](docs/systemd.md)). |
+| fd055c, 19 Dec | It merged 10 pull requests, 11 to 20, and used up its 10 merges at 15:57. Fork PR 15 merged on its second attempt, after the gate failed the first. 12 and 18 were wrong fixes. A person signed in again on the run host at about 10:15, so its unattended stretch was about 6 h 20 min, not 8 h. | [Crew PR 20](https://github.com/ewoibuilds/night-crew/pull/20) ([cb4a792](https://github.com/ewoibuilds/night-crew/commit/cb4a792)): the rule table skips `python:S1192` in `arrow/locales.py`, and `python:S3776` in a library file is pr-only ([Commands, switches and rules](docs/configuration.md)). |
+| c91f09, 20 Dec | It merged 7 and held 11 for a person. At 11:47 SonarQube gave no answer (`ETIMEDOUT`) after pull request 32 merged, so the crew held merges, and the log said main's gate "is no analysis in time". At 12:06 it stopped as `circuit_open`; a start at 14:07 continued the same night. Pull requests 35 and 36 repeated 25 and 29. | [Crew PR 29](https://github.com/ewoibuilds/night-crew/pull/29): GET and HEAD are retried after a network failure or a 502, 503 or 504 ([522911e](https://github.com/ewoibuilds/night-crew/commit/522911e)); a SonarQube or GitHub outage is waited out with growing probes, and a gate that gave no answer is called one that "could not be read" ([cc2f2b8](https://github.com/ewoibuilds/night-crew/commit/cc2f2b8)); the crew lifts its own merge hold when main's gate reads OK again ([2d28fbd](https://github.com/ewoibuilds/night-crew/commit/2d28fbd)); a tripped circuit cools down for 20 minutes instead of ending the night ([ec6205d](https://github.com/ewoibuilds/night-crew/commit/ec6205d)). See [A night in rounds](docs/night-in-rounds.md). [Crew PR 30](https://github.com/ewoibuilds/night-crew/pull/30) ([559ac45](https://github.com/ewoibuilds/night-crew/commit/559ac45)): no new job for an issue that has an open or recently merged pull request. |
+| 642e9f, 20 Dec | 8 h with no person acting on the crew or the fork. The Scout read 142 open issues and found no job the rules allowed, so nothing was attempted. | |
+| 1bbea1, 21 Dec | The pull-the-plug test: killed with SIGKILL during a fix, started again by systemd 31 seconds later, and continued from step 4 of 17 (fix). A person stopped it with the kill switch at 05:20. | |
+| 601cd1, 21 Dec | 8 h with no person acting on the crew or the fork. 0 merges; pull request 40 was held for a person, and a `python:S5843` job was parked after every candidate failed. | |
+| 16f4bf, 21 Dec (no row in The runs: its logs are not in `runs/` yet) | Started at 19:57 with an 8 h window, ran 8 h 00 min with no person acting on the crew or the fork, and stopped by itself when its window closed. It attempted nothing: 134 open issues before and after, 0 merges. Cause: 62 `python:S6546` issues were skipped earlier, while the fork required Python 3.8 or later. After the target was raised to Python 3.10 ([crew PR 40](https://github.com/ewoibuilds/night-crew/pull/40)), their jobs stayed in the terminal `SKIPPED` state, because a job key is the issue key, the rule and the file hash, and none of them changed. The crew has no step that reopens a skipped job. A person reopened the jobs with a one-off script before the next run. | |
 
 ## See it working
 
@@ -207,7 +242,8 @@ now, through the rule table in [`src/config/autonomy.ts`](src/config/autonomy.ts
 - **Fork PR 4**, `python:S6546` in `arrow/factory.py`: the fix used a newer union-type syntax that the library's Python
   3.8 floor does not allow. The table skips S6546, and any rule whose fix needs Python 3.10 syntax, while
   `TARGET_MIN_PYTHON` is older than 3.10. The fork now requires Python 3.10 and `TARGET_MIN_PYTHON` is 3.10, so
-  these issues are normal work for the crew again.
+  the table no longer skips these issues. The jobs it had already skipped stayed skipped until a person reopened them
+  (the idle night below).
 - **Fork PRs 10 and 18**, `python:S1192` in `arrow/locales.py`: they replaced repeated locale strings with constants,
   which hurts a translation table, where each language's words should stand on their own. The table now skips S1192 in
   that file. Neither pull request is counted as a fix anywhere in this README.
@@ -226,6 +262,10 @@ now, through the rule table in [`src/config/autonomy.ts`](src/config/autonomy.ts
   three merged before crew PR 30. Now the Scout makes no job for an issue key that has an open pull request or one
   merged less than 24 hours ago ([A night in rounds](docs/night-in-rounds.md)), and an attempt fails when it leaves a
   new SonarQube issue in its file ([The real services](docs/real-services.md)).
+- **The idle night, run 16f4bf**: a policy skip is terminal, so lifting a policy does not bring the skipped issues
+  back. After the target was raised to Python 3.10, 62 `python:S6546` jobs skipped under the old target stayed
+  `SKIPPED`, and the 8-hour run attempted nothing ([What each night taught us](#what-each-night-taught-us)). A person
+  reopened the jobs with a one-off script before the next run. The crew does not do this itself.
 
 ## What it does
 
@@ -327,6 +367,7 @@ npm audit --audit-level=high
   read and the push, a fast-forward is possible. The names are the crew's own.
 - A Slack message can repeat once, when the process dies between Slack's answer and saving the send. A webhook gives no
   way to prevent that.
+- A job the rule table skipped stays skipped when the rule is lifted later: the crew has no step that reopens it.
 
 ## AI tools used
 
